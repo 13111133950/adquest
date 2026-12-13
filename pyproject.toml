@@ -1,0 +1,18 @@
+[project]
+name = "adquest"
+version = "0.1.0"
+description = "游戏广告域 NL2SQL 自助取数 Agent：语义层 + 混合检索 + 受控生成 + 执行校验 + 评测门禁"
+readme = "README.md"
+requires-python = ">=3.12"
+dependencies = [
+    "duckdb>=2.0,<3",
+    "pyyaml>=6.0",
+    "sqlglot>=30.0",
+]
+
+[project.scripts]
+adquest = "adquest:main"
+
+[build-system]
+requires = ["uv_build>=0.13.7,<0.14.0"]
+build-backend = "uv_build"

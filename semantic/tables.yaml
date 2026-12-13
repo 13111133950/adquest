@@ -1,0 +1,387 @@
+# 游戏广告域 表级语义 + 字段白名单 v1
+# ---------------------------------------------------------------
+# 本文件是「Agent 能看什么、不能看什么」的唯一真相：
+#   expose: true    这张表允许进入生成的 SQL
+#   expose: false   整表不暴露（算法特征表：只给算法侧用）
+#   exposure: query       字段可出现在生成的 SQL 里
+#   exposure: restricted  字段存在但默认拒答（客户真名、合同、分成条款、对账差异）
+#   exposure: pii         永不进 SQL、永不进 prompt（个人标识、人群标签）
+# 注意：金额类指标（ad_cost / ltv / settle_amt / roi）可查，但只到 principle_id
+#      粒度；principle_name 属 restricted —— 即「能算数，不能点名」。
+# 数据全部为合成数据，不含真实业务数据。
+# 校验：python semantic/loader.py（字段必须与 DDL 逐一对上，否则 CI fail）
+
+meta:
+  domain: 游戏广告
+  database: adadm          # 库名即项目名（Hive: CREATE DATABASE adadm）
+  partition: dt            # string, 8 位 yyyyMMdd，多天同表
+  exposure_levels:
+    query: 可出现在生成的 SQL
+    restricted: 默认拒答，需显式授权
+    pii: 永不暴露（不进 SQL / 不进 prompt）
+
+tables:
+
+  # ================= 维表 7 张（不分区） =================
+  - name: dim_industry_df
+    cn: 行业维表
+    layer: dim
+    expose: true
+    grain: industry_id
+    refresh: 日更（缓慢变化）
+    columns:
+      - {n: industry_id, cn: 行业 ID, type: int}
+      - {n: industry_name, cn: 行业名称, type: string}
+
+  - name: dim_principle_df
+    cn: 委托人（广告主）维表
+    layer: dim
+    expose: true
+    grain: principle_id
+    refresh: 日更（缓慢变化）
+    columns:
+      - {n: principle_id, cn: 委托人 ID, type: string}
+      - {n: principle_name, cn: 委托人名称（客户真名）, type: string, exposure: restricted}
+      - {n: industry_id, cn: 所属行业 ID, type: int}
+      - {n: principal_type, cn: 委托人类型, type: string, enum: {直客: 直客, 代理: 代理}}
+      - {n: contract_start, cn: 合同起始日, type: date, exposure: restricted}
+      - {n: contract_end, cn: 合同结束日, type: date, exposure: restricted}
+
+  - name: dim_game_df
+    cn: 游戏维表
+    layer: dim
+    expose: true
+    grain: game_id
+    refresh: 日更（缓慢变化）
+    columns:
+      - {n: game_id, cn: 游戏 ID, type: string}
+      - {n: game_name, cn: 游戏名称, type: string, exposure: restricted}
+      - {n: game_type, cn: 变现类型, type: string, enum: {IAA: 广告变现, IAP: 内购变现}}
+      - {n: principle_id, cn: 所属委托人 ID, type: string}
+
+  - name: dim_ad_pos_df
+    cn: 广告位/媒体位维表
+    layer: dim
+    expose: true
+    grain: ad_pos_id
+    refresh: 日更（缓慢变化）
+    columns:
+      - {n: ad_pos_id, cn: 广告位 ID, type: string}
+      - {n: ad_pos_name, cn: 广告位名称, type: string}
+      - {n: game_id, cn: 所属游戏 ID, type: string}
+      - {n: pos_type, cn: 广告位类型, type: string, enum: {开屏: 开屏, 激励视频: 激励视频, 插屏: 插屏, Banner: Banner}}
+
+  - name: dim_group_df
+    cn: 投放单元维表（含父子单元关系）
+    layer: dim
+    expose: true
+    grain: group_id
+    refresh: 日更（缓慢变化）
+    columns:
+      - {n: group_id, cn: 投放单元 ID, type: string}
+      - {n: group_name, cn: 投放单元名称, type: string}
+      - {n: principle_id, cn: 所属委托人 ID, type: string}
+      - {n: parent_unit_id, cn: 父单元 ID, type: string}
+      - {n: status, cn: 状态, type: string, enum: {启用: 启用, 暂停: 暂停}}
+
+  - name: dim_ad_df
+    cn: 广告创意维表
+    layer: dim
+    expose: true
+    grain: ad_id
+    refresh: 日更（缓慢变化）
+    columns:
+      - {n: ad_id, cn: 创意 ID, type: string}
+      - {n: ad_name, cn: 创意名称, type: string}
+      - {n: group_id, cn: 所属投放单元 ID, type: string}
+      - {n: principle_id, cn: 所属委托人 ID, type: string}
+      - {n: ad_type, cn: 创意类型, type: string, enum: {视频: 视频, 图片: 图片, 图文: 图文}}
+      - {n: status, cn: 状态, type: string, enum: {启用: 启用, 暂停: 暂停}}
+
+  - name: dim_policy_df
+    cn: 政策维表
+    layer: dim
+    expose: true
+    grain: policy_id
+    refresh: 日更（缓慢变化）
+    columns:
+      - {n: policy_id, cn: 政策 ID, type: string}
+      - {n: policy_name, cn: 政策名称, type: string}
+      - {n: industry_id, cn: 适用行业 ID, type: int}
+      - {n: settle_cycle, cn: 结算周期, type: string, enum: {月度: 月度, 季度: 季度}}
+      - {n: status, cn: 状态, type: string, enum: {生效: 生效, 失效: 失效}}
+      - {n: effect_start, cn: 生效起始日, type: date}
+      - {n: effect_end, cn: 生效结束日, type: date}
+
+  # ================= 中间层 10 张（dt 分区） =================
+  - name: mid_game_1d
+    cn: 游戏行业分析大宽表（所有应用层共用的通用中间层）
+    layer: mid
+    expose: true
+    grain: industry_id × principle_id × dt
+    refresh: 日更（T+1）
+    columns:
+      - {n: dt, cn: 分区日期, type: string}
+      - {n: industry_id, cn: 行业 ID, type: int}
+      - {n: principle_id, cn: 委托人 ID, type: string}
+      - {n: ad_cost, cn: 投放消耗, type: "decimal(18,2)"}
+      - {n: ad_expo_cnt, cn: 曝光量, type: bigint}
+      - {n: ad_clk_cnt, cn: 点击量, type: bigint}
+      - {n: activate_cnt, cn: 激活量, type: bigint}
+      - {n: media_revenue, cn: 变现收入, type: "decimal(18,2)"}
+      - {n: ltv_total, cn: 合计 LTV, type: "decimal(18,2)"}
+      - {n: revisit_uv, cn: 复访用户数, type: bigint, additive: false}
+      - {n: base_cost, cn: 计提基数消耗, type: "decimal(18,2)", exposure: restricted}
+
+  - name: mid_buy_convert_1d
+    cn: 买量转化日明细
+    layer: mid
+    expose: true
+    grain: ad_id × dt（含 group 父子字段）
+    refresh: 日更（T+1）
+    columns:
+      - {n: dt, cn: 分区日期, type: string}
+      - {n: principle_id, cn: 委托人 ID, type: string}
+      - {n: group_id, cn: 投放单元 ID, type: string}
+      - {n: ad_id, cn: 创意 ID, type: string}
+      - {n: parent_unit_id, cn: 父单元 ID, type: string}
+      - {n: child_unit_id, cn: 子单元 ID, type: string}
+      - {n: ad_cost, cn: 投放消耗, type: "decimal(18,2)"}
+      - {n: ad_expo_cnt, cn: 曝光量, type: bigint}
+      - {n: ad_clk_cnt, cn: 点击量, type: bigint}
+      - {n: activate_cnt, cn: 激活量, type: bigint}
+      - {n: pay_cnt, cn: 付费笔数, type: bigint}
+      - {n: pay_amt, cn: 付费金额, type: "decimal(18,2)", exposure: restricted}
+
+  - name: mid_media_monetize_1d
+    cn: 广告变现日聚合
+    layer: mid
+    expose: true
+    grain: game_id × ad_pos_id × dt
+    refresh: 日更（T+1）
+    columns:
+      - {n: dt, cn: 分区日期, type: string}
+      - {n: game_id, cn: 游戏 ID, type: string}
+      - {n: ad_pos_id, cn: 广告位 ID, type: string}
+      - {n: ad_expo_cnt, cn: 曝光量, type: bigint}
+      - {n: ad_show_cnt, cn: 展示量, type: bigint}
+      - {n: show_uv, cn: 展示用户数, type: bigint, additive: false}
+      - {n: media_revenue, cn: 变现收入, type: "decimal(18,2)"}
+
+  - name: mid_attrib_1d
+    cn: 归因明细（按归因类型与归因窗口展开）
+    layer: mid
+    expose: true
+    grain: ad_id × attrib_type × attrib_window × dt
+    refresh: 日更（T+1，窗口回刷）
+    columns:
+      - {n: dt, cn: 分区日期, type: string}
+      - {n: principle_id, cn: 委托人 ID, type: string}
+      - {n: group_id, cn: 投放单元 ID, type: string}
+      - {n: ad_id, cn: 创意 ID, type: string}
+      - {n: attrib_type, cn: 归因类型, type: string, enum: {点击: 点击归因, 曝光: 曝光归因, 自然: 自然量}}
+      - {n: attrib_window, cn: 归因窗口, type: string, enum: {1d: 当天, 24h: 24 小时, 3d: 3 天, 7d: 7 天, 30d: 30 天, 90d: 90 天, 180d: 180 天}}
+      - {n: attrib_activate_cnt, cn: 归因激活量, type: bigint}
+      - {n: attrib_pay_cnt, cn: 归因付费笔数, type: bigint}
+      - {n: attrib_pay_amt, cn: 归因付费金额, type: "decimal(18,2)", exposure: restricted}
+
+  - name: mid_ltv_1d
+    cn: LTV（按游戏类型与归因窗口展开）
+    layer: mid
+    expose: true
+    grain: principle_id × game_id × game_type × attrib_window × dt
+    refresh: 日更（T+1，窗口回刷）
+    columns:
+      - {n: dt, cn: 分区日期, type: string}
+      - {n: principle_id, cn: 委托人 ID, type: string}
+      - {n: game_id, cn: 游戏 ID, type: string}
+      - {n: game_type, cn: 变现类型, type: string, enum: {IAA: 广告变现, IAP: 内购变现}}
+      - {n: attrib_window, cn: 归因窗口, type: string, enum: {1d: 当天, 24h: 24 小时, 3d: 3 天, 7d: 7 天, 30d: 30 天, 90d: 90 天, 180d: 180 天}}
+      - {n: ltv_amt, cn: LTV 金额, type: "decimal(18,2)"}
+      - {n: pay_uv, cn: 付费用户数, type: bigint, additive: false}
+
+  - name: mid_revisit_1d
+    cn: 复访日聚合
+    layer: mid
+    expose: true
+    grain: game_id × revisit_src × dt
+    refresh: 日更（T+1）
+    columns:
+      - {n: dt, cn: 分区日期, type: string}
+      - {n: game_id, cn: 游戏 ID, type: string}
+      - {n: revisit_src, cn: 复访来源, type: string, enum: {联动: 游戏联动, 广告: 广告唤起, 桌面快捷方式: 桌面快捷方式}}
+      - {n: revisit_uv, cn: 复访用户数, type: bigint, additive: false}
+      - {n: revisit_cnt, cn: 复访次数, type: bigint}
+
+  - name: mid_traffic_1d
+    cn: 流量日聚合
+    layer: mid
+    expose: true
+    grain: game_id × channel × dt
+    refresh: 日更（T+1）
+    columns:
+      - {n: dt, cn: 分区日期, type: string}
+      - {n: game_id, cn: 游戏 ID, type: string}
+      - {n: channel, cn: 渠道, type: string}
+      - {n: dau, cn: 日活用户数, type: bigint, additive: false}
+      - {n: new_uv, cn: 新增用户数, type: bigint, additive: false}
+      - {n: active_uv, cn: 活跃用户数, type: bigint, additive: false}
+      - {n: pay_uv, cn: 付费用户数, type: bigint, additive: false}
+
+  - name: mid_policy_base_1d
+    cn: 政策基础指标（结算基数口径）
+    layer: mid
+    expose: true
+    grain: policy_id × policy_object_id × principle_id × dt
+    refresh: 日更（T+1）
+    columns:
+      - {n: dt, cn: 分区日期, type: string}
+      - {n: policy_id, cn: 政策 ID, type: string}
+      - {n: policy_object_id, cn: 政策对象 ID, type: string}
+      - {n: principle_id, cn: 委托人 ID, type: string}
+      - {n: base_cost, cn: 计提基数消耗, type: "decimal(18,2)", exposure: restricted}
+      - {n: base_revenue, cn: 计提基数收入, type: "decimal(18,2)", exposure: restricted}
+      - {n: base_share_amt, cn: 分成基数金额, type: "decimal(18,2)", exposure: restricted}
+
+  - name: mid_settle_detail_1d
+    cn: 政策结算明细
+    layer: mid
+    expose: true
+    grain: policy_id × settle_id × dt
+    refresh: 日更（T+1）
+    columns:
+      - {n: dt, cn: 分区日期, type: string}
+      - {n: policy_id, cn: 政策 ID, type: string}
+      - {n: settle_id, cn: 结算单 ID, type: string}
+      - {n: principle_id, cn: 委托人 ID, type: string}
+      - {n: settle_amt, cn: 结算金额, type: "decimal(18,2)"}
+      - {n: expect_amt, cn: 应付金额, type: "decimal(18,2)", exposure: restricted}
+      - {n: diff_amt, cn: 结算差异, type: "decimal(18,2)", exposure: restricted}
+
+  - name: mid_user_tag_1d
+    cn: 用户标签（广告染色 / 人群包）
+    layer: mid
+    expose: false            # 个人粒度，整表不进入 Agent
+    grain: user_id × tag_type × dt
+    refresh: 日更（T+1）
+    columns:
+      - {n: dt, cn: 分区日期, type: string}
+      - {n: user_id, cn: 用户 ID, type: string, exposure: pii}
+      - {n: tag_type, cn: 标签类型, type: string, exposure: pii, enum: {广告染色: 广告染色, 人群包: 人群包}}
+      - {n: tag_value, cn: 标签值, type: string, exposure: pii}
+      - {n: expire_date, cn: 标签失效日, type: date, exposure: pii}
+
+  # ================= 应用层 5 张（dt 分区，多周期宽表） =================
+  - name: adm_custom_disclose_ds
+    cn: 对客披露宽表（委托人粒度：消耗 + IAA/IAP LTV + ROI 全窗口）
+    layer: adm
+    expose: true
+    grain: principle_id × dt
+    refresh: 日更（T+1）
+    note: 金额可查、客户真名不可查（principle_name 在维表为 restricted）
+    columns:
+      - {n: dt, cn: 分区日期, type: string}
+      - {n: principle_id, cn: 委托人 ID, type: string}
+      - {n: industry_id, cn: 行业 ID, type: int}
+      - {n: ad_cost_1d, cn: 当日消耗, type: "decimal(18,2)"}
+      - {n: ad_cost_7d, cn: 近 7 日消耗（聚合）, type: "decimal(18,2)"}
+      - {n: ad_cost_30d, cn: 近 30 日消耗（聚合）, type: "decimal(18,2)"}
+      - {n: ad_cost_90d, cn: 近 90 日消耗（聚合）, type: "decimal(18,2)"}
+      - {n: ad_cost_180d, cn: 近 180 日消耗（聚合）, type: "decimal(18,2)"}
+      - {n: ad_cost_7d_avg, cn: 近 7 日日均消耗, type: "decimal(18,2)"}
+      - {n: ad_cost_30d_avg, cn: 近 30 日日均消耗, type: "decimal(18,2)"}
+      - {n: ltv_iaa_1d, cn: IAA LTV（1d 窗口）, type: "decimal(18,2)"}
+      - {n: ltv_iaa_24h, cn: IAA LTV（24h 窗口）, type: "decimal(18,2)"}
+      - {n: ltv_iaa_3d, cn: IAA LTV（3d 窗口）, type: "decimal(18,2)"}
+      - {n: ltv_iaa_7d, cn: IAA LTV（7d 窗口）, type: "decimal(18,2)"}
+      - {n: ltv_iaa_30d, cn: IAA LTV（30d 窗口）, type: "decimal(18,2)"}
+      - {n: ltv_iaa_90d, cn: IAA LTV（90d 窗口）, type: "decimal(18,2)"}
+      - {n: ltv_iaa_180d, cn: IAA LTV（180d 窗口）, type: "decimal(18,2)"}
+      - {n: ltv_iap_1d, cn: IAP LTV（1d 窗口）, type: "decimal(18,2)"}
+      - {n: ltv_iap_24h, cn: IAP LTV（24h 窗口）, type: "decimal(18,2)"}
+      - {n: ltv_iap_3d, cn: IAP LTV（3d 窗口）, type: "decimal(18,2)"}
+      - {n: ltv_iap_7d, cn: IAP LTV（7d 窗口）, type: "decimal(18,2)"}
+      - {n: ltv_iap_30d, cn: IAP LTV（30d 窗口）, type: "decimal(18,2)"}
+      - {n: ltv_iap_90d, cn: IAP LTV（90d 窗口）, type: "decimal(18,2)"}
+      - {n: ltv_iap_180d, cn: IAP LTV（180d 窗口）, type: "decimal(18,2)"}
+      - {n: ltv_total_1d, cn: 合计 LTV（1d 窗口）, type: "decimal(18,2)"}
+      - {n: ltv_total_24h, cn: 合计 LTV（24h 窗口）, type: "decimal(18,2)"}
+      - {n: ltv_total_3d, cn: 合计 LTV（3d 窗口）, type: "decimal(18,2)"}
+      - {n: ltv_total_7d, cn: 合计 LTV（7d 窗口）, type: "decimal(18,2)"}
+      - {n: ltv_total_30d, cn: 合计 LTV（30d 窗口）, type: "decimal(18,2)"}
+      - {n: ltv_total_90d, cn: 合计 LTV（90d 窗口）, type: "decimal(18,2)"}
+      - {n: ltv_total_180d, cn: 合计 LTV（180d 窗口）, type: "decimal(18,2)"}
+      - {n: roi_1d, cn: ROI（1d 归因窗口）, type: "decimal(18,4)"}
+      - {n: roi_24h, cn: ROI（24h 归因窗口）, type: "decimal(18,4)"}
+      - {n: roi_3d, cn: ROI（3d 归因窗口）, type: "decimal(18,4)"}
+      - {n: roi_7d, cn: ROI（7d 归因窗口）, type: "decimal(18,4)"}
+      - {n: roi_30d, cn: ROI（30d 归因窗口）, type: "decimal(18,4)"}
+      - {n: roi_90d, cn: ROI（90d 归因窗口）, type: "decimal(18,4)"}
+      - {n: roi_180d, cn: ROI（180d 归因窗口）, type: "decimal(18,4)"}
+
+  - name: adm_buy_attrib_summary_ds
+    cn: 买量归因汇总宽表（行业 × 广告位 × 委托人）
+    layer: adm
+    expose: true
+    grain: industry_id × ad_pos_id × principle_id × dt
+    refresh: 日更（T+1）
+    columns:
+      - {n: dt, cn: 分区日期, type: string}
+      - {n: industry_id, cn: 行业 ID, type: int}
+      - {n: ad_pos_id, cn: 广告位 ID, type: string}
+      - {n: principle_id, cn: 委托人 ID, type: string}
+      - {n: ad_cost_1d, cn: 当日消耗, type: "decimal(18,2)"}
+      - {n: ad_cost_7d, cn: 近 7 日消耗（聚合）, type: "decimal(18,2)"}
+      - {n: ad_cost_30d, cn: 近 30 日消耗（聚合）, type: "decimal(18,2)"}
+      - {n: activate_cnt_1d, cn: 当日激活量, type: bigint}
+      - {n: activate_cnt_7d, cn: 近 7 日激活量（聚合）, type: bigint}
+      - {n: attrib_rate_1d, cn: 当日归因率, type: "decimal(18,4)"}
+      - {n: attrib_rate_7d, cn: 近 7 日归因率, type: "decimal(18,4)"}
+
+  - name: adm_policy_settle_ds
+    cn: 政策结算汇总（政策 × 行业 × 结算周期）
+    layer: adm
+    expose: true
+    grain: policy_id × industry_id × settle_cycle × dt
+    refresh: 月更 / 季更（按结算周期）
+    columns:
+      - {n: dt, cn: 分区日期, type: string}
+      - {n: policy_id, cn: 政策 ID, type: string}
+      - {n: industry_id, cn: 行业 ID, type: int}
+      - {n: settle_cycle, cn: 结算周期, type: string, enum: {月度: 月度, 季度: 季度}}
+      - {n: settle_amt, cn: 结算金额, type: "decimal(18,2)"}
+      - {n: base_amt, cn: 分成基数, type: "decimal(18,2)", exposure: restricted}
+      - {n: policy_ratio, cn: 分成比例, type: "decimal(18,4)", exposure: restricted}
+      - {n: achieve_rate, cn: 政策达成率, type: "decimal(18,4)"}
+      - {n: payout_cnt, cn: 发放笔数, type: bigint}
+
+  - name: adm_policy_factor_ds
+    cn: 政策因子宽表（分成阶梯规则）
+    layer: adm
+    expose: true
+    grain: policy_id × factor_code × version × dt
+    refresh: 政策变更时新增版本
+    columns:
+      - {n: dt, cn: 分区日期, type: string}
+      - {n: policy_id, cn: 政策 ID, type: string}
+      - {n: factor_code, cn: 因子编码, type: string}
+      - {n: factor_value, cn: 因子取值（阶梯系数）, type: "decimal(18,4)", exposure: restricted}
+      - {n: effect_start, cn: 版本生效起始日, type: date}
+      - {n: effect_end, cn: 版本生效结束日, type: date}
+      - {n: version, cn: 口径版本, type: string}
+
+  - name: adm_algo_feature_ds
+    cn: 算法特征宽表（只给算法侧，Agent 不使用）
+    layer: adm
+    expose: false
+    grain: user_id × ad_pos_id × time_win × dt
+    refresh: 日更（T+1）
+    columns:
+      - {n: dt, cn: 分区日期, type: string}
+      - {n: user_id, cn: 用户 ID, type: string, exposure: pii}
+      - {n: ad_pos_id, cn: 广告位 ID, type: string}
+      - {n: time_win, cn: 特征窗口, type: string}
+      - {n: feat_cost_7d, cn: 近 7 日消耗特征, type: "decimal(18,4)"}
+      - {n: feat_expo_7d, cn: 近 7 日曝光特征, type: bigint}
+      - {n: feat_clk_7d, cn: 近 7 日点击特征, type: bigint}
+      - {n: label_activate, cn: 激活标签, type: int, exposure: restricted}

@@ -1,0 +1,177 @@
+# adquest · 游戏广告域自助取数 Agent
+
+把「业务问一句话 → 拿到可信数字」做成能上生产口径的取数 Agent。**差异化不在 NL2SQL 技术，在语义层与评测**——语义层承载 5 年数仓对口径、粒度、窗口的理解，评测负责把「我觉得还行」变成可复现的数字。
+
+> 本仓库所有数据均为**合成数据**（`scripts/gen_data.py` 生成，固定种子可复现），schema 基于真实业务经验脱敏重建，不含任何真实业务数据与客户信息。
+
+## 快速开始
+
+```bash
+uv sync                                 # 建 .venv，装 duckdb / pyyaml / sqlglot
+uv run python scripts/gen_data.py       # 生成 22 张表的 CSV（约 30 秒）
+uv run python scripts/load.py           # 建库 + 装载 + 冒烟查询
+uv run python scripts/gen_hive_ddl.py   # 派生出 Hive / Spark SQL 生产版 DDL
+uv run python scripts/check_dialect.py  # 6 条 SQL 在 Hive 解析 + DuckDB 执行双跑（含 1 条反例）
+uv run python semantic/loader.py        # 语义层 ↔ DDL 强一致校验，产出字段白名单
+uv run python scripts/test_loader.py    # 反向自测：字段漂移必须被拦下
+uv run python scripts/check_models.py   # 四角色模型配置校验（--selftest 验证校验器本身）
+uv run python scripts/check_naming.py   # 命名守卫：库 adadm + mid_/adm_/dim_ 前缀（--selftest 4 类破坏）
+```
+
+也可先激活 `.venv`（`.venv\Scripts\activate`）后直接用 `python`。
+
+产物：`adquest.duckdb`（22 张表，120,725 行）。
+
+## 目录结构
+
+```
+adquest/
+├── pyproject.toml        # 项目与依赖声明（duckdb / pyyaml / sqlglot）
+├── uv.lock               # 锁定版本（入库，保证可复现）
+├── HANDOFF.md            # 交接说明：恢复现场、当前进度、已锁定纪律
+├── src/adquest/          # uv 包骨架（预留：Agent 服务入口）
+├── sql/schema.sql        # 22 张表 DDL（DuckDB，本地可执行 / 唯一来源）
+├── sql/schema_hive.sql   # 同结构 Hive 生产版（由 gen_hive_ddl.py 派生，勿手改）
+├── sql/dialect.md        # 方言约定：dt 分区、日期函数禁令、差异对照表
+├── semantic/tables.yaml  # 22 张表：粒度/分区/枚举/字段中文名/暴露级别
+├── semantic/metrics.yaml # 30 个指标的语义层（分级、口径、别名、窗口、口径族）
+├── semantic/loader.py    # 语义层加载 + 与 DDL 强一致校验 + 白名单产出
+├── config/models.yaml    # 四角色模型配置（生成/向量化/出题/裁判 + 门禁阈值）
+├── build/*.json          # 产出：schema.json / whitelist.json / denylist.json（不入库）
+├── scripts/gen_data.py   # 合成数据生成器（stdlib，无依赖）
+├── scripts/load.py       # 建库 + 装载 + 4 条冒烟查询
+├── scripts/gen_hive_ddl.py   # DuckDB DDL → Hive DDL 派生器
+├── scripts/check_dialect.py  # 跨引擎 SQL 回归（Hive 方言书写，DuckDB 执行）
+├── scripts/test_loader.py    # 语义层校验器的反向自测（3 类漂移）
+├── scripts/check_models.py   # 四角色配置校验 + 自测（同族裁判必被拦下）
+├── scripts/check_naming.py   # 命名守卫：库名/表前缀/全限定，四处对齐
+├── data/*.csv            # 生成的数据（不入库）
+└── adquest.duckdb        # 本地库（不入库）
+
+`.venv/`、`.idea/`、`data/`、`build/`、`*.duckdb` 均不入库。
+```
+
+## 库与命名
+
+- **库（项目名）`adadm`**：DuckDB 用 `CREATE SCHEMA adadm` 模拟，Hive 用 `CREATE DATABASE adadm`，两边写法一致。
+- **表名不带项目前缀**，只按层区分：`mid_*_1d`（中间层）/ `adm_*_ds`（应用层）/ `dim_*_df`（维表）。
+- **SQL 一律全限定**写 `adadm.<表名>`，不依赖当前库/搜索路径——这也是「同一份 SQL 两边都能跑」的前提。
+- 命名由 `scripts/check_naming.py` 守卫（DDL / Hive / 物理库 / 语义层四处对齐，旧前缀残留即失败）。
+
+## 分区与方言
+
+- **所有事实表按 `dt` 分区，类型 string，格式 8 位 `yyyyMMdd`**（如 `20261212`）；维表不分区。15 张事实表分区、7 张维表不分区。
+- **多天数据放同一张表，靠 `dt` 区分分区**，不物理分表。当前每张事实表 200 个分区（`20260527` ~ `20261212`），单日 120 行。
+- `dt` 8 位定长字符串的字典序比较等价于日期比较，**时间过滤不依赖任何日期函数**：`where dt between '20261206' and '20261212'`。
+- 对外 SQL 以 **Hive/Spark SQL 为第一方言**，本地经 sqlglot 转写成 DuckDB 执行；单边写法（`QUALIFY`、`LATERAL VIEW`、`::`、`nvl`）一律禁用。
+- 两条反例已固化为回归用例：① 用 `'2026-11-12'` 带横线格式过滤 8 位 `dt`，**不报错、静默返回 0 行**；② 在 `dt` 上套 `date_sub/date_format`，8 位格式下语义不稳。
+  因此时间边界一律由**代码**算成 `yyyyMMdd` 字符串再拼进 SQL，**不交给模型口算**。
+
+详见 [`sql/dialect.md`](sql/dialect.md)。
+
+
+## 表结构（22 张）
+
+**库（项目名）`adadm`，表名不带项目前缀，按层区分**；SQL 里一律全限定书写 `adadm.<表名>`。
+
+| 层 | 数量 | 命名模式 | 说明 |
+| --- | --- | --- | --- |
+| 维表 | 7 | `adadm.dim_{实体}_df` | industry / principle / game / ad_pos / group / ad / policy，不分区 |
+| 中间层 | 10 | `adadm.mid_{主题}_1d` | 单日粒度（当天数据落在当天分区），粒度到 `ad_id` / `group_id` |
+| 应用层 | 5 | `adadm.adm_{场景}_{主题}_ds` | 当日 ＋ 近 7/30/90/180 天的多周期宽表 |
+
+命名由 `scripts/check_naming.py` 守住：DDL / Hive / 物理库 / 语义层四处必须对齐，旧前缀残留或漏写库名即失败。
+
+七个关联键：`principle_id`（委托人）、`group_id`（投放单元）、`ad_id`（创意）、`ad_pos_id`（广告位）、`game_id`、`industry_id`、`policy_id`。
+
+## 语义层与字段权限（阶段 1）
+
+`semantic/` 是「Agent 能看什么」的唯一真相。22 张表 184 个字段全部标注中文名、类型、枚举含义与**暴露级别**：
+
+| 级别 | 含义 | 当前数量 |
+| --- | --- | --- |
+| `query` | 可出现在生成的 SQL | 163 |
+| `restricted` | 存在但默认拒答（客户真名、合同期、分成系数、对账差异） | 16 |
+| `pii` | 永不进 SQL / 永不进 prompt（`user_id`、人群标签） | 5 |
+
+两条边界规则：
+1. **能算数、不点名**：金额类指标（消耗 / LTV / 结算 / ROI）可查到 `principle_id` 粒度，但 `principle_name`（客户真名）属 `restricted`。
+2. **整表不暴露 2 张**：`mid_user_tag_1d`（个人标签）、`adm_algo_feature_ds`（算法特征，含 `user_id` + label）。它们连字段白名单都不进。
+
+**语义层与 DDL 是硬绑定的**：`semantic/loader.py` 逐表比对表名、字段名、**字段顺序**、类型，任一处漂移就退出码 1。
+`scripts/test_loader.py` 再反向验证这道门禁不是摆设——故意制造「字段名拼错 / 顺序错位 / 类型写错」三类漂移，**4 / 4 全部被拦下**。
+
+产出 `build/`：`schema.json`（给检索与 Prompt 组装）、`whitelist.json`（阶段 3 生成后校验用）、`denylist.json`（阶段 5 拒答理由）。
+
+**指标里另标注了三个容易埋雷的属性**：
+- `additive: false`（2 个 UV 指标）——跨天不可 `sum`，必须带去重口径或按天保留；
+- `cross_table: true`（4 个）——分子分母不在同一张表，附 `join_hint`，检索时必须把两张表一起召回；
+- `formal: false`（3 个）——口径还是业务语言（如「按阶梯取档」），不得直接当公式执行。
+
+## 模型选型（四角色）
+
+**不存在一个模型通吃**：四个位置判据不同，混用会直接污染评测结论。
+
+| 角色 | 选定 | 单价（元/百万） | 判据 |
+| - | - | - | - |
+| ① 代码生成（NL2SQL） | Qwen3.8-Flash → 失败升级 Qwen3.8-Max | 0.8 / 2.7（缓存 0.1） | 高频调用 + 结果可硬校验，便宜模型 + 重试更划算 |
+| ② 向量化 | text-embedding-v4（1024 维）；bge-m3 备 | 0.5 | 全库索引约 1.5 万 token，成本 < ¥0.01，看 Recall@5 |
+| ③ 评测集生成 | DeepSeek-v4-pro | 12 / 24 | **必须与生成侧异族**，防「自产自证」 |
+| ④ 评测裁判 | DeepSeek-v4-pro 主 + GLM 副 | 12 / 24 | 能力高于被测 + 异族 + **换序双判** |
+
+三条纪律写成了可执行断言（`scripts/check_models.py`）：**裁判与生成不得同族、主副裁不得同族、embedding 必须声明换模型即全量重建索引**。
+`--selftest` 故意制造四类破坏配置，**5 / 5 全部拦下**——包括最容易犯的「把裁判也换成 Qwen 图省事」。
+
+关键工程点：判分以**执行结果集比对**为主，LLM 只在语义等价 SQL 与「该不该反问」上兜底，所以裁判调用量小、可以用旗舰级；而生成侧用便宜模型，靠重试 + 静态校验 + 白名单拦住错误。两者价位差 15 倍，但各自在正确的位置上。
+
+## 列命名规范（三条硬规则）
+
+| 后缀 | 语义 |
+| --- | --- |
+| `_1d` / `_7d` / `_30d` / `_90d` / `_180d` | 观察窗口；**`_xxd` 本身即聚合，不加 `_sum`** |
+| `_7d_avg` / `_30d_avg` | 观察窗口的日均 |
+| `_1d` / `_24h` / `_3d` / `_7d` / `_30d` / `_90d` / `_180d` | **归因窗口**（转化当天 / 24h / 3d / …） |
+
+1. **`_1d` 有两种语义，靠指标族区分**：`ad_cost_1d` 是当日消耗（观察族），`ltv_iap_1d` 是转化当天 LTV（归因族）。语义层用 `family` 字段锁定，不让模型猜。
+2. **比率型指标不存窗口聚合列**：`ctr` / `cpa` / `roi` 一律用分子分母各自取窗口值现算，禁止 `ctr_7d_avg` 这类列（「7 日 CTR 的平均」无数学意义）。
+3. **ROI 属归因族**：`roi_7d = ltv_total_7d / ad_cost_1d`，不可与 `ad_cost_7d` 直接相除。
+
+## 指标分级（30 个）
+
+- **P0（10）**：`ad_cost`、`ad_expo_cnt`、`ad_clk_cnt`、`activate_cnt`、`ltv_iaa`、`ltv_iap`、`ltv_total`、`roi`、`settle_amt`、`achieve_rate`
+  → 语义层必须精确，面试会追问，简历只引这几个。
+- **P1（13）**：`ctr`、`cpc`、`cvr`、`cpa`、`media_revenue`、`ecpm`、`ad_show_cnt`、`show_uv`、`attrib_rate`、`revisit_uv`、`revisit_rate`、`retention_1d`、`base_amt`
+- **P2（7）**：`arpu`、`imp_per_dau`、`link_revisit_ratio`、`policy_ratio`、`payout_cnt`、`diff_amt`、`industry_cost`
+
+详见 `semantic/metrics.yaml`。
+
+## 已实现的自洽约束（`gen_data.py` 自动校验）
+
+- **LTV 归因窗口单调**：`ltv_*_1d <= ltv_*_24h <= ... <= ltv_*_180d`，0 异常
+- **ROI 窗口单调**：`roi_1d <= ... <= roi_180d`，0 异常
+- **观察窗口对得上**：`ad_cost_7d` 与按明细重算结果逐分一致
+- **结算不超基数**：`settle_amt <= expect_amt`，0 异常
+- **粒度自洽**：`Σ(ad_id 级消耗) == Σ(group_id 级消耗)`
+- **量级合理**：CPC 0.5–3 元、eCPM 10–80 元、`roi_180d` 多在 0.5–1.3
+
+## 当前进度
+
+| 阶段 | 状态 |
+| --- | --- |
+| 0 定范围与备料 | 完成（域＝游戏广告；30 指标分级；五类题样例已出） |
+| 0.5 分区与方言对齐 | **完成**（`dt` 分区、Hive/DuckDB 双方言 DDL 派生、7 条跨引擎回归） |
+| 1 语义层 | **完成**（表级 22 张 / 字段 184 个 / 指标 30 个；白名单 163、受限 16、PII 5；loader 与 DDL 强一致，反向自测 4/4） |
+| 2 Schema 检索 | 待做（embedding 已定：text-embedding-v4 1024 维，bge-m3 对照；门禁 Recall@5 ≥90%） |
+| 3 受控生成 | 待做（模型已定：Qwen3.8-Flash 主力 / Max 升级，升级率 <20%） |
+| 4 校验与自修复 | 待做 |
+| 5 结果自证与拒答 | 待做 |
+| 6 评测体系 | 待做（40 条题 + 双指标 + 门禁；出题 DeepSeek-v4-pro 异族，裁判双裁换序 + kappa ≥0.6） |
+| 7 服务化 | 待做 |
+| 8 作品化 | 待做 |
+
+## 已知局限（README 主动写，面试是加分项）
+
+- 不支持跨域 join；不支持实时；口径仅覆盖 30 个指标。
+- 数据为合成，`roi` 与 LTV 的关系曲线是假设值，不代表真实业务分布。
+- `achieve_rate` 分母暂按「政策目标消耗」定义（待业务确认）；`arpu` 的 DAU 口径暂按「游戏 DAU」。
+- 通用大宽表 `mid_game_1d` 命名待确认，粒度暂到 `industry × principle`。

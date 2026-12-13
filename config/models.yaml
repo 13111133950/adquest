@@ -1,0 +1,111 @@
+# 四角色模型配置（2026-12-13 定稿）
+# 价格单位：元 / 百万 tokens；均来自 2026-12 公开价目，投用前以百炼控制台当日价核对。
+# 关键约束：四角色判据不同，不可用同一模型兼任「生成」与「裁判」。
+
+version: 1
+currency: CNY
+price_unit: per_1m_tokens
+
+roles:
+
+  # ① 代码生成：运行时主链路，调用量最高 → 便宜 + 可校验 + 重试
+  sql_generation:
+    purpose: 自然语言 → Hive SQL，受控生成
+    primary:
+      model: qwen3.8-flash
+      family: qwen
+      input: 0.8
+      output: 2.7
+      cache_hit: 0.1
+      context: 1000000
+      capabilities: [structured_output, function_calling]
+    escalate:
+      model: qwen3.8-max
+      family: qwen
+      input: 0.8
+      output: 2.7
+      trigger: 两轮修复仍失败
+    offline:
+      model: qwen2.5-coder:7b
+      via: ollama
+      purpose: 断网演示与成本归零对照，不进生产链路
+    gates:
+      escalation_rate_max: 0.20
+      exec_pass_rate_min: 0.95
+      result_accuracy_min: 0.70
+
+  # ② 向量化：建索引时用，量小；换模型必须全量重建索引
+  embedding:
+    purpose: 22 表 / 184 字段的 Schema 语义检索
+    primary:
+      model: text-embedding-v4
+      family: qwen
+      provider: dashscope
+      dim: 1024
+      max_input_tokens: 8192
+      input: 0.5
+    fallback:
+      model: bge-m3
+      family: bge
+      dim: 1024
+      max_input_tokens: 8192
+      purpose: 离线 / 演示 / 断网场景
+    rerank_optional:
+      model: bge-reranker-v2-m3
+      condition: Recall@5 缺口仍大于 10% 时引入，否则不加依赖
+    rules:
+      - reindex_required_on_model_change
+      - no_mixed_vectors
+      - dim_default_1024
+    gates:
+      schema_recall_at_5_min: 0.90
+      mrr_min: 0.70
+
+  # ③ 评测集生成：必须与生成侧异族，防「自产自证」
+  eval_generation:
+    purpose: 真实问法的口语改写与同义变体扩充
+    primary:
+      model: deepseek-v4-pro
+      family: deepseek
+      input: 12
+      output: 24
+      cache_hit: 1
+    # 注：出题(D)与裁判(D)当前同族，是可用性折中；主要偏差来源是「裁判 vs 生成」，
+    # 这条靠 真实问法占比≥60% + 人工筛 兜底。若日后接入第三家，优先把出题换族。
+    rules:
+      - origin_tag_required        # 每题标 real / paraphrase / synthetic
+      - real_share_min_0_6         # 真实问法占比 ≥60%
+      - human_review_required      # 模型出的题必须人工筛
+    gates:
+      synthetic_share_max: 0.40
+      class_distribution_dev_max: 0.10
+
+  # ④ 评测裁判：能力须高于被测 + 异族 + 换序双判 + 硬判分优先
+  judging:
+    purpose: 语义等价 SQL 判定与「该不该反问」判定（结果集比对不需 LLM）
+    primary:
+      model: deepseek-v4-pro
+      family: deepseek
+      input: 12
+      output: 24
+      cache_hit: 1
+    secondary:
+      model: glm-5.3
+      family: glm
+      price_note: 折算约 12 / 42（$1.4 / $4.4），以智谱或千帆当日价为准
+    rules:
+      - swap_order_required       # 每对换序判两次，冲突记 tie
+      - two_judge_agree           # 双裁都判赢才算赢
+      - hard_result_compare_first # 先比对执行结果集，LLM 只兜底语义等价
+    gates:
+      position_flip_rate_max: 0.05
+      cohen_kappa_min: 0.60
+      kappa_retire_below: 0.40
+      human_sample_rate: 0.10
+
+# 成本量级（阶段 2–6 全跑完 < ¥50），写入只为说明「成本非约束」
+cost_notes:
+  embedding_full_index: "< ¥0.01"
+  eval_run_40_cases: "≈ ¥3"
+  eval_cases_generation: "≈ ¥5"
+  sql_1k_requests: "¥2.6 ~ ¥21"

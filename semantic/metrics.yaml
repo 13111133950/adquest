@@ -1,0 +1,340 @@
+# 游戏广告域指标语义层 v3
+# level: P0 语义层必须精确 / P1 常用 / P2 长尾
+# family: observation（观察窗口，_Nd 语义） | attribution（归因窗口，_dN 语义）
+# data_source 全部为 synthetic，不含真实业务数据
+# assumption: true 表示口径为用户未最终确认、按行业通用定义暂定
+
+meta:
+  domain: 游戏广告
+  database: adadm            # 库名即项目名；表名 mid_*/adm_*/dim_*
+  convention:
+    single_day: _1d
+    multi_day_sum: _7d / _30d / _90d / _180d   # 本身即聚合，不加 _sum
+    multi_day_avg: _7d_avg / _30d_avg
+    attribution_window: _1d / _24h / _3d / _7d / _30d / _90d / _180d
+  rules:
+    - 比率型指标不存窗口聚合列，必须用分子分母各自取窗口值现算
+    - _1d 有两种语义：观察族为当日，归因族为转化当天，由 family 字段锁定
+    - roi 为归因族：roi_w = ltv_total_w / 同期买量消耗，不可与 ad_cost_7d 直接相除
+
+metrics:
+  - name: ad_cost
+    cn: 投放消耗
+    level: P0
+    family: observation
+    table: mid_buy_convert_1d
+    expr: sum(ad_cost)
+    windows: [1d, 7d, 30d, 90d, 180d]
+    aliases: [消耗, 花钱, 投放额, 投放成本]
+    data_source: synthetic
+
+  - name: ad_expo_cnt
+    cn: 曝光量
+    level: P0
+    family: observation
+    table: mid_buy_convert_1d
+    expr: sum(ad_expo_cnt)
+    windows: [1d, 7d, 30d]
+    aliases: [曝光, 展示量, 曝光数]
+    data_source: synthetic
+
+  - name: ad_clk_cnt
+    cn: 点击量
+    level: P0
+    family: observation
+    table: mid_buy_convert_1d
+    expr: sum(ad_clk_cnt)
+    windows: [1d, 7d, 30d]
+    aliases: [点击, 点击数, clk]
+    data_source: synthetic
+
+  - name: activate_cnt
+    cn: 激活量
+    level: P0
+    family: observation
+    table: mid_buy_convert_1d
+    expr: sum(activate_cnt)
+    windows: [1d, 7d, 30d]
+    aliases: [转化数, 装机量, 激活数]
+    data_source: synthetic
+
+  - name: ltv_iaa
+    cn: IAA LTV
+    level: P0
+    family: attribution
+    table: mid_ltv_1d
+    expr: sum(ltv_amt) where game_type = 'IAA'
+    windows: [1d, 24h, 3d, 7d, 30d, 90d, 180d]
+    aliases: [广告变现 LTV, IAA 回收]
+    data_source: synthetic
+
+  - name: ltv_iap
+    cn: IAP LTV
+    level: P0
+    family: attribution
+    table: mid_ltv_1d
+    expr: sum(ltv_amt) where game_type = 'IAP'
+    windows: [1d, 24h, 3d, 7d, 30d, 90d, 180d]
+    aliases: [内购 LTV, 付费 LTV, IAP 回收]
+    data_source: synthetic
+
+  - name: ltv_total
+    cn: 合计 LTV
+    level: P0
+    family: attribution
+    table: adm_custom_disclose_ds
+    expr: ltv_iaa_w + ltv_iap_w
+    windows: [1d, 24h, 3d, 7d, 30d, 90d, 180d]
+    aliases: [总 LTV, 综合 LTV, 回收]
+    data_source: synthetic
+
+  - name: roi
+    cn: 买变比 / ROI
+    level: P0
+    family: attribution
+    table: adm_custom_disclose_ds
+    expr: ltv_total_w / ad_cost_1d
+    windows: [1d, 24h, 3d, 7d, 30d, 90d, 180d]
+    aliases: [投产比, 回收率, 买变一体, 变现比]
+    data_source: synthetic
+    note: 方向为变现 LTV / 买量消耗，已由用户确认
+
+  - name: settle_amt
+    cn: 政策结算金额
+    level: P0
+    family: observation
+    table: adm_policy_settle_ds
+    expr: sum(settle_amt)
+    windows: []
+    aliases: [拨款, 结算额, 结算金额]
+    data_source: synthetic
+
+  - name: achieve_rate
+    cn: 政策达成率
+    level: P0
+    family: observation
+    table: adm_policy_settle_ds
+    expr: 实际消耗 / 政策目标消耗
+    windows: []
+    aliases: [完成率, 达标率]
+    data_source: synthetic
+    assumption: true
+
+  - name: ctr
+    cn: 点击率
+    level: P1
+    family: ratio
+    table: mid_buy_convert_1d
+    expr: ad_clk_cnt / ad_expo_cnt
+    windows: [1d, 7d, 30d]
+    aliases: [CTR, 点展比]
+    data_source: synthetic
+
+  - name: cpc
+    cn: 平均点击成本
+    level: P1
+    family: ratio
+    table: mid_buy_convert_1d
+    expr: ad_cost / ad_clk_cnt
+    windows: [1d, 7d, 30d]
+    aliases: [点击单价, 点击成本]
+    data_source: synthetic
+
+  - name: cvr
+    cn: 激活率
+    level: P1
+    family: ratio
+    table: mid_buy_convert_1d
+    expr: activate_cnt / ad_clk_cnt
+    windows: [1d, 7d, 30d]
+    aliases: [转化率, 激活转化率]
+    data_source: synthetic
+
+  - name: cpa
+    cn: 激活成本
+    level: P1
+    family: ratio
+    table: mid_buy_convert_1d
+    expr: ad_cost / activate_cnt
+    windows: [1d, 7d, 30d]
+    aliases: [获客成本, 买量成本, CPA]
+    data_source: synthetic
+
+  - name: media_revenue
+    cn: 变现收入
+    level: P1
+    family: observation
+    table: mid_media_monetize_1d
+    expr: sum(media_revenue)
+    windows: [1d, 7d, 30d]
+    aliases: [媒体收入, 广告收入, 变现]
+    data_source: synthetic
+
+  - name: ecpm
+    cn: 千次曝光收入
+    level: P1
+    family: ratio
+    table: mid_media_monetize_1d
+    expr: media_revenue / ad_expo_cnt * 1000
+    windows: [1d, 7d, 30d]
+    aliases: [eCPM, 千次展示收益]
+    data_source: synthetic
+
+  - name: ad_show_cnt
+    cn: 展示量
+    level: P1
+    family: observation
+    table: mid_media_monetize_1d
+    expr: sum(ad_show_cnt)
+    windows: [1d, 7d]
+    aliases: [展示, show]
+    data_source: synthetic
+
+  - name: show_uv
+    cn: 展示用户数
+    level: P1
+    family: observation
+    table: mid_media_monetize_1d
+    expr: sum(show_uv)  # 仅单日可用，跨天需保留天数/去重口径
+    windows: [1d, 7d]
+    aliases: [曝光 UV, 展示人数]
+    data_source: synthetic
+    additive: false
+
+  - name: attrib_rate
+    cn: 归因率
+    level: P1
+    family: ratio
+    table: mid_attrib_1d
+    expr: attrib_activate_cnt / activate_cnt
+    windows: [1d, 7d]
+    aliases: [可归因比例, 归因覆盖]
+    data_source: synthetic
+    cross_table: true
+    join_hint: attrib_1d.principle_id+group_id+ad_id+dt = buy_convert_1d 同键
+
+  - name: revisit_uv
+    cn: 复访用户数
+    level: P1
+    family: observation
+    table: mid_revisit_1d
+    expr: sum(revisit_uv)
+    windows: [1d, 7d, 30d]
+    aliases: [回访 UV, 复访人数]
+    data_source: synthetic
+    additive: false
+
+  - name: revisit_rate
+    cn: 复访率
+    level: P1
+    family: ratio
+    table: mid_revisit_1d
+    expr: revisit_uv / active_uv
+    windows: [1d, 7d, 30d]
+    aliases: [回访率]
+    data_source: synthetic
+    cross_table: true
+    join_hint: revisit_1d.game_id+dt = traffic_1d 同键
+
+  - name: retention_1d
+    cn: 次日留存
+    level: P1
+    family: ratio
+    table: mid_traffic_1d
+    expr: D+1 活跃 / D 新增
+    windows: [1d, 7d, 30d]
+    aliases: [次留, 留存率]
+    data_source: synthetic
+    formal: false
+    todo: 需明确 D+1 活跃口径是否含自然量
+
+  - name: base_amt
+    cn: 分成基数
+    level: P1
+    family: observation
+    table: mid_policy_base_1d
+    expr: sum(base_share_amt)
+    windows: []
+    aliases: [计提基数, 分成基数]
+    data_source: synthetic
+
+  - name: arpu
+    cn: 人均收入
+    level: P2
+    family: ratio
+    table: mid_media_monetize_1d
+    expr: media_revenue / dau
+    windows: [1d, 7d, 30d]
+    aliases: [ARPU]
+    data_source: synthetic
+    assumption: true
+    cross_table: true
+    join_hint: media_monetize_1d.game_id+dt = traffic_1d 同键
+
+  - name: imp_per_dau
+    cn: 人均曝光
+    level: P2
+    family: ratio
+    table: mid_media_monetize_1d
+    expr: ad_expo_cnt / dau
+    windows: [1d, 7d]
+    aliases: [人均展示]
+    data_source: synthetic
+    cross_table: true
+    join_hint: media_monetize_1d.game_id+dt = traffic_1d 同键
+
+  - name: link_revisit_ratio
+    cn: 联动复访占比
+    level: P2
+    family: ratio
+    table: mid_revisit_1d
+    expr: 联动复访 UV / 复访 UV
+    windows: [1d, 7d]
+    aliases: [联动占比]
+    data_source: synthetic
+    formal: false
+
+  - name: policy_ratio
+    cn: 分成比例
+    level: P2
+    family: observation
+    table: adm_policy_factor_ds
+    expr: 按 factor_code 阶梯取档（factor_value）
+    windows: []
+    aliases: [分成率, 返点]
+    data_source: synthetic
+    formal: false
+    restricted: true
+    note: 分成条款属商业敏感，需授权
+
+  - name: payout_cnt
+    cn: 发放笔数
+    level: P2
+    family: observation
+    table: adm_policy_settle_ds
+    expr: sum(payout_cnt)
+    windows: []
+    aliases: [单量, 结算笔数]
+    data_source: synthetic
+
+  - name: diff_amt
+    cn: 结算差异
+    level: P2
+    family: observation
+    table: mid_settle_detail_1d
+    expr: expect_amt - settle_amt
+    windows: []
+    aliases: [对账差, 差额]
+    data_source: synthetic
+
+  - name: industry_cost
+    cn: 行业消耗
+    level: P2
+    family: observation
+    table: mid_game_1d
+    expr: sum(ad_cost)
+    windows: [1d, 7d, 30d]
+    aliases: [行业大盘]
+    data_source: synthetic
+    dims: [industry_id]
+
