@@ -1,10 +1,20 @@
-# 四角色模型配置（2026-12-13 定稿）
+# 四角色模型配置（2026-12-13 定稿，2026-12-13 晚改选 Qwen4）
 # 价格单位：元 / 百万 tokens；均来自 2026-12 公开价目，投用前以百炼控制台当日价核对。
 # 关键约束：四角色判据不同，不可用同一模型兼任「生成」与「裁判」。
 
-version: 1
+version: 2
 currency: CNY
 price_unit: per_1m_tokens
+region: 华北2(北京)
+
+changelog:
+  - date: 2026-12-13
+    change: 生成档 qwen3.8-flash → qwen4-35b-a3b；升级档 qwen3.8-max → qwen4-max
+    why: 35B-A3B 单价更低（0.8/2.7 → 0.4/2.4）、代码能力更强（DeepSWE 61.8 > 58.7）、
+         Apache 2.0 可本地跑；qwen3.8 系列已被第三方评测标记 deprecated，长期需迁移
+  - date: 2026-12-13
+    fix: escalate 价格由 0.8/2.7（误抄 Flash）修正为 10.7/32
+    why: 原值让升级成本被低估约 13 倍，escalation_rate_max 的算式全错
 
 roles:
 
@@ -12,23 +22,29 @@ roles:
   sql_generation:
     purpose: 自然语言 → Hive SQL，受控生成
     primary:
-      model: qwen3.8-flash
+      model: qwen4-35b-a3b
       family: qwen
-      input: 0.8
-      output: 2.7
-      cache_hit: 0.1
+      provider: dashscope
+      input: 0.4
+      output: 2.4
+      cache_hit: 0.02
       context: 1000000
+      license: apache-2.0
       capabilities: [structured_output, function_calling]
-    escalate:
-      model: qwen3.8-max
-      family: qwen
-      input: 0.8
-      output: 2.7
-      trigger: 两轮修复仍失败
-    offline:
-      model: qwen2.5-coder:7b
+    local:
+      model: qwen4-35b-a3b
       via: ollama
-      purpose: 断网演示与成本归零对照，不进生产链路
+      mem_required_gb: 18
+      purpose: 断网演示与成本归零对照；与 primary 同模型，换部署不换权重，行为可比
+    escalate:
+      model: qwen4-max
+      family: qwen
+      provider: dashscope
+      input: 10.7
+      output: 32
+      cache_hit: 0.53
+      trigger: 两轮修复仍失败
+      note: 单次成本约 primary 的 13 倍，故升级率必须压住
     gates:
       escalation_rate_max: 0.20
       exec_pass_rate_min: 0.95
@@ -38,21 +54,25 @@ roles:
   embedding:
     purpose: 22 表 / 184 字段的 Schema 语义检索
     primary:
+      model: qwen3-embedding:0.6b
+      family: qwen
+      provider: ollama
+      dim: 1024
+      max_input_tokens: 8192
+      input: 0
+      note: 本地推理，零成本、断网可用；实际使用以此为准，不用云端 embedding
+    fallback:
       model: text-embedding-v4
       family: qwen
       provider: dashscope
       dim: 1024
       max_input_tokens: 8192
       input: 0.5
-    fallback:
-      model: bge-m3
-      family: bge
-      dim: 1024
-      max_input_tokens: 8192
-      purpose: 离线 / 演示 / 断网场景
+      purpose: 无本地推理环境时兜底（未启用）
     rerank_optional:
-      model: bge-reranker-v2-m3
-      condition: Recall@5 缺口仍大于 10% 时引入，否则不加依赖
+      model: gte-rerank-v2
+      provider: dashscope
+      condition: 阶段 2 实测有害（MRR -6pp），默认关闭，仅在检索形态变更后复测
     rules:
       - reindex_required_on_model_change
       - no_mixed_vectors
@@ -104,8 +124,11 @@ roles:
       human_sample_rate: 0.10
 
 # 成本量级（阶段 2–6 全跑完 < ¥50），写入只为说明「成本非约束」
+# 算式：1k 请求 × 输入 2k~10k tokens、输出 300 tokens，按 primary 价
 cost_notes:
-  embedding_full_index: "< ¥0.01"
+  sql_1k_requests: "¥1.5 ~ ¥4.7"
+  sql_1k_with_prefix_cache: "≈ ¥1.7（8 成输入命中缓存，0.02 元/百万）"
+  sql_1k_all_escalated: "¥20 ~ ¥62（对比项：说明升级率为何必须有门禁）"
+  embedding_full_index: "¥0（本地 ollama）"
   eval_run_40_cases: "≈ ¥3"
   eval_cases_generation: "≈ ¥5"
-  sql_1k_requests: "¥2.6 ~ ¥21"

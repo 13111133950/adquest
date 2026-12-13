@@ -109,7 +109,7 @@ def selftest(cfg):
     ))
     cases.append((
         "裁判改成与生成同族（qwen）",
-        mutate(lambda c: c["roles"]["judging"]["primary"].update({"model": "qwen3.8-max", "family": "qwen"})),
+        mutate(lambda c: c["roles"]["judging"]["primary"].update({"model": "qwen4-max", "family": "qwen"})),
     ))
     cases.append((
         "主副裁同族",

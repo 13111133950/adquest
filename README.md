@@ -14,7 +14,7 @@
 
 一句话：**要证明的是「数仓的口径、权限、验收可以变成模型必须遵守的约束」，会写 SQL 只是副产品。**
 
-**当前状态（2026-12-13）**：地基（阶段 0–1）与 Schema 检索（阶段 2）已完成——22 表语义层、Hive/DuckDB 双方言 DDL 派生、跨引擎回归 7/7、语义层与 DDL 强一致校验 + 反向自测 4/4、Schema 召回 Recall@5 **0.991** / MRR **0.929**（门禁 0.90 / 0.70，见 [阶段 2 报告](docs/stage2-retrieval.md)）。受控生成、校验自修复、结果自证与评测体系尚未实现，详见[当前进度](#当前进度)。本 README 只把**已跑通的部分**写成既成事实。
+**当前状态（2026-12-13）**：地基（阶段 0–1）与 Schema 检索（阶段 2）已完成——22 表语义层、Hive/DuckDB 双方言 DDL 派生、跨引擎回归 7/7、语义层与 DDL 强一致校验 + 反向自测 4/4、Schema 召回 Recall@5 **0.991** / MRR **0.929**（门禁 0.90 / 0.70，见 [阶段 2 报告](docs/stage2-retrieval.md)）。受控生成、校验自修复、结果自证与评测体系尚未实现，详见[当前进度](#当前进度)与[架构总览](docs/architecture.md)。本 README 只把**已跑通的部分**写成既成事实。
 
 > 本仓库所有数据均为**合成数据**（`scripts/gen_data.py` 生成，固定种子可复现），schema 基于真实业务经验脱敏重建，不含任何真实业务数据与客户信息。
 
@@ -54,7 +54,7 @@ adquest/
 ├── semantic/metrics.yaml # 30 个指标的语义层（分级、口径、别名、窗口、口径族）
 ├── semantic/loader.py    # 语义层加载 + 与 DDL 强一致校验 + 白名单产出
 ├── config/models.yaml    # 四角色模型配置（生成/向量化/出题/裁判 + 门禁阈值）
-├── build/*.json          # 产出：schema.json / whitelist.json / denylist.json（不入库）
+├── build/*.json          # 产出：schema.json / whitelist.json / denylist.json / retrieval_index.json / vectors_*.json（不入库）
 ├── scripts/gen_data.py   # 合成数据生成器（stdlib，无依赖）
 ├── scripts/load.py       # 建库 + 装载 + 4 条冒烟查询
 ├── scripts/gen_hive_ddl.py   # DuckDB DDL → Hive DDL 派生器
@@ -63,10 +63,12 @@ adquest/
 ├── scripts/check_models.py   # 四角色配置校验 + 自测（同族裁判必被拦下）
 ├── scripts/check_naming.py   # 命名守卫：库名/表前缀/全限定，四处对齐
 ├── src/adquest/retrieval/    # 检索层：units（语义层→单元）/ bm25 / hybrid / embedding
-├── index/build_index.py      # 建 Schema 检索索引
+├── index/build_index.py      # 建 Schema 检索索引（BM25）
+├── index/build_vectors.py    # 建向量索引（本地 ollama，换模型必须 --force 全量重建）
 ├── eval/queries.yaml         # 111 条 Schema 召回评测集（template 99 + hard 12，均 synthetic）
 ├── eval/make_queries.py      # 评测集生成器（带 gold 存在性自检）
 ├── eval/schema_recall.py     # Recall@5 / MRR 评测，按来源与类型分组，输出失败样例
+├── docs/architecture.md      # 架构总览：构建期/运行期全景图、产物落盘位置、向量索引细节
 ├── docs/stage2-retrieval.md  # 阶段 2 报告：四档实测 + rerank 为何有害 + 已知缺口
 ├── data/*.csv            # 生成的数据（不入库）
 └── adquest.duckdb        # 本地库（不入库）
@@ -137,7 +139,7 @@ adquest/
 
 | 角色 | 选定 | 单价（元/百万） | 判据 |
 | - | - | - | - |
-| ① 代码生成（NL2SQL） | Qwen3.8-Flash → 失败升级 Qwen3.8-Max | 0.8 / 2.7（缓存 0.1） | 高频调用 + 结果可硬校验，便宜模型 + 重试更划算 |
+| ① 代码生成（NL2SQL） | **Qwen4-35B-A3B**（Apache 2.0，35B 总参 / 3B 激活）→ 失败升级 Qwen4-Max | 0.4 / 2.4（缓存 0.02）<br>升级档 10.7 / 32 | 高频调用 + 结果可硬校验，便宜模型 + 重试更划算；**本机 18GB 内存可跑同一权重**，断网演示不换模型 |
 | ② 向量化 | **实际索引：本地 ollama `qwen3-embedding:0.6b`**（1024 维，零成本、断网可跑）；云端备选 text-embedding-v4 / bge-m3 | 0（本地）/ 0.5 | 201 条单元全量索引，看 Recall@5；实测向量只补 0.9pp |
 | ③ 评测集生成 | DeepSeek-v4-pro | 12 / 24 | **必须与生成侧异族**，防「自产自证」 |
 | ④ 评测裁判 | DeepSeek-v4-pro 主 + GLM 副 | 12 / 24 | 能力高于被测 + 异族 + **换序双判** |
@@ -145,7 +147,7 @@ adquest/
 三条纪律写成了可执行断言（`scripts/check_models.py`）：**裁判与生成不得同族、主副裁不得同族、embedding 必须声明换模型即全量重建索引**。
 `--selftest` 故意制造四类破坏配置，**5 / 5 全部拦下**——包括最容易犯的「把裁判也换成 Qwen 图省事」。
 
-关键工程点：判分以**执行结果集比对**为主，LLM 只在语义等价 SQL 与「该不该反问」上兜底，所以裁判调用量小、可以用旗舰级；而生成侧用便宜模型，靠重试 + 静态校验 + 白名单拦住错误。两者价位差 15 倍，但各自在正确的位置上。
+关键工程点：判分以**执行结果集比对**为主，LLM 只在语义等价 SQL 与「该不该反问」上兜底，所以裁判调用量小、可以用旗舰级；而生成侧用便宜模型，靠重试 + 静态校验 + 白名单拦住错误。两者单价差 13–27 倍，但各自在正确的位置上——**升级档单次成本是主力的 13 倍，所以「升级率 <20%」不是保险系数，是成本闸门**。
 
 ## 列命名规范（三条硬规则）
 
@@ -185,7 +187,7 @@ adquest/
 | 0.5 分区与方言对齐 | **完成**（`dt` 分区、Hive/DuckDB 双方言 DDL 派生、7 条跨引擎回归） |
 | 1 语义层 | **完成**（表级 22 张 / 字段 184 个 / 指标 30 个；白名单 163、受限 16、PII 5；loader 与 DDL 强一致，反向自测 4/4） |
 | 2 Schema 检索 | **完成**（201 单元：171 字段 + 30 指标；BM25 基线 0.982/0.939 → 混合 rrf 向量权重 0.3 达 **0.991/0.929**；rerank 实测有害，已决定不引入；缺口=维度槽位，归阶段 3） |
-| 3 受控生成 | 待做（模型已定：Qwen3.8-Flash 主力 / Max 升级，升级率 <20%） |
+| 3 受控生成 | 待做（模型已定：Qwen4-35B-A3B 主力 / Qwen4-Max 兜底，升级率 <20%） |
 | 4 校验与自修复 | 待做 |
 | 5 结果自证与拒答 | 待做 |
 | 6 评测体系 | 待做（40 条题 + 双指标 + 门禁；出题 DeepSeek-v4-pro 异族，裁判双裁换序 + kappa ≥0.6） |
