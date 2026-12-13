@@ -21,9 +21,12 @@ uv run python scripts/check_naming.py    # 应 ✅（库 adadm + mid_/adm_/dim_ 
 
 ## 2. 当前进度
 
-已完成：阶段 0（范围与备料）、0.5（分区与方言）、1（语义层 22 表 / 184 字段 / 30 指标）。
-**下一步：阶段 2 Schema 检索** —— 先做零模型 BM25 基线测 Recall@5，不要直接接 embedding。
-门禁：Recall@5 ≥90%、MRR ≥0.70。rerank 暂不引入（缺口 >10% 再说）。
+已完成：阶段 0（范围与备料）、0.5（分区与方言）、1（语义层 22 表 / 184 字段 / 30 指标）、
+阶段 2（Schema 检索：201 单元，BM25 0.982/0.939 → 混合 0.991/0.929，rerank 实测否决）。
+
+**下一步：阶段 3 受控生成** —— Prompt 组装（静态摘要在前保前缀缓存）→ 生成 Hive SQL →
+白名单校验 → sqlglot 转 DuckDB 真执行。先跑通 5 条 smoke 再扩到 111 条。
+门禁：执行通过率 ≥95%、结果准确率 ≥70%、升级率 <20%（且**升级需用户确认**）。
 
 ## 3. 已锁定纪律（不回退）
 
@@ -37,6 +40,10 @@ uv run python scripts/check_naming.py    # 应 ✅（库 adadm + mid_/adm_/dim_ 
 8. 指标三属性保留：`additive: false` / `cross_table: true` / `formal: false`。
 9. 计划类文档不写工时与全职兼职双排期。
 10. **提交即推送**：每次改动 commit 后直接 `git push origin main`，不留只在本地；远端 `git@github.com:13111133950/adquest.git`。
+11. **调升级档（Qwen4-Max）必须先得到用户确认**，不得静默升级、不得在脚本里自动兜底。
+    配置写在 `config/models.yaml` 的 `policies.escalation_requires_user_approval` 与
+    `roles.sql_generation.escalate.requires_approval`，由 `check_models.py` 断言（漏了就 FAIL）。
+    未获确认时的行为是**拒答并说明「该问题需要更强模型，待确认」**，不是换个模型硬答。
 
 ## 4. 还缺的输入（只有用户能给）
 

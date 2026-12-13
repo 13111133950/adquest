@@ -7,6 +7,13 @@ currency: CNY
 price_unit: per_1m_tokens
 region: 华北2(北京)
 
+# 不可自动化的红线：任何调用升级档（Max）的行为都必须先拿到用户明确确认。
+# 理由不是钱多，是「贵模型会把错误藏起来」——它能让一个本该被校验拦下的问题看起来跑通了。
+# 这条由 scripts/check_models.py 断言（escalate 必须声明 requires_approval: true），不是口头约定。
+policies:
+  escalation_requires_user_approval: true
+  fallback_on_approval_denied: 拒答并说明「该问题需要更强模型，待确认」
+
 changelog:
   - date: 2026-12-13
     change: 生成档 qwen3.8-flash → qwen4-35b-a3b；升级档 qwen3.8-max → qwen4-max
@@ -44,7 +51,8 @@ roles:
       output: 32
       cache_hit: 0.53
       trigger: 两轮修复仍失败
-      note: 单次成本约 primary 的 13 倍，故升级率必须压住
+      requires_approval: true      # 红线：先问用户，不得静默升级
+      note: 单次成本约 primary 的 13 倍，故升级率必须压住；且必先经用户确认
     gates:
       escalation_rate_max: 0.20
       exec_pass_rate_min: 0.95

@@ -25,15 +25,15 @@
 
 ```mermaid
 flowchart TB
-    A["semantic/tables.yaml<br/>22 表 / 184 字段"] --> L["semantic/loader.py<br/>强一致校验"]
-    B["semantic/metrics.yaml<br/>30 指标"] --> L
-    C["sql/schema.sql<br/>DuckDB DDL"] --> L
-    L -->|"唯一运行时真相"| S["build/schema.json<br/>44 KB"]
-    S --> H["scripts/gen_hive_ddl.py<br/>→ sql/schema_hive.sql"]
-    H --> V["scripts/check_dialect.py<br/>7 条跨引擎回归"]
-    S --> I["index/build_index.py<br/>→ build/retrieval_index.json<br/>68 KB · 201 单元 · BM25"]
-    S --> E["index/build_vectors.py<br/>→ build/vectors_*.json<br/>2.7 MB · 201 × 1024"]
-    S --> W["build/whitelist.json<br/>build/denylist.json<br/>可查 / 禁查清单"]
+    A["表与字段定义<br/>semantic/tables.yaml"] --> L["语义层加载器<br/>semantic/loader.py"]
+    B["指标口径定义<br/>semantic/metrics.yaml"] --> L
+    C["建表语句<br/>sql/schema.sql"] --> L
+    L -->|"一致校验后产出"| S["运行时唯一真相<br/>build/schema.json"]
+    S --> H["Hive DDL 派生器<br/>scripts/gen_hive_ddl.py<br/>→ sql/schema_hive.sql"]
+    H --> V["跨引擎回归<br/>scripts/check_dialect.py<br/>7 条断言"]
+    S --> I["检索索引构建器<br/>index/build_index.py<br/>→ 201 单元 · 68 KB"]
+    S --> E["向量索引构建器<br/>index/build_vectors.py<br/>→ 201×1024 · 2.64 MB"]
+    S --> W["可查 / 禁查清单<br/>build/whitelist.json<br/>163 可查 · 5 PII"]
 ```
 
 **为什么三路都从 `schema.json` 出发**：如果检索直接读 yaml、DDL 直接读 yaml、白名单再读一遍，就会出现「检索用的文本没经过校验」的漏洞——语义层里写错一个字段名，索引照建、检索照召回，错误一路流到 SQL。所以 `build_units()` 只认 `schema.json`，它是校验后的产物。
@@ -42,27 +42,28 @@ flowchart TB
 
 ---
 
-## 三、运行期：一条查询走完的五道闸
+## 三、运行期：一条查询走完的七步、四道闸
 
 ```mermaid
 flowchart LR
-    Q["业务一句话"] --> R["① 检索<br/>BM25 + 向量 RRF<br/>Top-5 单元<br/>✅ 已实现"]
-    R --> P["② Prompt 组装<br/>静态摘要在前<br/>few-shot 在后<br/>⬜ 阶段 3"]
-    P --> G["③ 受控生成<br/>Qwen4-35B-A3B<br/>→ 失败升级 Max<br/>⬜ 阶段 3"]
-    G --> C["④ 静态校验<br/>白名单 / 禁查词<br/>方言禁用项 / 时间边界<br/>⬜ 阶段 4"]
-    C -->|"不通过"| F["自修复<br/>回填错误信息重试<br/>≤ 2 轮"]
+    Q["业务一句话"] --> R["① 语义检索<br/>检索层 retrieval/<br/>Top-5 单元 · 已实现"]
+    R --> P["② 提示词组装<br/>静态摘要在最前<br/>保前缀缓存 · 阶段 3"]
+    P --> G["③ 受控生成<br/>Qwen4-35B-A3B<br/>阶段 3"]
+    G --> C["④ 静态校验<br/>白名单 / 方言 / 时间边界<br/>阶段 4"]
+    C -->|"不通过"| F["⑤ 自修复<br/>回填错误重试 ≤2 轮<br/>阶段 4"]
     F --> G
-    C -->|"通过"| X["⑤ sqlglot 转 DuckDB<br/>真执行"]
-    X --> Z["⑥ 结果自证 / 拒答<br/>口径说明 + 扫描行数<br/>⬜ 阶段 5"]
-    Z --> ANS["答案卡<br/>数字 + 用了哪版口径<br/>+ 能不能答"]
+    C -->|"通过"| X["⑥ 双引擎执行<br/>sqlglot 转 DuckDB<br/>阶段 4"]
+    X --> Z["⑦ 结果自证 / 拒答<br/>口径说明 + 扫描行数<br/>阶段 5"]
+    Z --> ANS["答案卡<br/>数字 + 用了哪版口径<br/>阶段 5"]
 ```
 
-**闸门为什么放在这五处**：模型输出是概率性的，能确定性拦住错误的只有代码。五道闸里只有 ②③ 依赖模型，其余全是确定性逻辑——这也是为什么「换更强的模型」不能替代任何一道闸。
+**为什么闸门必须是代码**：模型输出是概率性的，能确定性拦住错误的只有代码。七步里只有 ②③ 依赖模型，其余全是确定性逻辑——这就是「换更强的模型」替代不了任何一道闸的原因。
 
-- **① 检索**：已实现，`0.991 / 0.929`（Recall@5 / MRR）。
+- **① 语义检索**：已实现，`0.991 / 0.929`（Recall@5 / MRR）。
 - **④ 静态校验**：`build/whitelist.json`（163 可查字段）与 `denylist.json` 是**生成侧的地板**，宁可拒答不可瞎写。
-- **⑤ 双引擎**：对外是 Hive GPS，落地是 DuckDB。`sqlglot` 负责翻译，`QUALIFY` / `LATERAL VIEW` / `::` / `nvl` 在生成侧就禁掉，因为翻译不可靠的错误不如一开始不写。
-- **⑥ 自证**：这是把「准确率」换成「敢不敢用」的地方——业务要的不是 70 分，是「这个数怎么来的」。
+- **⑥ 双引擎**：对外是 Hive GPS，落地是 DuckDB。`sqlglot` 负责翻译，`QUALIFY` / `LATERAL VIEW` / `::` / `nvl` 在生成侧就禁掉——翻译不可靠的错误，不如一开始不写。
+- **⑦ 自证**：这是把「准确率」换成「敢不敢用」的地方——业务要的不是 70 分，是「这个数怎么来的」。
+- **升级档不在流程里**：③ 失败两次后**不是自动切 Qwen4-Max**，而是停下来问人（见第八节红线）。
 
 ---
 
@@ -159,14 +160,14 @@ adquest/
 
 ```mermaid
 flowchart LR
-    T["题库<br/>real ≥60% / paraphrase<br/>/ synthetic ≤40%"] --> RUN["跑全链路<br/>生成 → 校验 → 执行"]
+    T["题库<br/>eval/queries.yaml<br/>真实 ≥60%"] --> RUN["跑全链路<br/>生成 → 校验 → 执行"]
     RUN --> CMP["结果集比对<br/>硬判分优先"]
-    RUN --> Q{"该不该反问？"}
-    CMP --> J["LLM 兜底判语义等价<br/>双裁换序 · kappa ≥ 0.6"]
+    RUN --> Q{"该不该反问"}
+    CMP --> J["语义等价兜底<br/>LLM 双裁换序<br/>kappa ≥ 0.6"]
     Q --> J
-    J --> S["分数<br/>执行准确率 / 拒答准确率<br/>/ 幻觉率"]
-    S --> GATE{"过门禁？<br/>准确率 ≥0.70<br/>执行通过 ≥0.95"}
-    GATE -->|"否"| BLOCK["阻断合并<br/>（回归门禁）"]
+    J --> S["分数<br/>eval/schema_recall.py<br/>准确率 / 拒答率 / 幻觉率"]
+    S --> GATE{"过门禁"}
+    GATE -->|"否"| BLOCK["阻断合并<br/>回归门禁"]
     GATE -->|"是"| OK["记录基线"]
 ```
 
@@ -179,16 +180,20 @@ flowchart LR
 | 部件 | 预留在哪 | 何时做 |
 |---|---|---|
 | 槽位约束（维度词占位，解决「排名前十的游戏」召回维度被挤出） | 检索层 → 生成层之间 | 阶段 3 |
-| Prompt 前缀缓存（静态 schema 摘要在前，命中 0.02 元/百万） | 运行期 ② | 阶段 3 |
-| 自修复循环（错误信息回填，≤2 轮） | 运行期 ④→③ | 阶段 4 |
-| 结果卡（口径 + 扫描行数 + 是否估算） | 运行期 ⑥ | 阶段 5 |
-| 拒答策略（pii / 未暴露表 / 无对应指标） | 运行期 ⑥ | 阶段 5 |
+| 提示词前缀缓存（静态 schema 摘要在前，命中 0.02 元/百万） | 运行期 ② | 阶段 3 |
+| 自修复循环（错误信息回填，≤2 轮） | 运行期 ⑤→③ | 阶段 4 |
+| 结果卡（口径 + 扫描行数 + 是否估算） | 运行期 ⑦ | 阶段 5 |
+| 拒答策略（pii / 未暴露表 / 无对应指标） | 运行期 ⑦ | 阶段 5 |
+| 升级审批（Qwen4-Max 需人工确认） | 运行期 ③ 之外的独立入口 | 阶段 3 一并做 |
 | 服务化界面（只露业务视角，不露 SQL） | 最外层 | 阶段 7 |
 
 ---
 
-## 八、三条贯穿全链的硬约束
+## 八、四条贯穿全链的硬约束
 
 1. **时间边界由代码算**。`dt` 是 8 位字符串，多天同表，靠字典序定序。「最近 7 天」在代码里算成 `yyyyMMdd` 再拼进 SQL，绝不交给模型口算——模型算日期会错，而且错得很像对的。
 2. **单一来源派生**。DDL、索引、白名单全从 `build/schema.json` 出。任何「这里也有一份」都是未来的不一致。
 3. **不确定的就不给**。`pii` 字段不进索引、不进 prompt；未暴露表连「存在」都不让模型知道；算不出来就拒答并给出最接近的两个候选。**能算数、不点名。**
+4. **升级档必须问人**（用户 2026-12-13 定的红线）。调 Qwen4-Max **不得静默、不得自动兜底**，必须先拿到明确确认；未获确认时的行为是**拒答并说明「该问题需要更强模型，待确认」**，而不是换个模型硬答。
+   注意这条不是成本控制——真原因是**贵模型会把错误藏起来**：一个本该被静态校验拦下的问题，在 Max 手里可能「看起来跑通了」，于是校验闭环的意义被绕过。
+   落点：`config/models.yaml` 的 `policies.escalation_requires_user_approval` 与 `roles.sql_generation.escalate.requires_approval`，由 `scripts/check_models.py` 断言（漏了即 FAIL，反向自测 6/6）。

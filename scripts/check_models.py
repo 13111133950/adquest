@@ -8,10 +8,11 @@
   1. 四个角色必须齐全：sql_generation / embedding / eval_generation / judging
   2. 裁判必须与生成侧异族，且主副裁互不同族（防 self-preference bias）
   3. 每个角色必须带 gates 阈值；embedding 必须声明重建索引规则
+  4. **升级档必须声明 requires_approval: true**（调 Max 前必须拿到用户确认）
 
 任一条不满足即退出码 1。
 
-附加：--selftest 故意改坏配置，验证校验器不是摆设（4 类错误必须全部拦下）。
+附加：--selftest 故意改坏配置，验证校验器不是摆设（5 类错误必须全部拦下）。
 """
 
 import argparse
@@ -76,6 +77,13 @@ def check(cfg):
     if "swap_order_required" not in jrules:
         errs.append("judging 缺 swap_order_required 规则（位置偏差不可省）")
 
+    # --- 纪律 4：升级档必须人工确认（用户 2026-12-13 定的红线）---
+    if not (cfg.get("policies") or {}).get("escalation_requires_user_approval"):
+        errs.append("policies 缺 escalation_requires_user_approval：Max 调用必须经用户确认")
+    esc = roles["sql_generation"].get("escalate")
+    if isinstance(esc, dict) and not esc.get("requires_approval"):
+        errs.append("sql_generation.escalate 未声明 requires_approval: true（不得静默升级）")
+
     return errs
 
 
@@ -92,6 +100,12 @@ def report(cfg):
         )
         gates = ", ".join(f"{k}={v}" for k, v in roles[r].get("gates", {}).items())
         print(f"{r:<17} {m.get('model', '-'):<28} {price:<18} {gates}")
+
+    esc = roles["sql_generation"].get("escalate") or {}
+    if esc:
+        approval = "需用户确认 ✅" if esc.get("requires_approval") else "未声明确认 ❌"
+        print(f"{'  └ escalate':<17} {esc.get('model', '-'):<28} "
+              f"{str(esc.get('input')) + '/' + str(esc.get('output')):<18} {approval}")
 
 
 def selftest(cfg):
@@ -118,6 +132,10 @@ def selftest(cfg):
     cases.append((
         "删掉 swap_order_required",
         mutate(lambda c: c["roles"]["judging"]["rules"].remove("swap_order_required")),
+    ))
+    cases.append((
+        "升级档漏掉 requires_approval",
+        mutate(lambda c: c["roles"]["sql_generation"]["escalate"].pop("requires_approval")),
     ))
 
     ok = 0
