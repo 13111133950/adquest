@@ -36,6 +36,7 @@ uv run python scripts/check_naming.py    # 应 ✅（库 adadm + mid_/adm_/dim_ 
 7. 四角色模型不混用；**裁判必须与生成侧异族**（配置在 `config/models.yaml`）。
 8. 指标三属性保留：`additive: false` / `cross_table: true` / `formal: false`。
 9. 计划类文档不写工时与全职兼职双排期。
+10. **提交即推送**：每次改动 commit 后直接 `git push origin main`，不留只在本地；远端 `git@github.com:13111133950/adquest.git`。
 
 ## 4. 还缺的输入（只有用户能给）
 
