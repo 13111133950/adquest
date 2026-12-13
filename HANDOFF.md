@@ -24,6 +24,11 @@ uv run python scripts/check_naming.py    # 应 ✅（库 adadm + mid_/adm_/dim_ 
 已完成：阶段 0（范围与备料）、0.5（分区与方言）、1（语义层 22 表 / 184 字段 / 30 指标）、
 阶段 2（Schema 检索：201 单元，BM25 0.982/0.939 → 混合 0.991/0.929，rerank 实测否决）。
 
+**阶段 2 的题库要说清来源，别当成真实问法**：111 条全部由 `eval/make_queries.py` 从
+`build/schema.json` 的 30 个指标反推（template 99 = 中文名 30 + 别名 30 + 指标维度 30 + 日均 9；
+hard 12 = 手写「只给意图」），落 `eval/queries.yaml`。**synthetic，不是业务方原话**，
+阶段 6 必须替换。另：Top-5 全覆盖率 0.964、Recall@20 1.000——线上门禁按全覆盖率定，不按单一 Recall@5。
+
 **下一步：阶段 3 受控生成** —— Prompt 组装（静态摘要在前保前缀缓存）→ 生成 Hive SQL →
 白名单校验 → sqlglot 转 DuckDB 真执行。先跑通 5 条 smoke 再扩到 111 条。
 门禁：执行通过率 ≥95%、结果准确率 ≥70%、升级率 <20%（且**升级需用户确认**）。
@@ -44,6 +49,9 @@ uv run python scripts/check_naming.py    # 应 ✅（库 adadm + mid_/adm_/dim_ 
     配置写在 `config/models.yaml` 的 `policies.escalation_requires_user_approval` 与
     `roles.sql_generation.escalate.requires_approval`，由 `check_models.py` 断言（漏了就 FAIL）。
     未获确认时的行为是**拒答并说明「该问题需要更强模型，待确认」**，不是换个模型硬答。
+12. **文档排版规矩**：单个阶段的内容超过一屏，就用三级标题（飞书里是 `h4`，因为阶段本身占 `h3`）切分；
+    需要特别关注的点用**黄色底色**标注。飞书 XML 写 `<span background-color="yellow">…</span>`，
+    服务端会归一成 `rgb(255,233,40)`，回读时按这个值校验（不是字符串 "yellow"）。
 
 ## 4. 还缺的输入（只有用户能给）
 
