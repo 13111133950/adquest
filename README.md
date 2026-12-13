@@ -14,7 +14,7 @@
 
 一句话：**要证明的是「数仓的口径、权限、验收可以变成模型必须遵守的约束」，会写 SQL 只是副产品。**
 
-**当前状态（2026-12-13）**：地基（阶段 0–1）已完成——22 表语义层、Hive/DuckDB 双方言 DDL 派生、跨引擎回归 7/7、语义层与 DDL 强一致校验 + 反向自测 4/4。运行时主链路（检索 → 生成 → 校验 → 自证）与评测体系尚未实现，详见[当前进度](#当前进度)。本 README 只把**已跑通的部分**写成既成事实。
+**当前状态（2026-12-13）**：地基（阶段 0–1）与 Schema 检索（阶段 2）已完成——22 表语义层、Hive/DuckDB 双方言 DDL 派生、跨引擎回归 7/7、语义层与 DDL 强一致校验 + 反向自测 4/4、Schema 召回 Recall@5 **0.991** / MRR **0.929**（门禁 0.90 / 0.70，见 [阶段 2 报告](docs/stage2-retrieval.md)）。受控生成、校验自修复、结果自证与评测体系尚未实现，详见[当前进度](#当前进度)。本 README 只把**已跑通的部分**写成既成事实。
 
 > 本仓库所有数据均为**合成数据**（`scripts/gen_data.py` 生成，固定种子可复现），schema 基于真实业务经验脱敏重建，不含任何真实业务数据与客户信息。
 
@@ -30,6 +30,9 @@ uv run python semantic/loader.py        # 语义层 ↔ DDL 强一致校验，�
 uv run python scripts/test_loader.py    # 反向自测：字段漂移必须被拦下
 uv run python scripts/check_models.py   # 四角色模型配置校验（--selftest 验证校验器本身）
 uv run python scripts/check_naming.py   # 命名守卫：库 adadm + mid_/adm_/dim_ 前缀（--selftest 4 类破坏）
+uv run python index/build_index.py      # 阶段 2：建 Schema 检索索引（201 单元）+ 打印统计
+uv run python eval/make_queries.py      # 阶段 2：生成 111 条 Schema 召回评测集
+uv run python eval/schema_recall.py     # 阶段 2：跑 Recall@5 / MRR（门禁 0.90 / 0.70）
 ```
 
 也可先激活 `.venv`（`.venv\Scripts\activate`）后直接用 `python`。
@@ -59,10 +62,16 @@ adquest/
 ├── scripts/test_loader.py    # 语义层校验器的反向自测（3 类漂移）
 ├── scripts/check_models.py   # 四角色配置校验 + 自测（同族裁判必被拦下）
 ├── scripts/check_naming.py   # 命名守卫：库名/表前缀/全限定，四处对齐
+├── src/adquest/retrieval/    # 检索层：units（语义层→单元）/ bm25 / hybrid / embedding
+├── index/build_index.py      # 建 Schema 检索索引
+├── eval/queries.yaml         # 111 条 Schema 召回评测集（template 99 + hard 12，均 synthetic）
+├── eval/make_queries.py      # 评测集生成器（带 gold 存在性自检）
+├── eval/schema_recall.py     # Recall@5 / MRR 评测，按来源与类型分组，输出失败样例
+├── docs/stage2-retrieval.md  # 阶段 2 报告：四档实测 + rerank 为何有害 + 已知缺口
 ├── data/*.csv            # 生成的数据（不入库）
 └── adquest.duckdb        # 本地库（不入库）
 
-`.venv/`、`.idea/`、`data/`、`build/`、`*.duckdb` 均不入库。
+`.venv/`、`.idea/`、`data/`、`build/`、`*.duckdb`、`config/.env` 均不入库。
 ```
 
 ## 库与命名
@@ -129,7 +138,7 @@ adquest/
 | 角色 | 选定 | 单价（元/百万） | 判据 |
 | - | - | - | - |
 | ① 代码生成（NL2SQL） | Qwen3.8-Flash → 失败升级 Qwen3.8-Max | 0.8 / 2.7（缓存 0.1） | 高频调用 + 结果可硬校验，便宜模型 + 重试更划算 |
-| ② 向量化 | text-embedding-v4（1024 维）；bge-m3 备 | 0.5 | 全库索引约 1.5 万 token，成本 < ¥0.01，看 Recall@5 |
+| ② 向量化 | **实际索引：本地 ollama `qwen3-embedding:0.6b`**（1024 维，零成本、断网可跑）；云端备选 text-embedding-v4 / bge-m3 | 0（本地）/ 0.5 | 201 条单元全量索引，看 Recall@5；实测向量只补 0.9pp |
 | ③ 评测集生成 | DeepSeek-v4-pro | 12 / 24 | **必须与生成侧异族**，防「自产自证」 |
 | ④ 评测裁判 | DeepSeek-v4-pro 主 + GLM 副 | 12 / 24 | 能力高于被测 + 异族 + **换序双判** |
 
@@ -175,7 +184,7 @@ adquest/
 | 0 定范围与备料 | 完成（域＝游戏广告；30 指标分级；五类题样例已出） |
 | 0.5 分区与方言对齐 | **完成**（`dt` 分区、Hive/DuckDB 双方言 DDL 派生、7 条跨引擎回归） |
 | 1 语义层 | **完成**（表级 22 张 / 字段 184 个 / 指标 30 个；白名单 163、受限 16、PII 5；loader 与 DDL 强一致，反向自测 4/4） |
-| 2 Schema 检索 | 待做（先做**零模型 BM25 基线**测 Recall@5，再决定是否加向量；embedding 已定 text-embedding-v4 1024 维、bge-m3 对照；门禁 Recall@5 ≥90%、MRR ≥0.70） |
+| 2 Schema 检索 | **完成**（201 单元：171 字段 + 30 指标；BM25 基线 0.982/0.939 → 混合 rrf 向量权重 0.3 达 **0.991/0.929**；rerank 实测有害，已决定不引入；缺口=维度槽位，归阶段 3） |
 | 3 受控生成 | 待做（模型已定：Qwen3.8-Flash 主力 / Max 升级，升级率 <20%） |
 | 4 校验与自修复 | 待做 |
 | 5 结果自证与拒答 | 待做 |

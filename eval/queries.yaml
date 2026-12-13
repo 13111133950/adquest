@@ -1,0 +1,940 @@
+meta:
+  version: 1
+  note: template 为构造问法，hard 为不含指标名难例；均为 synthetic，阶段 6 用真实问法替换
+  scoring: gold 用 base_name 比较：metric:ad_cost 与 field:*.ad_cost 互认
+  count: 111
+queries:
+- id: q001
+  q: 最近 7 天投放消耗是多少
+  gold:
+  - ad_cost
+  gold_mode: all
+  type: single
+  src: template
+  note: 中文名 + 窗口
+- id: q002
+  q: 帮我看下消耗
+  gold:
+  - ad_cost
+  gold_mode: all
+  type: single
+  src: template
+  note: 业务别名
+- id: q003
+  q: 投放消耗排名前十的游戏
+  gold:
+  - ad_cost
+  - game_id|game_name
+  gold_mode: all
+  type: multi
+  src: template
+  note: 指标 + 维度
+- id: q004
+  q: 近 30 天日均投放消耗
+  gold:
+  - ad_cost
+  gold_mode: all
+  type: single
+  src: template
+  note: 日均口径
+- id: q005
+  q: 最近 7 天曝光量是多少
+  gold:
+  - ad_expo_cnt
+  gold_mode: all
+  type: single
+  src: template
+  note: 中文名 + 窗口
+- id: q006
+  q: 帮我看下曝光
+  gold:
+  - ad_expo_cnt
+  gold_mode: all
+  type: single
+  src: template
+  note: 业务别名
+- id: q007
+  q: 曝光量排名前十的游戏
+  gold:
+  - ad_expo_cnt
+  - game_id|game_name
+  gold_mode: all
+  type: multi
+  src: template
+  note: 指标 + 维度
+- id: q008
+  q: 近 30 天日均曝光量
+  gold:
+  - ad_expo_cnt
+  gold_mode: all
+  type: single
+  src: template
+  note: 日均口径
+- id: q009
+  q: 最近 7 天点击量是多少
+  gold:
+  - ad_clk_cnt
+  gold_mode: all
+  type: single
+  src: template
+  note: 中文名 + 窗口
+- id: q010
+  q: 帮我看下点击
+  gold:
+  - ad_clk_cnt
+  gold_mode: all
+  type: single
+  src: template
+  note: 业务别名
+- id: q011
+  q: 点击量排名前十的游戏
+  gold:
+  - ad_clk_cnt
+  - game_id|game_name
+  gold_mode: all
+  type: multi
+  src: template
+  note: 指标 + 维度
+- id: q012
+  q: 近 30 天日均点击量
+  gold:
+  - ad_clk_cnt
+  gold_mode: all
+  type: single
+  src: template
+  note: 日均口径
+- id: q013
+  q: 最近 7 天激活量是多少
+  gold:
+  - activate_cnt
+  gold_mode: all
+  type: single
+  src: template
+  note: 中文名 + 窗口
+- id: q014
+  q: 帮我看下转化数
+  gold:
+  - activate_cnt
+  gold_mode: all
+  type: single
+  src: template
+  note: 业务别名
+- id: q015
+  q: 激活量排名前十的游戏
+  gold:
+  - activate_cnt
+  - game_id|game_name
+  gold_mode: all
+  type: multi
+  src: template
+  note: 指标 + 维度
+- id: q016
+  q: 近 30 天日均激活量
+  gold:
+  - activate_cnt
+  gold_mode: all
+  type: single
+  src: template
+  note: 日均口径
+- id: q017
+  q: 最近 7 天IAA LTV是多少
+  gold:
+  - ltv_iaa
+  gold_mode: all
+  type: single
+  src: template
+  note: 中文名 + 窗口
+- id: q018
+  q: 帮我看下广告变现 LTV
+  gold:
+  - ltv_iaa
+  gold_mode: all
+  type: single
+  src: template
+  note: 业务别名
+- id: q019
+  q: IAA LTV排名前十的游戏
+  gold:
+  - game_id|game_name
+  - ltv_iaa
+  gold_mode: all
+  type: multi
+  src: template
+  note: 指标 + 维度
+- id: q020
+  q: 最近 7 天IAP LTV是多少
+  gold:
+  - ltv_iap
+  gold_mode: all
+  type: single
+  src: template
+  note: 中文名 + 窗口
+- id: q021
+  q: 帮我看下内购 LTV
+  gold:
+  - ltv_iap
+  gold_mode: all
+  type: single
+  src: template
+  note: 业务别名
+- id: q022
+  q: IAP LTV排名前十的游戏
+  gold:
+  - game_id|game_name
+  - ltv_iap
+  gold_mode: all
+  type: multi
+  src: template
+  note: 指标 + 维度
+- id: q023
+  q: 最近 7 天合计 LTV是多少
+  gold:
+  - ltv_total
+  gold_mode: all
+  type: single
+  src: template
+  note: 中文名 + 窗口
+- id: q024
+  q: 帮我看下总 LTV
+  gold:
+  - ltv_total
+  gold_mode: all
+  type: single
+  src: template
+  note: 业务别名
+- id: q025
+  q: 合计 LTV排名前十的游戏
+  gold:
+  - game_id|game_name
+  - ltv_total
+  gold_mode: all
+  type: multi
+  src: template
+  note: 指标 + 维度
+- id: q026
+  q: 最近 7 天买变比 / ROI是多少
+  gold:
+  - roi
+  gold_mode: all
+  type: single
+  src: template
+  note: 中文名 + 窗口
+- id: q027
+  q: 帮我看下投产比
+  gold:
+  - roi
+  gold_mode: all
+  type: single
+  src: template
+  note: 业务别名
+- id: q028
+  q: 买变比 / ROI排名前十的游戏
+  gold:
+  - game_id|game_name
+  - roi
+  gold_mode: all
+  type: multi
+  src: template
+  note: 指标 + 维度
+- id: q029
+  q: 最近 7 天政策结算金额是多少
+  gold:
+  - settle_amt
+  gold_mode: all
+  type: single
+  src: template
+  note: 中文名 + 窗口
+- id: q030
+  q: 帮我看下拨款
+  gold:
+  - settle_amt
+  gold_mode: all
+  type: single
+  src: template
+  note: 业务别名
+- id: q031
+  q: 政策结算金额排名前十的游戏
+  gold:
+  - game_id|game_name
+  - settle_amt
+  gold_mode: all
+  type: multi
+  src: template
+  note: 指标 + 维度
+- id: q032
+  q: 最近 7 天政策达成率是多少
+  gold:
+  - achieve_rate
+  gold_mode: all
+  type: single
+  src: template
+  note: 中文名 + 窗口
+- id: q033
+  q: 帮我看下完成率
+  gold:
+  - achieve_rate
+  gold_mode: all
+  type: single
+  src: template
+  note: 业务别名
+- id: q034
+  q: 政策达成率排名前十的游戏
+  gold:
+  - achieve_rate
+  - game_id|game_name
+  gold_mode: all
+  type: multi
+  src: template
+  note: 指标 + 维度
+- id: q035
+  q: 最近 7 天点击率是多少
+  gold:
+  - ctr
+  gold_mode: all
+  type: single
+  src: template
+  note: 中文名 + 窗口
+- id: q036
+  q: 帮我看下CTR
+  gold:
+  - ctr
+  gold_mode: all
+  type: single
+  src: template
+  note: 业务别名
+- id: q037
+  q: 点击率排名前十的游戏
+  gold:
+  - ctr
+  - game_id|game_name
+  gold_mode: all
+  type: multi
+  src: template
+  note: 指标 + 维度
+- id: q038
+  q: 最近 7 天平均点击成本是多少
+  gold:
+  - cpc
+  gold_mode: all
+  type: single
+  src: template
+  note: 中文名 + 窗口
+- id: q039
+  q: 帮我看下点击单价
+  gold:
+  - cpc
+  gold_mode: all
+  type: single
+  src: template
+  note: 业务别名
+- id: q040
+  q: 平均点击成本排名前十的游戏
+  gold:
+  - cpc
+  - game_id|game_name
+  gold_mode: all
+  type: multi
+  src: template
+  note: 指标 + 维度
+- id: q041
+  q: 最近 7 天激活率是多少
+  gold:
+  - cvr
+  gold_mode: all
+  type: single
+  src: template
+  note: 中文名 + 窗口
+- id: q042
+  q: 帮我看下转化率
+  gold:
+  - cvr
+  gold_mode: all
+  type: single
+  src: template
+  note: 业务别名
+- id: q043
+  q: 激活率排名前十的游戏
+  gold:
+  - cvr
+  - game_id|game_name
+  gold_mode: all
+  type: multi
+  src: template
+  note: 指标 + 维度
+- id: q044
+  q: 最近 7 天激活成本是多少
+  gold:
+  - cpa
+  gold_mode: all
+  type: single
+  src: template
+  note: 中文名 + 窗口
+- id: q045
+  q: 帮我看下获客成本
+  gold:
+  - cpa
+  gold_mode: all
+  type: single
+  src: template
+  note: 业务别名
+- id: q046
+  q: 激活成本排名前十的游戏
+  gold:
+  - cpa
+  - game_id|game_name
+  gold_mode: all
+  type: multi
+  src: template
+  note: 指标 + 维度
+- id: q047
+  q: 最近 7 天变现收入是多少
+  gold:
+  - media_revenue
+  gold_mode: all
+  type: single
+  src: template
+  note: 中文名 + 窗口
+- id: q048
+  q: 帮我看下媒体收入
+  gold:
+  - media_revenue
+  gold_mode: all
+  type: single
+  src: template
+  note: 业务别名
+- id: q049
+  q: 变现收入排名前十的游戏
+  gold:
+  - game_id|game_name
+  - media_revenue
+  gold_mode: all
+  type: multi
+  src: template
+  note: 指标 + 维度
+- id: q050
+  q: 近 30 天日均变现收入
+  gold:
+  - media_revenue
+  gold_mode: all
+  type: single
+  src: template
+  note: 日均口径
+- id: q051
+  q: 最近 7 天千次曝光收入是多少
+  gold:
+  - ecpm
+  gold_mode: all
+  type: single
+  src: template
+  note: 中文名 + 窗口
+- id: q052
+  q: 帮我看下eCPM
+  gold:
+  - ecpm
+  gold_mode: all
+  type: single
+  src: template
+  note: 业务别名
+- id: q053
+  q: 千次曝光收入排名前十的游戏
+  gold:
+  - ecpm
+  - game_id|game_name
+  gold_mode: all
+  type: multi
+  src: template
+  note: 指标 + 维度
+- id: q054
+  q: 最近 7 天展示量是多少
+  gold:
+  - ad_show_cnt
+  gold_mode: all
+  type: single
+  src: template
+  note: 中文名 + 窗口
+- id: q055
+  q: 帮我看下展示
+  gold:
+  - ad_show_cnt
+  gold_mode: all
+  type: single
+  src: template
+  note: 业务别名
+- id: q056
+  q: 展示量排名前十的游戏
+  gold:
+  - ad_show_cnt
+  - game_id|game_name
+  gold_mode: all
+  type: multi
+  src: template
+  note: 指标 + 维度
+- id: q057
+  q: 近 30 天日均展示量
+  gold:
+  - ad_show_cnt
+  gold_mode: all
+  type: single
+  src: template
+  note: 日均口径
+- id: q058
+  q: 最近 7 天展示用户数是多少
+  gold:
+  - show_uv
+  gold_mode: all
+  type: single
+  src: template
+  note: 中文名 + 窗口
+- id: q059
+  q: 帮我看下曝光 UV
+  gold:
+  - show_uv
+  gold_mode: all
+  type: single
+  src: template
+  note: 业务别名
+- id: q060
+  q: 展示用户数排名前十的游戏
+  gold:
+  - game_id|game_name
+  - show_uv
+  gold_mode: all
+  type: multi
+  src: template
+  note: 指标 + 维度
+- id: q061
+  q: 近 30 天日均展示用户数
+  gold:
+  - show_uv
+  gold_mode: all
+  type: single
+  src: template
+  note: 日均口径
+- id: q062
+  q: 最近 7 天归因率是多少
+  gold:
+  - attrib_rate
+  gold_mode: all
+  type: single
+  src: template
+  note: 中文名 + 窗口
+- id: q063
+  q: 帮我看下可归因比例
+  gold:
+  - attrib_rate
+  gold_mode: all
+  type: single
+  src: template
+  note: 业务别名
+- id: q064
+  q: 归因率排名前十的游戏
+  gold:
+  - attrib_rate
+  - game_id|game_name
+  gold_mode: all
+  type: multi
+  src: template
+  note: 指标 + 维度
+- id: q065
+  q: 最近 7 天复访用户数是多少
+  gold:
+  - revisit_uv
+  gold_mode: all
+  type: single
+  src: template
+  note: 中文名 + 窗口
+- id: q066
+  q: 帮我看下回访 UV
+  gold:
+  - revisit_uv
+  gold_mode: all
+  type: single
+  src: template
+  note: 业务别名
+- id: q067
+  q: 复访用户数排名前十的游戏
+  gold:
+  - game_id|game_name
+  - revisit_uv
+  gold_mode: all
+  type: multi
+  src: template
+  note: 指标 + 维度
+- id: q068
+  q: 近 30 天日均复访用户数
+  gold:
+  - revisit_uv
+  gold_mode: all
+  type: single
+  src: template
+  note: 日均口径
+- id: q069
+  q: 最近 7 天复访率是多少
+  gold:
+  - revisit_rate
+  gold_mode: all
+  type: single
+  src: template
+  note: 中文名 + 窗口
+- id: q070
+  q: 帮我看下回访率
+  gold:
+  - revisit_rate
+  gold_mode: all
+  type: single
+  src: template
+  note: 业务别名
+- id: q071
+  q: 复访率排名前十的游戏
+  gold:
+  - game_id|game_name
+  - revisit_rate
+  gold_mode: all
+  type: multi
+  src: template
+  note: 指标 + 维度
+- id: q072
+  q: 最近 7 天次日留存是多少
+  gold:
+  - retention_1d
+  gold_mode: all
+  type: single
+  src: template
+  note: 中文名 + 窗口
+- id: q073
+  q: 帮我看下次留
+  gold:
+  - retention_1d
+  gold_mode: all
+  type: single
+  src: template
+  note: 业务别名
+- id: q074
+  q: 次日留存排名前十的游戏
+  gold:
+  - game_id|game_name
+  - retention_1d
+  gold_mode: all
+  type: multi
+  src: template
+  note: 指标 + 维度
+- id: q075
+  q: 最近 7 天分成基数是多少
+  gold:
+  - base_amt
+  gold_mode: all
+  type: single
+  src: template
+  note: 中文名 + 窗口
+- id: q076
+  q: 帮我看下计提基数
+  gold:
+  - base_amt
+  gold_mode: all
+  type: single
+  src: template
+  note: 业务别名
+- id: q077
+  q: 分成基数排名前十的游戏
+  gold:
+  - base_amt
+  - game_id|game_name
+  gold_mode: all
+  type: multi
+  src: template
+  note: 指标 + 维度
+- id: q078
+  q: 最近 7 天人均收入是多少
+  gold:
+  - arpu
+  gold_mode: all
+  type: single
+  src: template
+  note: 中文名 + 窗口
+- id: q079
+  q: 帮我看下ARPU
+  gold:
+  - arpu
+  gold_mode: all
+  type: single
+  src: template
+  note: 业务别名
+- id: q080
+  q: 人均收入排名前十的游戏
+  gold:
+  - arpu
+  - game_id|game_name
+  gold_mode: all
+  type: multi
+  src: template
+  note: 指标 + 维度
+- id: q081
+  q: 最近 7 天人均曝光是多少
+  gold:
+  - imp_per_dau
+  gold_mode: all
+  type: single
+  src: template
+  note: 中文名 + 窗口
+- id: q082
+  q: 帮我看下人均展示
+  gold:
+  - imp_per_dau
+  gold_mode: all
+  type: single
+  src: template
+  note: 业务别名
+- id: q083
+  q: 人均曝光排名前十的游戏
+  gold:
+  - game_id|game_name
+  - imp_per_dau
+  gold_mode: all
+  type: multi
+  src: template
+  note: 指标 + 维度
+- id: q084
+  q: 最近 7 天联动复访占比是多少
+  gold:
+  - link_revisit_ratio
+  gold_mode: all
+  type: single
+  src: template
+  note: 中文名 + 窗口
+- id: q085
+  q: 帮我看下联动占比
+  gold:
+  - link_revisit_ratio
+  gold_mode: all
+  type: single
+  src: template
+  note: 业务别名
+- id: q086
+  q: 联动复访占比排名前十的游戏
+  gold:
+  - game_id|game_name
+  - link_revisit_ratio
+  gold_mode: all
+  type: multi
+  src: template
+  note: 指标 + 维度
+- id: q087
+  q: 最近 7 天分成比例是多少
+  gold:
+  - policy_ratio
+  gold_mode: all
+  type: single
+  src: template
+  note: 中文名 + 窗口
+- id: q088
+  q: 帮我看下分成率
+  gold:
+  - policy_ratio
+  gold_mode: all
+  type: single
+  src: template
+  note: 业务别名
+- id: q089
+  q: 分成比例排名前十的游戏
+  gold:
+  - game_id|game_name
+  - policy_ratio
+  gold_mode: all
+  type: multi
+  src: template
+  note: 指标 + 维度
+- id: q090
+  q: 最近 7 天发放笔数是多少
+  gold:
+  - payout_cnt
+  gold_mode: all
+  type: single
+  src: template
+  note: 中文名 + 窗口
+- id: q091
+  q: 帮我看下单量
+  gold:
+  - payout_cnt
+  gold_mode: all
+  type: single
+  src: template
+  note: 业务别名
+- id: q092
+  q: 发放笔数排名前十的游戏
+  gold:
+  - game_id|game_name
+  - payout_cnt
+  gold_mode: all
+  type: multi
+  src: template
+  note: 指标 + 维度
+- id: q093
+  q: 最近 7 天结算差异是多少
+  gold:
+  - diff_amt
+  gold_mode: all
+  type: single
+  src: template
+  note: 中文名 + 窗口
+- id: q094
+  q: 帮我看下对账差
+  gold:
+  - diff_amt
+  gold_mode: all
+  type: single
+  src: template
+  note: 业务别名
+- id: q095
+  q: 结算差异排名前十的游戏
+  gold:
+  - diff_amt
+  - game_id|game_name
+  gold_mode: all
+  type: multi
+  src: template
+  note: 指标 + 维度
+- id: q096
+  q: 最近 7 天行业消耗是多少
+  gold:
+  - industry_cost
+  gold_mode: all
+  type: single
+  src: template
+  note: 中文名 + 窗口
+- id: q097
+  q: 帮我看下行业大盘
+  gold:
+  - industry_cost
+  gold_mode: all
+  type: single
+  src: template
+  note: 业务别名
+- id: q098
+  q: 行业消耗排名前十的游戏
+  gold:
+  - game_id|game_name
+  - industry_cost
+  gold_mode: all
+  type: multi
+  src: template
+  note: 指标 + 维度
+- id: q099
+  q: 近 30 天日均行业消耗
+  gold:
+  - industry_cost
+  gold_mode: all
+  type: single
+  src: template
+  note: 日均口径
+- id: q100
+  q: 钱花得值不值
+  gold:
+  - ad_cost
+  - ltv_total
+  - roi
+  gold_mode: any
+  type: single
+  src: hard
+  note: 只给意图，不含指标名
+- id: q101
+  q: 投放效果怎么样
+  gold:
+  - ad_cost
+  - ctr
+  - roi
+  gold_mode: any
+  type: ambiguous
+  src: hard
+  note: 只给意图，不含指标名
+- id: q102
+  q: 帮我看下买量花了多少钱
+  gold:
+  - ad_cost
+  gold_mode: any
+  type: single
+  src: hard
+  note: 只给意图，不含指标名
+- id: q103
+  q: 哪个游戏最赚钱
+  gold:
+  - game_id
+  - ltv_total
+  gold_mode: any
+  type: single
+  src: hard
+  note: 只给意图，不含指标名
+- id: q104
+  q: 投放的钱什么时候能赚回来
+  gold:
+  - ad_cost
+  - ltv_total
+  - roi
+  gold_mode: any
+  type: single
+  src: hard
+  note: 只给意图，不含指标名
+- id: q105
+  q: 点的人多不多
+  gold:
+  - ad_clk_cnt
+  - ctr
+  gold_mode: any
+  type: single
+  src: hard
+  note: 只给意图，不含指标名
+- id: q106
+  q: 曝光之后有多少人点了
+  gold:
+  - ad_clk_cnt
+  - ad_expo_cnt
+  - ctr
+  gold_mode: any
+  type: single
+  src: hard
+  note: 只给意图，不含指标名
+- id: q107
+  q: 结算金额对不对得上预期
+  gold:
+  - diff_amt
+  - expect_amt
+  - settle_amt
+  gold_mode: any
+  type: single
+  src: hard
+  note: 只给意图，不含指标名
+- id: q108
+  q: 任务的完成情况好不好
+  gold:
+  - achieve_rate
+  gold_mode: any
+  type: single
+  src: hard
+  note: 只给意图，不含指标名
+- id: q109
+  q: 用户激活之后还回来吗
+  gold:
+  - retention_1d
+  - revisit_rate
+  - revisit_uv
+  gold_mode: any
+  type: single
+  src: hard
+  note: 只给意图，不含指标名
+- id: q110
+  q: 每个广告位能挣多少
+  gold:
+  - ad_pos_id
+  - ecpm
+  - media_revenue
+  gold_mode: any
+  type: single
+  src: hard
+  note: 只给意图，不含指标名
+- id: q111
+  q: 人均能贡献多少钱
+  gold:
+  - arpu
+  gold_mode: any
+  type: single
+  src: hard
+  note: 只给意图，不含指标名

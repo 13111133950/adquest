@@ -5,3 +5,7 @@ __pycache__/
 .ipynb_checkpoints/
 .venv/
 .idea/
+
+# 本地密钥（DASHSCOPE_API_KEY 等），禁止入库
+config/.env
+.env

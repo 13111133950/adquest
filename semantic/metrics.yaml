@@ -25,7 +25,7 @@ metrics:
     table: mid_buy_convert_1d
     expr: sum(ad_cost)
     windows: [1d, 7d, 30d, 90d, 180d]
-    aliases: [消耗, 花钱, 投放额, 投放成本]
+    aliases: [消耗, 花钱, 投放额, 投放成本, 买量, 买量花费, 花了多少钱, 投放花了多少]
     data_source: synthetic
 
   - name: ad_expo_cnt
