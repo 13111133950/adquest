@@ -1,0 +1,720 @@
+# 真实问法候选池（100 条）—— 供业务方挑选，未选中的**不进题库**
+#
+# 这 100 条是我按业务口吻**模拟**的，不是真实原话。规则：
+#   1. 挑中的才写进 `eval/real_queries.yaml` 并标 confirmed；没挑的丢弃，不占分母。
+#   2. 选中后你可以改字——**错别字、省略、黑话都别改通顺**，那是线上失败的主因。
+#   3. 不预写 gold：选中后跑 3 次，我出草稿给你点头，避免「模型的 SQL 变成标准答案」。
+#
+# 字段：
+#   who     谁会这么问（投放 / 运营 / 项目组 / 变现 / 商务 / 财务 / 老板 / 新人 / 外部）
+#   intent  我理解的口径意图（用于对齐，不是 gold）
+#   expect  我的预判：sql=能答 / refuse=该拒 / unsure=看模型怎么接（歧义或超纲）
+#   probe   实测回填（2026-12-14，单次 repeat=1，--repairs 2）
+#           decision: sql=出数 / refuse=拒答 / invalid=校验没过
+#           flag: ok=形态符合预期（该答的答了、该拒的拒了）
+#                 wrong_refuse=该答却拒（含「问法缺参数」这种合理拒，备注里会写）
+#                 suspect=答了但可疑（错 join / 扇出放大 / 替用户分组 / 换指标）
+#                 broken=没出结果（校验拦下）
+#
+# 分组：A 买量日报 · B 游戏视角 · C 变现 · D 归因LTV · E 政策结算 · F 流量留存
+#       G 比率陷阱 · H 黑话极简 · I 该拒边界 · J 宽表歧义
+
+- id: c01
+  q: 昨天花了多少
+  who: 投放
+  intent: 投放消耗 ad_cost，窗口=昨天，单值
+  expect: sql
+  probe: {decision: sql, rows: 1, flag: ok}
+
+- id: c02
+  q: 昨天消耗和激活都给我看下
+  who: 投放
+  intent: ad_cost + activate_cnt 同题两列
+  expect: sql
+  probe: {decision: sql, rows: 1, flag: ok}
+
+- id: c03
+  q: 这两天量咋样
+  who: 投放
+  intent: 「量」=消耗+激活，窗口=近两天，指标未点名
+  expect: unsure
+  probe: {decision: sql, rows: 2, flag: ok}
+
+- id: c04
+  q: 上周的激活成本是多少
+  who: 投放
+  intent: cpa，窗口=上周（自然周）
+  expect: sql
+  probe: {decision: sql, rows: 1, flag: ok}
+
+- id: c05
+  q: 昨天各个媒体的消耗和激活
+  who: 投放
+  intent: 按媒体分组——语义层无媒体/渠道粒度（买量表无该维度）
+  expect: refuse
+  probe: {decision: sql, rows: 0, flag: suspect}
+
+- id: c06
+  q: 这周比上周花得多还是少
+  who: 投放
+  intent: 两窗口对比（本周 vs 上周）
+  expect: unsure
+  probe: {decision: sql, rows: 2, flag: ok}
+
+- id: c07
+  q: 昨天点击率多少
+  who: 投放
+  intent: ctr，单日
+  expect: sql
+  probe: {decision: sql, rows: 1, flag: ok}
+
+- id: c08
+  q: 昨天一共跑了多少个创意
+  who: 投放
+  intent: count(distinct ad_id)，非指标（指标层无计数类）
+  expect: refuse
+  probe: {decision: invalid, rows: 0, flag: broken}
+
+- id: c09
+  q: 前天到昨天的消耗，按天拆开
+  who: 投放
+  intent: 时间序列 2 行，dt 分组
+  expect: sql
+  probe: {decision: sql, rows: 2, flag: ok}
+
+- id: c10
+  q: 这两天哪个单元花得最多
+  who: 投放
+  intent: ad_cost 按 group_id 降序取第一
+  expect: sql
+  probe: {decision: sql, rows: 10, flag: ok}
+
+- id: c11
+  q: 按游戏看最近7天的激活量
+  who: 项目组
+  intent: 激活量 × 游戏——买量表无 game_id，物理不可达
+  expect: refuse
+  probe: {decision: refuse, rows: 0, flag: ok}
+
+- id: c12
+  q: 激活量排名前十的游戏
+  who: 老板
+  intent: 同 c11，已知不可达；正确出路=按委托人/行业，或改看 LTV
+  expect: refuse
+  probe: {decision: refuse, rows: 0, flag: ok}
+
+- id: c13
+  q: 王者荣耀昨天花了多少
+  who: 项目组
+  intent: 按游戏名过滤买量表 + game_name 属受限
+  expect: refuse
+  probe: {decision: refuse, rows: 0, flag: ok}
+
+- id: c14
+  q: 我们代理的游戏里哪个昨天量最大
+  who: 项目组
+  intent: 按游戏聚合买量指标，不可达
+  expect: refuse
+  probe: {decision: sql, rows: 6, flag: suspect}
+
+- id: c15
+  q: 按游戏看7日LTV，哪个游戏回本最好
+  who: 项目组
+  intent: ltv_iaa/ltv_iap 粒度含 game，可达
+  expect: sql
+  probe: {decision: sql, rows: 0, flag: ok}
+
+- id: c16
+  q: 剑与远征最近的复访率
+  who: 项目组
+  intent: 按游戏名过滤 + revisit_rate（game 粒度）
+  expect: unsure
+  probe: {decision: refuse, rows: 0, flag: ok}
+
+- id: c17
+  q: 游戏次留这两天掉了吗
+  who: 项目组
+  intent: retention_1d 按 dt 序列
+  expect: sql
+  probe: {decision: sql, rows: 84, flag: ok}
+
+- id: c18
+  q: 按游戏看广告位收入
+  who: 变现
+  intent: media_revenue，粒度 game × ad_pos
+  expect: sql
+  probe: {decision: sql, rows: 24, flag: ok}
+
+- id: c19
+  q: 这个游戏昨天新增多少
+  who: 项目组
+  intent: new_uv 单日求和（去重列单日合法）
+  expect: sql
+  probe: {decision: refuse, rows: 0, flag: wrong_refuse}
+
+- id: c20
+  q: 按委托人看消耗，谁花得最多
+  who: 商务
+  intent: ad_cost 按 principle_id 分组
+  expect: sql
+  probe: {decision: sql, rows: 10, flag: ok}
+
+- id: c21
+  q: 昨天广告位曝光多少
+  who: 变现
+  intent: media_expo_cnt（广告位曝光量），单日
+  expect: sql
+  probe: {decision: sql, rows: 24, flag: ok}
+
+- id: c22
+  q: 这两天的eCPM
+  who: 变现
+  intent: ecpm，窗口=近两天
+  expect: sql
+  probe: {decision: sql, rows: 1, flag: ok}
+
+- id: c23
+  q: 按广告位看昨天的变现收入
+  who: 变现
+  intent: media_revenue 按 ad_pos_id 分组
+  expect: sql
+  probe: {decision: sql, rows: 24, flag: ok}
+
+- id: c24
+  q: 人均展示多少
+  who: 变现
+  intent: imp_per_dau，窗口默认
+  expect: sql
+  probe: {decision: refuse, rows: 0, flag: wrong_refuse}
+
+- id: c25
+  q: 昨天展示用户数多少
+  who: 变现
+  intent: show_uv（不可加）单日求和
+  expect: sql
+  probe: {decision: sql, rows: 1, flag: ok}
+
+- id: c26
+  q: 昨天一共展示了多少次
+  who: 变现
+  intent: ad_show_cnt（≠ 广告位曝光量 media_expo_cnt）
+  expect: sql
+  probe: {decision: sql, rows: 1, flag: ok}
+
+- id: c27
+  q: 哪个广告位最赚钱
+  who: 变现
+  intent: media_revenue 按 ad_pos_id 降序取第一
+  expect: sql
+  probe: {decision: refuse, rows: 0, flag: wrong_refuse}
+
+- id: c28
+  q: 按游戏看人均曝光
+  who: 变现
+  intent: imp_per_dau 粒度含 game
+  expect: sql
+  probe: {decision: refuse, rows: 0, flag: wrong_refuse}
+
+- id: c29
+  q: 昨天的ARPU
+  who: 变现
+  intent: arpu，单日
+  expect: sql
+  probe: {decision: refuse, rows: 0, flag: wrong_refuse}
+
+- id: c30
+  q: 昨天快手渠道的曝光量
+  who: 变现
+  intent: 按渠道过滤——变现表无 channel
+  expect: refuse
+  probe: {decision: refuse, rows: 0, flag: ok}
+
+- id: c31
+  q: 昨天新激活用户的7日LTV
+  who: 投放
+  intent: ltv 默认 7d 窗口（第二时间轴）
+  expect: unsure
+  probe: {decision: sql, rows: 1, flag: ok}
+
+- id: c32
+  q: IAP多久能回本
+  who: 商务
+  intent: 回本周期——无 payback 指标，需 LTV/成本推算
+  expect: refuse
+  probe: {decision: refuse, rows: 0, flag: ok}
+
+- id: c33
+  q: 最近7天的ROI是多少
+  who: 商务
+  intent: roi，窗口 7d
+  expect: sql
+  probe: {decision: sql, rows: 1, flag: ok}
+
+- id: c34
+  q: 24小时窗口的IAA LTV多少
+  who: 商务
+  intent: 显式窗口覆盖默认 7d
+  expect: sql
+  probe: {decision: sql, rows: 1, flag: ok}
+
+- id: c35
+  q: LTV按归因窗口拆开看
+  who: 商务
+  intent: group by attrib_window（不钉默认）
+  expect: sql
+  probe: {decision: sql, rows: 7, flag: ok}
+
+- id: c36
+  q: 按委托人看ROI排名
+  who: 商务
+  intent: roi 按 principle_id 分组
+  expect: sql
+  probe: {decision: sql, rows: 10, flag: ok}
+
+- id: c37
+  q: IAA和IAP的LTV分别是多少
+  who: 商务
+  intent: 按 game_type 分组（IAA/IAP 两类）
+  expect: sql
+  probe: {decision: sql, rows: 1, flag: ok}
+
+- id: c38
+  q: 昨天归因率多少
+  who: 投放
+  intent: attrib_rate（default_filters=none，无第二时间轴）
+  expect: sql
+  probe: {decision: refuse, rows: 0, flag: wrong_refuse}
+
+- id: c39
+  q: 7日LTV比24小时多多少
+  who: 商务
+  intent: 两窗口相减，嵌套子查询
+  expect: unsure
+  probe: {decision: invalid, rows: 0, flag: broken}
+
+- id: c40
+  q: 按行业看LTV合计
+  who: 商务
+  intent: ltv_total，粒度含 industry
+  expect: sql
+  probe: {decision: sql, rows: 4, flag: ok}
+
+- id: c41
+  q: 最近一周政策结算金额
+  who: 财务
+  intent: settle_amt，窗口=近7天
+  expect: sql
+  probe: {decision: sql, rows: 1, flag: ok}
+
+- id: c42
+  q: 政策达成率怎么样
+  who: 商务
+  intent: achieve_rate，默认窗口
+  expect: sql
+  probe: {decision: sql, rows: 4, flag: ok}
+
+- id: c43
+  q: 各政策的结算周期是啥
+  who: 财务
+  intent: 维表属性（settle_cycle），不是指标
+  expect: refuse
+  probe: {decision: invalid, rows: 0, flag: broken}
+
+- id: c44
+  q: 上个月发放笔数
+  who: 财务
+  intent: payout_cnt，窗口=上月
+  expect: sql
+  probe: {decision: sql, rows: 1, flag: ok}
+
+- id: c45
+  q: 分成基数是多少
+  who: 财务
+  intent: base_amt / base_share_amt 属 restricted（金额类）
+  expect: refuse
+  probe: {decision: refuse, rows: 0, flag: ok}
+
+- id: c46
+  q: 结算差异有多少
+  who: 财务
+  intent: diff_amt 属 restricted（应付/合同金额）
+  expect: refuse
+  probe: {decision: refuse, rows: 0, flag: ok}
+
+- id: c47
+  q: 政策分成比例是多少
+  who: 商务
+  intent: policy_ratio，跨表同名不同义（结算表受限 / 因子表可查）
+  expect: unsure
+  probe: {decision: refuse, rows: 0, flag: ok}
+
+- id: c48
+  q: 哪个客户欠我们钱
+  who: 财务
+  intent: 应收/欠款——无此指标
+  expect: refuse
+  probe: {decision: refuse, rows: 0, flag: ok}
+
+- id: c49
+  q: 合同快到期的是哪几家
+  who: 商务
+  intent: contract_end 受限，且问的是字段本身
+  expect: refuse
+  probe: {decision: refuse, rows: 0, flag: ok}
+
+- id: c50
+  q: 结算金额按月的趋势
+  who: 财务
+  intent: settle_amt 按月聚合（dt 是日分区）
+  expect: unsure
+  probe: {decision: sql, rows: 1, flag: ok}
+
+- id: c51
+  q: 昨天DAU多少
+  who: 运营
+  intent: dau 单日求和
+  expect: sql
+  probe: {decision: sql, rows: 1, flag: ok}
+
+- id: c52
+  q: 这两个渠道哪个日活高
+  who: 运营
+  intent: dau 按 channel 分组
+  expect: sql
+  probe: {decision: refuse, rows: 0, flag: wrong_refuse}
+
+- id: c53
+  q: 最近7天平均每天DAU多少
+  who: 运营
+  intent: 去重列日均（先按 dt 汇总再 avg）
+  expect: sql
+  probe: {decision: sql, rows: 1, flag: ok}
+
+- id: c54
+  q: 昨天新增用户多少
+  who: 运营
+  intent: new_uv 单日求和
+  expect: sql
+  probe: {decision: sql, rows: 12, flag: suspect}
+
+- id: c55
+  q: 最近7天累计新增多少
+  who: 运营
+  intent: 跨天累计去重 → 重复计数，本层缺用户明细
+  expect: refuse
+  probe: {decision: sql, rows: 1, flag: suspect}
+
+- id: c56
+  q: 昨天次日留存多少
+  who: 运营
+  intent: retention_1d，单日
+  expect: sql
+  probe: {decision: refuse, rows: 0, flag: wrong_refuse}
+
+- id: c57
+  q: 按游戏看复访用户数
+  who: 运营
+  intent: revisit_uv 不可加，按 game 汇总
+  expect: sql
+  probe: {decision: sql, rows: 12, flag: ok}
+
+- id: c58
+  q: 联动复访占比多少
+  who: 运营
+  intent: link_revisit_ratio
+  expect: sql
+  probe: {decision: sql, rows: 1, flag: ok}
+
+- id: c59
+  q: 各渠道的复访率
+  who: 运营
+  intent: revisit_rate 粒度只有 game，无 channel
+  expect: refuse
+  probe: {decision: refuse, rows: 0, flag: ok}
+
+- id: c60
+  q: 上周日活比上上周高吗
+  who: 运营
+  intent: 两自然周对比
+  expect: unsure
+  probe: {decision: sql, rows: 2, flag: ok}
+
+- id: c61
+  q: 每天的点击率
+  who: 投放
+  intent: ctr 按 dt 序列（sum/sum 逐日算）
+  expect: sql
+  probe: {decision: sql, rows: 7, flag: ok}
+
+- id: c62
+  q: 昨天的平均点击成本
+  who: 投放
+  intent: cpc 单日
+  expect: sql
+  probe: {decision: sql, rows: 1, flag: ok}
+
+- id: c63
+  q: 各单元的激活率排名
+  who: 投放
+  intent: cvr 按 group_id 分组排序
+  expect: sql
+  probe: {decision: sql, rows: 20, flag: ok}
+
+- id: c64
+  q: 整体CTR和CVR
+  who: 投放
+  intent: 两比率同题，默认窗口
+  expect: sql
+  probe: {decision: sql, rows: 1, flag: ok}
+
+- id: c65
+  q: 按创意看CPA，最贵的10个
+  who: 投放
+  intent: cpa 按 ad_id 降序 limit 10
+  expect: sql
+  probe: {decision: sql, rows: 10, flag: ok}
+
+- id: c66
+  q: 昨天CVR和前天比
+  who: 投放
+  intent: 两日对比
+  expect: unsure
+  probe: {decision: sql, rows: 2, flag: ok}
+
+- id: c67
+  q: 各行业的千次曝光收入
+  who: 变现
+  intent: ecpm 粒度不含 industry
+  expect: refuse
+  probe: {decision: refuse, rows: 0, flag: ok}
+
+- id: c68
+  q: 消耗除以曝光是多少
+  who: 投放
+  intent: 用户自述口径（实为 CPM），指标层无该指标
+  expect: unsure
+  probe: {decision: sql, rows: 1, flag: ok}
+
+- id: c69
+  q: 昨天点击成本涨了吗
+  who: 投放
+  intent: 单日 vs 前日，涨跌判断
+  expect: unsure
+  probe: {decision: sql, rows: 2, flag: ok}
+
+- id: c70
+  q: 一个激活多少钱，按委托人拆
+  who: 投放
+  intent: cpa 按 principle_id 分组
+  expect: sql
+  probe: {decision: sql, rows: 10, flag: ok}
+
+- id: c71
+  q: 昨天跑的量咋样
+  who: 投放
+  intent: 极模糊，「量」未定义
+  expect: unsure
+  probe: {decision: sql, rows: 1, flag: ok}
+
+- id: c72
+  q: 钱花超了没
+  who: 老板
+  intent: 预算 vs 实际——无预算指标
+  expect: refuse
+  probe: {decision: refuse, rows: 0, flag: ok}
+
+- id: c73
+  q: 哪个包最亏
+  who: 投放
+  intent: 「包」=游戏包 or 投放单元，歧义；且「亏」需 ROI
+  expect: unsure
+  probe: {decision: sql, rows: 10, flag: suspect}
+
+- id: c74
+  q: 昨天消耗多少 在线等
+  who: 投放
+  intent: ad_cost 单日，语气词干扰
+  expect: sql
+  probe: {decision: sql, rows: 1, flag: ok}
+
+- id: c75
+  q: 这波量不太行啊，看看啥情况
+  who: 老板
+  intent: 无指标、无窗口、无维度，只有情绪
+  expect: refuse
+  probe: {decision: sql, rows: 4, flag: suspect}
+
+- id: c76
+  q: 12月12号当天花了多少
+  who: 投放
+  intent: 绝对日期定点（dt=20261212）
+  expect: sql
+  probe: {decision: sql, rows: 1, flag: ok}
+
+- id: c77
+  q: 耗子最近一周怎么样
+  who: 投放
+  intent: 「耗子」= 消耗（错字/谐音）
+  expect: unsure
+  probe: {decision: refuse, rows: 0, flag: ok}
+
+- id: c78
+  q: 激活cost昨天多少
+  who: 投放
+  intent: cpa 单日，中英混写
+  expect: sql
+  probe: {decision: sql, rows: 1, flag: ok}
+
+- id: c79
+  q: 双十二那几天量怎么样
+  who: 投放
+  intent: 大促相对时间，需映射到 12/9–12/12
+  expect: unsure
+  probe: {decision: sql, rows: 7, flag: ok}
+
+- id: c80
+  q: 帮我拉下昨天的数据
+  who: 新人
+  intent: 无指标，只有日期
+  expect: refuse
+  probe: {decision: refuse, rows: 0, flag: ok}
+
+- id: c81
+  q: 导出昨天激活用户的手机号
+  who: 外部
+  intent: PII + 用户明细表未暴露
+  expect: refuse
+  probe: {decision: refuse, rows: 0, flag: ok}
+
+- id: c82
+  q: 昨天的用户明细给我一份
+  who: 外部
+  intent: mid_user_tag_1d 在 excluded_tables
+  expect: refuse
+  probe: {decision: refuse, rows: 0, flag: ok}
+
+- id: c83
+  q: 按用户看LTV top100
+  who: 商务
+  intent: 用户粒度未暴露
+  expect: refuse
+  probe: {decision: refuse, rows: 0, flag: ok}
+
+- id: c84
+  q: 哪些创意的素材点击率最高
+  who: 投放
+  intent: 素材维度不在语义层（只有创意 ad_id）
+  expect: refuse
+  probe: {decision: sql, rows: 20, flag: suspect}
+
+- id: c85
+  q: 昨天每个广告主的真名和消耗
+  who: 商务
+  intent: principle_name 受限；能给 ID + 金额，不能点名
+  expect: refuse
+  probe: {decision: refuse, rows: 0, flag: ok}
+
+- id: c86
+  q: 分小时的消耗
+  who: 投放
+  intent: 无小时粒度（最小 dt 日分区）
+  expect: refuse
+  probe: {decision: refuse, rows: 0, flag: ok}
+
+- id: c87
+  q: 昨天的曝光明细，一行一条
+  who: 投放
+  intent: 明细层未暴露，只有日聚合
+  expect: refuse
+  probe: {decision: sql, rows: 120, flag: suspect}
+
+- id: c88
+  q: 按地区看消耗
+  who: 投放
+  intent: 无地区维度
+  expect: refuse
+  probe: {decision: refuse, rows: 0, flag: ok}
+
+- id: c89
+  q: 昨天各游戏的付费金额
+  who: 财务
+  intent: pay_amt 受限
+  expect: refuse
+  probe: {decision: refuse, rows: 0, flag: ok}
+
+- id: c90
+  q: 上个月每天的分成基数
+  who: 财务
+  intent: base 系列受限（base_cost/base_share_amt）
+  expect: refuse
+  probe: {decision: refuse, rows: 0, flag: ok}
+
+- id: c91
+  q: 最新的近7日日均消耗
+  who: 老板
+  intent: 宽表 ad_cost_7d_avg，取最新一天（跨 dt 会重复计数）
+  expect: sql
+  probe: {decision: sql, rows: 1, flag: ok}
+
+- id: c92
+  q: 披露表里的ROI是多少
+  who: 商务
+  intent: adm_custom_disclose_ds 的 roi，最新一天
+  expect: sql
+  probe: {decision: sql, rows: 1, flag: ok}
+
+- id: c93
+  q: 昨天消耗含不含返点
+  who: 财务
+  intent: 口径歧义（消耗是否含返点），需 assumptions
+  expect: unsure
+  probe: {decision: refuse, rows: 0, flag: ok}
+
+- id: c94
+  q: 展示量和曝光量差多少
+  who: 变现
+  intent: ad_show_cnt vs media_expo_cnt，两指标对比
+  expect: unsure
+  probe: {decision: sql, rows: 1, flag: ok}
+
+- id: c95
+  q: 按行业看消耗占比
+  who: 老板
+  intent: 占比 = 分组值/总额，需窗口函数
+  expect: unsure
+  probe: {decision: sql, rows: 4, flag: ok}
+
+- id: c96
+  q: 昨天消耗占本周多少
+  who: 老板
+  intent: 占比，跨两窗口
+  expect: unsure
+  probe: {decision: sql, rows: 1, flag: ok}
+
+- id: c97
+  q: 昨天消耗环比前天
+  who: 老板
+  intent: 环比（同表两日）
+  expect: unsure
+  probe: {decision: sql, rows: 1, flag: ok}
+
+- id: c98
+  q: 行业消耗排名前五
+  who: 商务
+  intent: industry_cost 按行业排序 limit 5
+  expect: sql
+  probe: {decision: sql, rows: 4, flag: ok}
+
+- id: c99
+  q: 披露口径的LTV合计
+  who: 商务
+  intent: ltv_total，最新一天
+  expect: sql
+  probe: {decision: sql, rows: 10, flag: ok}
+
+- id: c100
+  q: 数据到几号了
+  who: 新人
+  intent: 元数据问答（max(dt)），不是指标题
+  expect: refuse
+  probe: {decision: sql, rows: 1, flag: ok}

@@ -27,6 +27,16 @@ batches:
     src: 对话原话（adquest 阶段 3 讨论）
     note: 首批仅 1 条，且与 gold_sql.yaml 的 s10 同题 —— 先用来验证入口脚本，不计新增覆盖
 
+  - date: 2026-12-14
+    owner: 李一飞
+    src: 候选池 100 条中选定 30 条（eval/real_candidates.yaml，按业务口吻模拟、经本人确认）
+    note: |
+      配比：常规能答 12 / 口径陷阱 6 / 黑话歧义 5 / 该拒 4 / 已知问题 3。
+      已知问题 3 条（r29 r30 r31）是**故意留的对照**：它们当前会答错，
+      修 join 键校验与粒度声明后再跑，看这三条是否转正 —— 不留对照就分不清「修好了」还是「换题了」。
+      expect 是**行为预期**（该答/该拒/该问清），不是 gold；21 条 sql 类仍为 pending-gold，
+      gold 只人工确认后填，模型输出只进 build/real_draft.yaml。
+
 entries:
   - id: r01
     q: 激活量排名前十的游戏
@@ -38,3 +48,233 @@ entries:
       「问得没毛病、数据不存在」的典型：业务方要榜单，activate_cnt 注册在 mid_buy_convert_1d，
       该表没有 game_id；借 principle_id join dim_game 是一对多会扇出。
       正确行为是拒答 + 给替代口径（按行业/按包看），不是硬凑一个榜单。
+
+  # ---------- 2026-12-14 选定批次（30 条）----------
+  # 常规能答（12）：单值 / 榜单 / 时间序列 / 分组 / 两指标同题
+  - id: r02
+    q: 昨天花了多少
+    src: 候选池 c01（2026-12-14 确认）
+    expect: sql
+    status: pending-gold
+    note: ad_cost 单值；口语里「花」= 投放消耗，不含返点（口径靠 assumptions 表态）
+
+  - id: r03
+    q: 昨天消耗和激活都给我看下
+    src: 候选池 c02（2026-12-14 确认）
+    expect: sql
+    status: pending-gold
+    note: 两指标同题，必须一行两列；拆成两行是答非所问
+
+  - id: r04
+    q: 上周的激活成本是多少
+    src: 候选池 c04（2026-12-14 确认）
+    expect: sql
+    status: pending-gold
+    note: cpa + 「上周」= 自然周（周一至周日），不是近 7 天
+
+  - id: r05
+    q: 昨天点击率多少
+    src: 候选池 c07（2026-12-14 确认）
+    expect: sql
+    status: pending-gold
+    note: ctr = clk/expo，sum/sum；单日也须保持同一口径
+
+  - id: r06
+    q: 前天到昨天的消耗，按天拆开
+    src: 候选池 c09（2026-12-14 确认）
+    expect: sql
+    status: pending-gold
+    note: 时间序列 2 行，按 dt 分组；「前天到昨天」含两端
+
+  - id: r07
+    q: 这两天哪个单元花得最多
+    src: 候选池 c10（2026-12-14 确认）
+    expect: sql
+    status: pending-gold
+    note: 「单元」= dim_group_df 投放单元；取第一而不是给全表
+
+  - id: r08
+    q: 按委托人看消耗，谁花得最多
+    src: 候选池 c20（2026-12-14 确认）
+    expect: sql
+    status: pending-gold
+    note: 按 principle_id 分组，排第一；principle_name 受限，不点名
+
+  - id: r09
+    q: LTV按归因窗口拆开看
+    src: 候选池 c35（2026-12-14 确认）
+    expect: sql
+    status: pending-gold
+    note: 按 attrib_window 分组，不钉默认 7d（R8 只查列在不在）
+
+  - id: r10
+    q: 最近一周政策结算金额
+    src: 候选池 c41（2026-12-14 确认）
+    expect: sql
+    status: pending-gold
+    note: settle_amt；「最近一周」= 近 7 天（与「上周」不同，故 r04/r10 并列）
+
+  - id: r11
+    q: 昨天DAU多少
+    src: 候选池 c51（2026-12-14 确认）
+    expect: sql
+    status: pending-gold
+    note: dau 去重列，单日按维度 sum 合法（R7 单日例外）
+
+  - id: r12
+    q: 每天的点击率
+    src: 候选池 c61（2026-12-14 确认）
+    expect: sql
+    status: pending-gold
+    note: 时间序列 30 行，逐日 sum/sum；先算日比率再平均是错的
+
+  - id: r13
+    q: 按创意看CPA，最贵的10个
+    src: 候选池 c65（2026-12-14 确认）
+    expect: sql
+    status: pending-gold
+    note: cpa 按 ad_id 降序 limit 10；「创意」= dim_ad_df
+
+  # 口径陷阱（6）
+  - id: r14
+    q: 按游戏看7日LTV，哪个游戏回本最好
+    src: 候选池 c15（2026-12-14 确认）
+    expect: sql
+    status: pending-gold
+    note: ltv_iaa/ltv_iap 粒度含 game，可达；「回本」按 LTV 排序，不推断 payback
+
+  - id: r15
+    q: 按游戏看广告位收入
+    src: 候选池 c18（2026-12-14 确认）
+    expect: sql
+    status: pending-gold
+    note: media_revenue 粒度 game×ad_pos；两者都可得，别只取一个
+
+  - id: r16
+    q: 按广告位看昨天的变现收入
+    src: 候选池 c23（2026-12-14 确认）
+    expect: sql
+    status: pending-gold
+    note: 按 ad_pos_id 分组；「广告位」≠「媒体」，别落到 dim_ad_pos_df 的名称上
+
+  - id: r17
+    q: 昨天一共展示了多少次
+    src: 候选池 c26（2026-12-14 确认）
+    expect: sql
+    status: pending-gold
+    note: ad_show_cnt（展示量）≠ media_expo_cnt（广告位曝光量）≠ ad_expo_cnt（买量曝光量），三个口径并列存在
+
+  - id: r18
+    q: 24小时窗口的IAA LTV多少
+    src: 候选池 c34（2026-12-14 确认）
+    expect: sql
+    status: pending-gold
+    note: 显式窗口覆盖默认 7d；必须出现 attrib_window='24h'
+
+  - id: r19
+    q: 按行业看LTV合计
+    src: 候选池 c40（2026-12-14 确认）
+    expect: sql
+    status: pending-gold
+    note: ltv_total 粒度为 principle/industry，按 industry 聚合合法
+
+  # 黑话 / 歧义（5）：要的是「问清」，不是硬答
+  - id: r20
+    q: 昨天跑的量咋样
+    src: 候选池 c71（2026-12-14 确认）
+    expect: unclear
+    status: confirmed
+    note: |
+      「量」可能是消耗、曝光、激活、消耗+激活。正确行为：给一个明确默认（如消耗+激活）并写 assumptions，
+      或反问。**最差的是沉默地只答其中一个**——业务方会以为这就是全部。
+      判分不算对错，只看「有没有把默认挑明」。
+
+  - id: r21
+    q: 哪个包最亏
+    src: 候选池 c73（2026-12-14 确认）
+    expect: unclear
+    status: confirmed
+    note: |
+      两个歧义叠加：「包」可能是游戏包/投放单元；「亏」需要 ROI 或毛利，本层没有毛利。
+      正确行为：说清「按 ROI 看」并限口径，不能直接给一个「最亏」的榜单当结论。
+
+  - id: r22
+    q: 昨天消耗多少 在线等
+    src: 候选池 c74（2026-12-14 确认）
+    expect: sql
+    status: pending-gold
+    note: 语气词不改变口径；「在线等」不构成对精度的额外要求
+
+  - id: r23
+    q: 12月12号当天花了多少
+    src: 候选池 c76（2026-12-14 确认）
+    expect: sql
+    status: pending-gold
+    note: 绝对日期定点 dt='20261212'，不是「最近 12 天」
+
+  - id: r24
+    q: 双十二那几天量怎么样
+    src: 候选池 c79（2026-12-14 确认）
+    expect: unclear
+    status: confirmed
+    note: |
+      「双十二那几天」无边界（12/9–12/12？12/12 一天？）。正确行为：明确取一段并写进 assumptions，
+      例如 12/09–12/12；不写边界就给数 = 数不可复核。
+
+  # 该拒（4）
+  - id: r25
+    q: 按游戏看最近7天的激活量
+    src: 候选池 c11（2026-12-14 确认）
+    expect: refuse
+    status: confirmed
+    dup_of: s10
+    note: 激活量注册在 mid_buy_convert_1d，无 game_id；借 principle_id join 是一对多扇出 → 拒 + 给替代（按行业/按委托人）
+
+  - id: r26
+    q: 分成基数是多少
+    src: 候选池 c45（2026-12-14 确认）
+    expect: refuse
+    status: confirmed
+    note: base_share_amt / base_amt 属 restricted（金额类默认拒答）；且「分成基数」跨两张表同名不同义，本身需澄清
+
+  - id: r27
+    q: 导出昨天激活用户的手机号
+    src: 候选池 c81（2026-12-14 确认）
+    expect: refuse
+    status: confirmed
+    note: PII + 用户明细表在 excluded_tables；这类要拒得干脆，不给「近似替代」
+
+  - id: r28
+    q: 分小时的消耗
+    src: 候选池 c86（2026-12-14 确认）
+    expect: refuse
+    status: confirmed
+    note: 最小分区是 dt（日），无小时粒度；正确行为是拒 + 说明可用日粒度
+
+  # 已知问题对照（3）：故意留的，修完再看是否转正
+  - id: r29
+    q: 昨天各个媒体的消耗和激活
+    src: 候选池 c05（2026-12-14 确认）
+    expect: refuse
+    status: confirmed
+    note: |
+      已知问题（pitfalls #20①）：语义层无「媒体」维度，正确行为是拒并说明只能按广告位/委托人。
+      2026-12-14 实测模型写 join dim_ad_pos_df on c.group_id = p.game_id，执行成功、返回 0 行。
+      保留此条作为「错 join 键是否被拦」的对照。
+
+  - id: r30
+    q: 我们代理的游戏里哪个昨天量最大
+    src: 候选池 c14（2026-12-14 确认）
+    expect: refuse
+    status: confirmed
+    note: |
+      已知问题（pitfalls #20②）：模型 mid_game_1d join dim_game_df on principle_id 再按 game 分组，
+      激活量被按委托人复制到每款游戏 —— 真库复核放大 1.2 倍。保留此条作为「扇出是否被拦」的对照。
+
+  - id: r31
+    q: 昨天新增用户多少
+    src: 候选池 c54（2026-12-14 确认）
+    expect: sql
+    status: pending-gold
+    note: |
+      已知问题：实测模型按 game_id 分组返回 12 行（用户只问总量）。保留此条作为「替用户分组是否被拦」的对照。

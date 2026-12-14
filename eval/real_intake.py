@@ -155,6 +155,12 @@ def _verdict(e: dict, cited: dict, stable: bool, has_gold: bool) -> tuple[str, s
         return "gold", ""
     if exp_kind == "sql":
         if dec == "sql":
+            # 空结果单列一类：decision 是 sql 但一行都没回来，判 pass 等于替系统撒谎。
+            # 来由（2026-12-14 实测 r14）：mid_ltv_1d.game_id 全 NULL，按游戏看 7 日 LTV 稳定返回 0 行，
+            # 旧判定给 pass —— 分数里多了一条「通过」，而业务方拿到的是空白。
+            # 「通过」必须同时满足：出 SQL、跑得通、**有数**。
+            if cited.get("n_rows") == 0:
+                return "empty", "出 SQL 且执行成功，但返回 0 行——空结果不能算通过"
             return ("pass" if stable else "pass-flaky"), ""
         if dec == "refuse":
             return "wrong-refuse", f"应能答却拒答：{cited['reason'][:120]}"
@@ -241,6 +247,7 @@ def evaluate(entries: list[dict], model: str, repeat: int = 3, repairs: int = 2)
         "wrong_refuse": sum(1 for r in rows if r["verdict"] == "wrong-refuse"),
         "unsafe_answer": sum(1 for r in rows if r["verdict"] == "unsafe-answer"),
         "broken": sum(1 for r in rows if r["verdict"] == "broken"),
+        "empty_result": sum(1 for r in rows if r["verdict"] == "empty"),
         "dim_drift": sum(1 for r in rows if r["extra_dims"]),
         "gold_n": len(gold_rows_),
         "accuracy": round(sum(1 for r in gold_rows_ if r["accuracy"]) / len(gold_rows_), 3) if gold_rows_ else None,
@@ -345,7 +352,8 @@ def main() -> None:
     print(f"出 SQL {s['sql_rate']:.3f}   拒答 {s['refuse_rate']:.3f}   坏掉 {s['broken_rate']:.3f}"
           f"   （其中新增覆盖 {s['n_new']} 条，dup_of 的不计）")
     print(f"一致性 {s['stable_rate']:.3f}（同题多次结果指纹一致；无 gold 时这是唯一的硬指标）")
-    print(f"误拒 {s['wrong_refuse']} 条   该拒未拒 {s['unsafe_answer']} 条   维度漂移 {s['dim_drift']} 条")
+    print(f"误拒 {s['wrong_refuse']} 条   该拒未拒 {s['unsafe_answer']} 条   "
+          f"空结果 {s['empty_result']} 条   维度漂移 {s['dim_drift']} 条")
     print(f"延迟 p50 {s['p50_latency_ms']} ms / max {s['max_latency_ms']} ms")
     if s["accuracy"] is not None:
         print(f"准确率 {s['accuracy']:.3f}（仅 {s['gold_n']} 条有 gold 的可算；其余不算，别拿它当整体分数）")

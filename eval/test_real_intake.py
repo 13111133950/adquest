@@ -36,6 +36,9 @@ CASES = [
     ("未标注 expect + sql → recorded（不判对错）", "unknown", "sql", True, False, "recorded"),
     ("未标注 expect + 坏掉 → broken", "unknown", "invalid", True, False, "broken"),
     ("有 gold 时交给 _match，不走链路判定", "sql", "sql", True, True, "gold"),
+    # 空结果：decision=sql 但 0 行。旧判定会给 pass（阶段 4 实测 r14 就吃掉了这条）。
+    ("该出 SQL、出了但 0 行 → empty（空结果不算通过）", "sql", "sql", True, False, "empty"),
+    ("该出 SQL、出了但 0 行且不稳 → 仍是 empty（先报空，再谈稳不稳）", "sql", "sql", False, False, "empty"),
 ]
 
 
@@ -43,7 +46,9 @@ def main() -> int:
     ok = 0
     for name, expect, decision, stable, has_gold, want in CASES:
         e = {"id": "t", "q": "x", "expect": expect}
-        cited = {"decision": decision, "reason": "r"}
+        # n_rows 默认 1：除空结果两条外，其余用例都假定「有数」
+        n_rows = 0 if "0 行" in name else 1
+        cited = {"decision": decision, "reason": "r", "n_rows": n_rows}
         got, why = _verdict(e, cited, stable, has_gold)
         flag = "ok" if got == want else "FAIL"
         if got == want:
