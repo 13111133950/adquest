@@ -12,6 +12,10 @@
 外加：预算=0 时一次都不重试、JSON 结构坏只重来一次、执行错误只给一次机会、
 每条回填都必须是「违规原文 + 改法」，不含 gold 与答案。
 
+2026-12-14 起多一条耦合：修不动时，「口径不可得」类违规（R7/R10/R13）会被 `refuse.py`
+转成**拒答**而不是 `invalid`（C 与「预算 0」两处断言随之改口）。**终局是 `invalid` 的那条路
+在 `eval/test_refuse.py` 的管道段覆盖**（桩掉模型死咬 R14）——两处合起来才算两条路都有钉子。
+
 用法：uv run python eval/test_repair.py
 """
 
@@ -109,8 +113,11 @@ def main() -> int:
     # C. 违规数不下降就停（同一条违规、同条数）
     ans, calls = run([_sql(BAD_SUM), _sql(BAD_SUM2), _sql(GOOD_AVG)])
     chk("C 没进展立即停（不吃第 3 次）", len(calls) == 2, f"实际 {len(calls)} 次")
-    chk("C 结局是 invalid 且保留违规", ans.decision == "invalid" and ans.violations,
+    # BAD_SUM 是 R7（去重列跨天相加）→ 口径不可得 → 修不动时转拒答而不是 invalid（refuse.py）
+    chk("C 结局是拒答且保留违规", ans.decision == "refuse" and ans.violations,
         f"{ans.decision}")
+    chk("C 拒答理由是「口径算不出来」不是「系统出错」",
+        ans.reason.startswith("这个口径在数仓里算不出来"), ans.reason[:40])
     chk("C 首版违规可回看", "R7_ADDITIVE" in ans.first_violation, ans.first_violation[:50])
 
     # 有进展则继续：首轮 R6+R7 两条，第二轮只 R7（dt 已补上）→ 消掉了至少一条，继续修
@@ -134,7 +141,7 @@ def main() -> int:
 
     # 预算 0 = 关闭修复（对照实验用）
     ans, calls = run([_sql(BAD_SUM), _sql(GOOD_AVG)], budget=0)
-    chk("预算 0 不重试", len(calls) == 1 and ans.decision == "invalid", f"{len(calls)}/{ans.decision}")
+    chk("预算 0 不重试", len(calls) == 1 and ans.decision == "refuse", f"{len(calls)}/{ans.decision}")
 
     # JSON 结构坏：只重来一次，且不猜着修补
     ans, calls = run(["这不是 JSON", _sql(GOOD_AVG)])

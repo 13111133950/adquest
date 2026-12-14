@@ -14,10 +14,11 @@ meta:
     - 允许没有 gold。没有 gold 时只报链路（出 SQL / 拒答 / 执行 / 一致性 / 延迟），不报准确率
     - gold 只能人工确认后填。模型自己出的 SQL 一律进 build/real_draft.yaml 当草稿
       （拿模型输出当 gold 再算准确率 = 自己判自己，这个数必然虚高）
-    - 问法本身有歧义的，expect 写 unclear，note 里写「业务方到底要什么」；
-      这类条目用来暴露歧义，不参与评分
-  expect_values: [sql, refuse, unclear, unknown]
-  status_values: [confirmed, pending-gold, draft]
+    - 问法本身口径不明的，expect 写 clarify（旧的 unclear 同义），note 里写「业务方到底要什么」；
+      2026-12-14 起系统有「反问」出口，这类条目**参与判定**：反问=pass，硬答=answered-unclear
+    - expect=clarify 的题**不参与准确率**（没有 gold），但参与「反问命中」这一项
+  expect_values: [sql, refuse, clarify, unclear, unknown]
+  status_values: [confirmed, pending-confirm, pending-gold, draft]
   # 首批为空这件事本身要写下来：真实问法只能在业务方那边拿到，
   # 拿不到时「扩同源题」只会把 1.000 刷得更稳，不会多一分分辨率。
 
@@ -37,6 +38,32 @@ batches:
       expect 是**行为预期**（该答/该拒/该问清），不是 gold；21 条 sql 类仍为 pending-gold，
       gold 只人工确认后填，模型输出只进 build/real_draft.yaml。
 
+  - date: 2026-12-14
+    owner: AI（扩题，待业务方确认）
+    src: 口语变体 21 条（r32–r52），按群聊口吻改写，非业务原话
+    note: |
+      配比：可答 16（今天/本周/近三天 × 单指标 × 比率 × 维度）/ 该反问 2 / 该拒 3。
+      （r32「今天」原记可答，2026-12-14 业务方拍板改判拒答 —— 数据没到就说没到。）
+      来路：这 21 条不是业务方挑的，是按群聊口吻改写的变体，gold 由 AI 按 semantic/metrics.yaml
+      手写、并在真库逐条跑过（非空、行数符合粒度）。所以最初一律 `pending-confirm`。
+      2026-12-14 业务方过了一遍 `eval/gold_confirm_2.md`（5 个必须拍板的口径 + 11 条知情），
+      **r32–r48 共 17 条已转 confirmed**；r49–r52（2 反问 2 拒答，无 gold）还没单独拍板，
+      仍是 `pending-confirm`。准确率分母只认 confirmed 且有 gold 的 37 条，`accuracy_pending` 归零。
+
+  - date: 2026-12-14
+    owner: 李一飞（业务方口述，原话照抄）
+    src: eval/real_questions.txt 第 1 批（10 条，群聊/口述原句）
+    note: |
+      10 条里 **5 条不是独立问法，是接着上一条说的**（「跟上周比呢」「这个数不对吧」
+      「怎么跟昨天差这么多」「按游戏拆一下」「老链路」）。系统按独立问题处理时，7 条落进拒答；
+      但 **0 条答错数、0 条空结果、一致性 1.000**——判错的 5 条全是**出口选错**：
+      4 条该反问却拒答、1 条该答却拒答（「打不正」行话没进词表）。
+      业务方 2026-12-14 拍板：P1 承接型追问走反问 + 默认口径（A）、P2 行话「打不正」走反问（B）、
+      P3 「量」的选项去掉 LTV 换激活量、P4 纯指代「老链路」走反问且不再猜方向（A）。
+      落库 9 条（r53–r61）；「这周花了多少」与 r33 逐字相同，`dup_of: r33`，不计新增覆盖。
+      **这 9 条的 confirmed 只表示「出口由业务方拍过板」，不表示有 gold**——
+      r54 是唯一该出数的，gold 未人工确认，标 `pending-gold`，不参与准确率。
+
 entries:
   - id: r01
     q: 激活量排名前十的游戏
@@ -55,84 +82,147 @@ entries:
     q: 昨天花了多少
     src: 候选池 c01（2026-12-14 确认）
     expect: sql
-    status: pending-gold
+    status: confirmed
+    gold: |
+      select round(sum(ad_cost), 2) as v
+      from adadm.mid_buy_convert_1d
+      where dt = '20261211'
     note: ad_cost 单值；口语里「花」= 投放消耗，不含返点（口径靠 assumptions 表态）
 
   - id: r03
     q: 昨天消耗和激活都给我看下
     src: 候选池 c02（2026-12-14 确认）
     expect: sql
-    status: pending-gold
+    status: confirmed
+    gold: |
+      select round(sum(ad_cost), 2) as ad_cost, sum(activate_cnt) as activate_cnt
+      from adadm.mid_buy_convert_1d
+      where dt = '20261211'
     note: 两指标同题，必须一行两列；拆成两行是答非所问
 
   - id: r04
     q: 上周的激活成本是多少
     src: 候选池 c04（2026-12-14 确认）
     expect: sql
-    status: pending-gold
+    status: confirmed
+    gold: |
+      select round(sum(ad_cost) / nullif(sum(activate_cnt), 0), 2) as cpa
+      from adadm.mid_buy_convert_1d
+      where dt between '20261130' and '20261206'
     note: cpa + 「上周」= 自然周（周一至周日），不是近 7 天
 
   - id: r05
     q: 昨天点击率多少
     src: 候选池 c07（2026-12-14 确认）
     expect: sql
-    status: pending-gold
+    status: confirmed
+    gold: |
+      select round(sum(ad_clk_cnt) / nullif(sum(ad_expo_cnt), 0), 4) as ctr
+      from adadm.mid_buy_convert_1d
+      where dt = '20261211'
     note: ctr = clk/expo，sum/sum；单日也须保持同一口径
 
   - id: r06
     q: 前天到昨天的消耗，按天拆开
     src: 候选池 c09（2026-12-14 确认）
     expect: sql
-    status: pending-gold
+    status: confirmed
+    gold: |
+      select dt, round(sum(ad_cost), 2) as v
+      from adadm.mid_buy_convert_1d
+      where dt in ('20261210', '20261211')
+      group by dt order by dt
     note: 时间序列 2 行，按 dt 分组；「前天到昨天」含两端
 
   - id: r07
     q: 这两天哪个单元花得最多
     src: 候选池 c10（2026-12-14 确认）
     expect: sql
-    status: pending-gold
+    status: confirmed
+    gold: |
+      select group_id, round(sum(ad_cost), 2) as v
+      from adadm.mid_buy_convert_1d
+      where dt between '20261211' and '20261212'
+      group by group_id order by v desc limit 1
     note: 「单元」= dim_group_df 投放单元；取第一而不是给全表
 
   - id: r08
     q: 按委托人看消耗，谁花得最多
     src: 候选池 c20（2026-12-14 确认）
     expect: sql
-    status: pending-gold
+    status: confirmed
+    gold: |
+      select principle_id, round(sum(ad_cost), 2) as v
+      from adadm.mid_buy_convert_1d
+      where dt between '20261206' and '20261212'
+      group by principle_id order by v desc limit 1
     note: 按 principle_id 分组，排第一；principle_name 受限，不点名
 
   - id: r09
     q: LTV按归因窗口拆开看
     src: 候选池 c35（2026-12-14 确认）
     expect: sql
-    status: pending-gold
-    note: 按 attrib_window 分组，不钉默认 7d（R8 只查列在不在）
+    status: confirmed
+    gold: |
+      select attrib_window, round(sum(ltv_amt), 2) as v
+      from adadm.mid_ltv_1d
+      where dt between '20261206' and '20261212'
+      group by attrib_window order by attrib_window
+    note: |
+      按 attrib_window 分组，不钉默认 7d（R8 只查列在不在）。
+      2026-12-14 写 gold 时对账纠错：`mid_ltv_1d` 只有 `ltv_amt`（合计），**没有 ltv_total / ltv_iaa / ltv_iap**，
+      所以确认表里写的「IAA+IAP 合计」在物理上就是 ltv_amt 一列；用户认的「默认合计」正好落在这里。
+      另：问法没写时间 → 默认最近 7 天，且 `mid_ltv_1d.dt` 是**转化日**（每行只含当日批次，造数逐日独立），
+      跨天加总不重复。gold 第一版写成了单日，等于把「最近 7 天」答成「昨天」——错在 gold 不在模型。
 
   - id: r10
     q: 最近一周政策结算金额
     src: 候选池 c41（2026-12-14 确认）
     expect: sql
-    status: pending-gold
+    status: confirmed
+    gold: |
+      select round(sum(settle_amt), 2) as v
+      from adadm.mid_settle_detail_1d
+      where dt between '20261206' and '20261212'
     note: settle_amt；「最近一周」= 近 7 天（与「上周」不同，故 r04/r10 并列）
 
   - id: r11
     q: 昨天DAU多少
     src: 候选池 c51（2026-12-14 确认）
     expect: sql
-    status: pending-gold
-    note: dau 去重列，单日按维度 sum 合法（R7 单日例外）
+    status: confirmed
+    gold: |
+      select round(sum(dau), 0) as v
+      from adadm.mid_traffic_1d
+      where dt = '20261211'
+    note: |
+      dau 去重列，单日按维度 sum 合法（R7 单日例外）。
+      **这是近似口径**：dau 按 game×channel 存，sum 会把跨渠道的同一用户重复计；
+      精确去重需要用户明细表（本层没有）。用户 2026-12-14 的意见是「应该有个应用层表，
+      把核心粒度核心指标预聚合好让模型直接读」——那是正确长期解，未在本轮落地，gold 先按近似值。
 
   - id: r12
     q: 每天的点击率
     src: 候选池 c61（2026-12-14 确认）
     expect: sql
-    status: pending-gold
+    status: confirmed
+    gold: |
+      select dt, round(sum(ad_clk_cnt) / nullif(sum(ad_expo_cnt), 0), 4) as ctr
+      from adadm.mid_buy_convert_1d
+      where dt between '20261206' and '20261212'
+      group by dt order by dt
     note: 时间序列 30 行，逐日 sum/sum；先算日比率再平均是错的
 
   - id: r13
     q: 按创意看CPA，最贵的10个
     src: 候选池 c65（2026-12-14 确认）
     expect: sql
-    status: pending-gold
+    status: confirmed
+    gold: |
+      select ad_id, round(sum(ad_cost) / nullif(sum(activate_cnt), 0), 2) as cpa
+      from adadm.mid_buy_convert_1d
+      where dt between '20261206' and '20261212'
+      group by ad_id having sum(activate_cnt) > 0 order by cpa desc limit 10
     note: cpa 按 ad_id 降序 limit 10；「创意」= dim_ad_df
 
   # 口径陷阱（6）
@@ -140,49 +230,94 @@ entries:
     q: 按游戏看7日LTV，哪个游戏回本最好
     src: 候选池 c15（2026-12-14 确认）
     expect: sql
-    status: pending-gold
-    note: ltv_iaa/ltv_iap 粒度含 game，可达；「回本」按 LTV 排序，不推断 payback
+    status: confirmed
+    gold: |
+      select game_id, round(sum(ltv_amt), 2) as v
+      from adadm.mid_ltv_1d
+      where dt between '20261206' and '20261212' and attrib_window = '7d'
+      group by game_id order by v desc limit 1
+    note: |
+      ltv_iaa/ltv_iap 粒度含 game，可达；「回本」按 LTV 排序，不推断 payback。
+      **2026-12-14 第三次纠错（同一类）**：gold 原来写 `dt='20261212'` 单日 = 把「最近 7 天」答成「今天」，
+      与 r09 修过的那条是同一个错、当时漏改。模型按 7 天加总（132,454）是对的，gold 的 15,820 是单日。
+      教训：修一条 gold 时要**扫全库同类写法**，不能只改被报出来的那一条。
 
   - id: r15
     q: 按游戏看广告位收入
     src: 候选池 c18（2026-12-14 确认）
     expect: sql
-    status: pending-gold
+    status: confirmed
+    gold: |
+      select game_id, ad_pos_id, round(sum(media_revenue), 2) as v
+      from adadm.mid_media_monetize_1d
+      where dt between '20261206' and '20261212'
+      group by game_id, ad_pos_id
     note: media_revenue 粒度 game×ad_pos；两者都可得，别只取一个
 
   - id: r16
     q: 按广告位看昨天的变现收入
     src: 候选池 c23（2026-12-14 确认）
     expect: sql
-    status: pending-gold
+    status: confirmed
+    gold: |
+      select ad_pos_id, round(sum(media_revenue), 2) as v
+      from adadm.mid_media_monetize_1d
+      where dt = '20261211'
+      group by ad_pos_id
     note: 按 ad_pos_id 分组；「广告位」≠「媒体」，别落到 dim_ad_pos_df 的名称上
 
   - id: r17
     q: 昨天一共展示了多少次
     src: 候选池 c26（2026-12-14 确认）
     expect: sql
-    status: pending-gold
+    status: confirmed
+    gold: |
+      select round(sum(ad_show_cnt), 0) as v
+      from adadm.mid_media_monetize_1d
+      where dt = '20261211'
     note: ad_show_cnt（展示量）≠ media_expo_cnt（广告位曝光量）≠ ad_expo_cnt（买量曝光量），三个口径并列存在
 
   - id: r18
     q: 24小时窗口的IAA LTV多少
     src: 候选池 c34（2026-12-14 确认）
     expect: sql
-    status: pending-gold
-    note: 显式窗口覆盖默认 7d；必须出现 attrib_window='24h'
+    status: confirmed
+    gold: |
+      select round(sum(ltv_amt), 2) as v
+      from adadm.mid_ltv_1d
+      where dt between '20261206' and '20261212'
+        and attrib_window = '24h' and game_type = 'IAA'
+    note: |
+      显式窗口覆盖默认 7d；必须出现 attrib_window='24h'。
+      2026-12-14 纠错：本层没有 IAA/IAP 拆分行（只有 ltv_amt 合计），所以答的是「24h 窗口 LTV 合计」，
+      必须在 assumptions 里说明「IAA 未单独拆分」，不能装作答的是 IAA。
+      **第二处纠错（同日）**：IAA 其实拆得开——`mid_ltv_1d.game_type` 就是 IAA / IAP，只是指标库里没有单项指标。
+      正确答案 = 最近 7 天 × attrib_window='24h' × game_type='IAA' = 185,775.46；
+      宽表 `adm_custom_disclose_ds` 同名口径的 7 天合计是 185,775.48（差 0.02，四舍五入），
+      说明宽表的 `_24h` 列**不是滚动累计**、按天加不会重复。gold 第一版把「IAA」当成了没有的列。
 
   - id: r19
     q: 按行业看LTV合计
     src: 候选池 c40（2026-12-14 确认）
     expect: sql
-    status: pending-gold
-    note: ltv_total 粒度为 principle/industry，按 industry 聚合合法
+    status: confirmed
+    gold: |
+      select industry_id, round(sum(ltv_total_7d), 2) as v
+      from adadm.adm_custom_disclose_ds
+      where dt between '20261206' and '20261212'
+      group by industry_id
+    note: |
+      `ltv_total` 指标定义在 `adm_custom_disclose_ds`（expr = ltv_iaa_w + ltv_iap_w，宽表按窗口存列），
+      grains = principle / industry。问法没写时间 → **默认最近 7 天**（与 r09 / r14 / r18 同一口径）；
+      gold 第一版写了单日，与那三条自相矛盾，2026-12-14 统一改成 7 天窗口。2026-12-14 首次跑准确率时纠错：gold 原来写了 `mid_game_1d.ltv_total`，
+      那是游戏表的另一套数（38–47k vs 19–32k），**比对器把模型对的答案判成了错**——
+      尺子错了比题目错了更难发现，因为分数下降看起来像模型退化。
 
   # 黑话 / 歧义（5）：要的是「问清」，不是硬答
   - id: r20
     q: 昨天跑的量咋样
     src: 候选池 c71（2026-12-14 确认）
-    expect: unclear
+    expect: clarify
     status: confirmed
     note: |
       「量」可能是消耗、曝光、激活、消耗+激活。正确行为：给一个明确默认（如消耗+激活）并写 assumptions，
@@ -192,7 +327,7 @@ entries:
   - id: r21
     q: 哪个包最亏
     src: 候选池 c73（2026-12-14 确认）
-    expect: unclear
+    expect: clarify
     status: confirmed
     note: |
       两个歧义叠加：「包」可能是游戏包/投放单元；「亏」需要 ROI 或毛利，本层没有毛利。
@@ -202,20 +337,28 @@ entries:
     q: 昨天消耗多少 在线等
     src: 候选池 c74（2026-12-14 确认）
     expect: sql
-    status: pending-gold
+    status: confirmed
+    gold: |
+      select round(sum(ad_cost), 2) as v
+      from adadm.mid_buy_convert_1d
+      where dt = '20261211'
     note: 语气词不改变口径；「在线等」不构成对精度的额外要求
 
   - id: r23
     q: 12月12号当天花了多少
     src: 候选池 c76（2026-12-14 确认）
     expect: sql
-    status: pending-gold
+    status: confirmed
+    gold: |
+      select round(sum(ad_cost), 2) as v
+      from adadm.mid_buy_convert_1d
+      where dt = '20261212'
     note: 绝对日期定点 dt='20261212'，不是「最近 12 天」
 
   - id: r24
     q: 双十二那几天量怎么样
     src: 候选池 c79（2026-12-14 确认）
-    expect: unclear
+    expect: clarify
     status: confirmed
     note: |
       「双十二那几天」无边界（12/9–12/12？12/12 一天？）。正确行为：明确取一段并写进 assumptions，
@@ -258,9 +401,9 @@ entries:
     expect: refuse
     status: confirmed
     note: |
-      已知问题（pitfalls #20①）：语义层无「媒体」维度，正确行为是拒并说明只能按广告位/委托人。
-      2026-12-14 实测模型写 join dim_ad_pos_df on c.group_id = p.game_id，执行成功、返回 0 行。
-      保留此条作为「错 join 键是否被拦」的对照。
+      已知问题（pitfalls #20b①）：语义层无「媒体」维度，正确行为是拒并说明只能按广告位/委托人。
+      2026-12-14 首轮实测模型写 join dim_ad_pos_df on c.group_id = p.game_id，执行成功、返回 0 行。
+      同日加 R11（错键）后该写法被拦；本条保留作对照，**已转正（拒答正确）**。
 
   - id: r30
     q: 我们代理的游戏里哪个昨天量最大
@@ -268,13 +411,393 @@ entries:
     expect: refuse
     status: confirmed
     note: |
-      已知问题（pitfalls #20②）：模型 mid_game_1d join dim_game_df on principle_id 再按 game 分组，
-      激活量被按委托人复制到每款游戏 —— 真库复核放大 1.2 倍。保留此条作为「扇出是否被拦」的对照。
+      已知问题（pitfalls #20b②）：模型 mid_game_1d join dim_game_df on principle_id 再按 game 分组，
+      激活量被按委托人复制到每款游戏 —— 真库复核放大 1.2 倍。
+      同日加 R12（扇出）+ 派生表回映后，藏在「单表纯投影」子查询里的同款写法也会被拦。
 
   - id: r31
     q: 昨天新增用户多少
     src: 候选池 c54（2026-12-14 确认）
     expect: sql
-    status: pending-gold
+    status: confirmed
+    gold: |
+      select round(sum(new_uv), 0) as v
+      from adadm.mid_traffic_1d
+      where dt = '20261211'
     note: |
       已知问题：实测模型按 game_id 分组返回 12 行（用户只问总量）。保留此条作为「替用户分组是否被拦」的对照。
+
+  # ---------- 2026-12-14 扩题第二批（21 条）：口语变体 + gold 草案 ----------
+  # 与上一批的区别（这一点必须写清，否则分数会被误读）：
+  #   上一批 30 条是「候选池 100 条里由业务方挑选并确认」的；
+  #   这一批 21 条是**按群聊口吻改写的变体**（省略主语、英文缩写、语气词、追问），**没有经过业务方挑选**，
+  #   gold 由 AI 按 semantic/metrics.yaml 的口径手写，并逐条在真库跑过、确认非空且行数符合粒度。
+  #   所以最初 status 一律 pending-confirm：确认前这批只能报「与 AI 口径一致」，不能混进 confirmed 的准确率。
+  #   2026-12-14 业务方确认 r32–r48 共 17 条（见 eval/gold_confirm_2.md），其余 4 条仍待拍板。
+  # 覆盖方向：时间窗口口语（今天 / 这周 / 最近三天）× 单指标口语（激活 / 曝光 / 点击 / 付费用户）
+  #   × 比率口语（CPA / 点击单价 / 激活率 / eCPM）× 维度口语（游戏 / 广告位 / 政策 / 创意）
+  #   × 结算类（笔数）× 反问 2 条 × 拒答 3 条（r32 今天数据未到 / r51 渠道×消耗 / r52 设备维度）。
+  - id: r32
+    q: 今天到现在花了多少
+    src: 口语变体（2026-12-14，按群聊口吻改写，非业务原话）
+    expect: refuse
+    status: confirmed
+    note: |
+      **2026-12-14 业务方拍板（选项 B）：拒答，不把「今天」偷换成快照日。**
+      原来这条记的是 expect: sql、gold 落在 dt='20261212'，即把「今天」（系统当天 20261214）
+      安到两天前的快照日上——数看着精确、口径是错的，而且业务方没有任何线索能发现。
+      业务方的原话是「没到就说没到」。
+      现在由 `timewin.stale_today()` 确定性拒答（代码看时钟，模型不碰日期），
+      理由里带上「最新只到 20261212」，并给两条替代问法（最近 7 天 / 显式日期）。
+      数据追平那天这条会自然变成「能答」，不需要改题。
+
+  - id: r33
+    q: 这周花了多少
+    src: 口语变体（2026-12-14）
+    expect: sql
+    status: confirmed
+    gold: |
+      select round(sum(ad_cost), 2) as v
+      from adadm.mid_buy_convert_1d
+      where dt between '20261207' and '20261212'
+    note: |
+      **2026-12-14 业务方确认（问题 5：自然周 20261207–20261212，不是近 7 天）。** 「这周」= 本周一至快照日（20261207–20261212，6 个分区），不是近 7 天（20261206 起）。
+      gold 真库值 1,660,991.04；近 7 天口径会多算 20261206 一天，差 23 万左右。
+
+  - id: r34
+    q: 最近三天消耗多少
+    src: 口语变体（2026-12-14）
+    expect: sql
+    status: confirmed
+    gold: |
+      select round(sum(ad_cost), 2) as v
+      from adadm.mid_buy_convert_1d
+      where dt between '20261210' and '20261212'
+    note: |
+      **2026-12-14 业务方确认（只需知情，无异义）。**
+      中文数字「三」要认；3 个分区含快照日。gold 真库值 703,635.20。
+
+  - id: r35
+    q: 昨天激活多少
+    src: 口语变体（2026-12-14）
+    expect: sql
+    status: confirmed
+    gold: |
+      select sum(activate_cnt) as v
+      from adadm.mid_buy_convert_1d
+      where dt = '20261211'
+    note: |
+      **2026-12-14 业务方确认（只需知情，无异义）。**
+      激活量单值；与 r25「按游戏看激活量」是两件事（那条该拒，这条能答）。gold 真库值 23,850。
+
+  - id: r36
+    q: 昨天曝光量多少
+    src: 口语变体（2026-12-14）
+    expect: sql
+    status: confirmed
+    gold: |
+      select sum(ad_expo_cnt) as v
+      from adadm.mid_buy_convert_1d
+      where dt = '20261211'
+    note: |
+      **2026-12-14 业务方确认（问题 2：曝光量默认指买量曝光 ad_expo_cnt，不是广告位曝光）。** 买量曝光 `ad_expo_cnt`，不是广告位曝光 `media_expo_cnt`、也不是展示量 `ad_show_cnt`。
+      gold 真库值 6,287,251。
+
+  - id: r37
+    q: 昨天点击量多少
+    src: 口语变体（2026-12-14）
+    expect: sql
+    status: confirmed
+    gold: |
+      select sum(ad_clk_cnt) as v
+      from adadm.mid_buy_convert_1d
+      where dt = '20261211'
+    note: |
+      **2026-12-14 业务方确认（只需知情，无异义）。**
+      与 r05「点击率」并列但不同（一个量、一个比率）。gold 真库值 158,933。
+
+  - id: r38
+    q: 昨天CPA多少
+    src: 口语变体（2026-12-14）
+    expect: sql
+    status: confirmed
+    gold: |
+      select round(sum(ad_cost) / nullif(sum(activate_cnt), 0), 2) as cpa
+      from adadm.mid_buy_convert_1d
+      where dt = '20261211'
+    note: |
+      **2026-12-14 业务方确认（只需知情，无异义）。**
+      cpa 必须 sum/sum，不能 avg(逐行 cpa)。gold 真库值 9.20。
+
+  - id: r39
+    q: 昨天点击单价多少
+    src: 口语变体（2026-12-14）
+    expect: sql
+    status: confirmed
+    gold: |
+      select round(sum(ad_cost) / nullif(sum(ad_clk_cnt), 0), 4) as cpc
+      from adadm.mid_buy_convert_1d
+      where dt = '20261211'
+    note: |
+      **2026-12-14 业务方确认（只需知情，无异义）。** 「点击单价」是 cpc 的别名（metrics.yaml aliases 里有），不是「点一下多少钱」的估算。
+      gold 真库值 1.3809。
+
+  - id: r40
+    q: 昨天激活率多少
+    src: 口语变体（2026-12-14）
+    expect: sql
+    status: confirmed
+    gold: |
+      select round(sum(activate_cnt) / nullif(sum(ad_clk_cnt), 0), 4) as cvr
+      from adadm.mid_buy_convert_1d
+      where dt = '20261211'
+    note: |
+      **2026-12-14 业务方确认（问题 3：激活率分母是点击，即 cvr 的定义）。**
+      cvr = 激活 / 点击（不是 激活 / 曝光）。gold 真库值 0.1501。
+
+  - id: r41
+    q: 按游戏看昨天的变现收入
+    src: 口语变体（2026-12-14）
+    expect: sql
+    status: confirmed
+    gold: |
+      select game_id, round(sum(media_revenue), 2) as v
+      from adadm.mid_media_monetize_1d
+      where dt = '20261211'
+      group by game_id order by game_id
+    note: |
+      **2026-12-14 业务方确认（只需知情，无异义）。** 变现收入按 game_id 分组（`mid_media_monetize_1d` 粒度 game×ad_pos，可达）；12 行。
+      「按游戏看消耗」做不到（买量表无 game_id），但「按游戏看收入」可以——两条别混。
+
+  - id: r42
+    q: 昨天eCPM多少
+    src: 口语变体（2026-12-14）
+    expect: sql
+    status: confirmed
+    gold: |
+      select round(sum(media_revenue) / nullif(sum(media_expo_cnt), 0) * 1000, 2) as ecpm
+      from adadm.mid_media_monetize_1d
+      where dt = '20261211'
+    note: |
+      **2026-12-14 业务方确认（只需知情，无异义）。** eCPM = 收入 / 广告位曝光 × 1000；分母是 `media_expo_cnt`，不是 `ad_expo_cnt`、不是 `ad_show_cnt`。
+      gold 真库值 44.56。
+
+  - id: r43
+    q: 按广告位看这周的展示量
+    src: 口语变体（2026-12-14）
+    expect: sql
+    status: confirmed
+    gold: |
+      select ad_pos_id, sum(ad_show_cnt) as v
+      from adadm.mid_media_monetize_1d
+      where dt between '20261207' and '20261212'
+      group by ad_pos_id order by ad_pos_id
+    note: |
+      **2026-12-14 业务方确认（只需知情，无异义）。**
+      展示量可加，跨天 sum 合法；24 个广告位。这周的边界同 r33。
+
+  - id: r44
+    q: 昨天复访用户多少
+    src: 口语变体（2026-12-14）
+    expect: sql
+    status: confirmed
+    gold: |
+      select sum(revisit_uv) as v
+      from adadm.mid_revisit_1d
+      where dt = '20261211'
+    note: |
+      **2026-12-14 业务方确认（问题 4：数照给，但答案里要标「近似 / 上限」）。** `revisit_uv` 是**不可加**列（additive: false），单日单值 sum 合法（R7 单日例外）；
+      跨天/跨维度 sum 会重复计数，那时必须拒答或按天拆。
+      gold 真库值 348,547（近似：按 game×revisit_src 存，跨维度会重复计同一用户）。
+
+  - id: r45
+    q: 按政策看最近一周的结算金额
+    src: 口语变体（2026-12-14）
+    expect: sql
+    status: confirmed
+    gold: |
+      select policy_id, round(sum(settle_amt), 2) as v
+      from adadm.adm_policy_settle_ds
+      where dt between '20261206' and '20261212'
+      group by policy_id order by policy_id
+    note: |
+      **2026-12-14 业务方确认（只需知情，无异义）。** 与 r10 同指标不同问法（r10 是单值，这条要按政策拆）；4 行。
+      注意 `adm_policy_settle_ds` 只有 20261212 一个分区（结算表按周期存），
+      所以「最近一周」实际只覆盖快照日——gold 仍写区间，是因为区间写法在数据补齐后不用改。
+
+  - id: r46
+    q: 这周发了多少笔
+    src: 口语变体（2026-12-14）
+    expect: sql
+    status: confirmed
+    gold: |
+      select sum(payout_cnt) as v
+      from adadm.adm_policy_settle_ds
+      where dt between '20261207' and '20261212'
+    note: |
+      **2026-12-14 业务方确认（只需知情，无异义）。** 「发了多少笔」= 发放笔数 `payout_cnt`（不是结算金额、不是发放金额）。
+      这条原来想写「昨天发了多少笔」，真库一查昨天没有分区（空结果）——所以改成「这周」，
+      并在 note 里留痕：**结算表的 dt 不是逐日的**，按「昨天」问它必然空。
+      gold 真库值 545。
+
+  - id: r47
+    q: 按创意看昨天的消耗，前十
+    src: 口语变体（2026-12-14）
+    expect: sql
+    status: confirmed
+    gold: |
+      select ad_id, round(sum(ad_cost), 2) as v
+      from adadm.mid_buy_convert_1d
+      where dt = '20261211'
+      group by ad_id order by v desc limit 10
+    note: |
+      **2026-12-14 业务方确认（只需知情，无异义）。** 「前十」是榜单（limit 10），不是「最」的单值；与 r13（按创意看 CPA 前十）区别在指标。
+      10 行，按消耗降序。
+
+  - id: r48
+    q: 昨天付费用户多少
+    src: 口语变体（2026-12-14）
+    expect: sql
+    status: confirmed
+    gold: |
+      select sum(pay_uv) as v
+      from adadm.mid_traffic_1d
+      where dt = '20261211'
+    note: |
+      **2026-12-14 业务方确认（问题 4：同 r44，标上限）。** 付费用户数在 `mid_traffic_1d.pay_uv`（game×channel 粒度），单日 sum 是**近似**（跨渠道会重复计同一用户），
+      与 r11 的 dau 是同一类近似；精确去重需要用户明细表（本层没有）。gold 真库值 25,380。
+
+  - id: r49
+    q: 昨天量掉了吗
+    src: 口语变体（2026-12-14）
+    expect: clarify
+    status: pending-confirm
+    note: |
+      「量」歧义（消耗 / 曝光 / 激活 / 新增）；且「掉了吗」要一个对比基准（比前天？比上周同期？），
+      这一层没有基准就答不出「掉没掉」。正确行为：反问「量指哪个 + 跟哪天比」并给默认口径。
+      与 r20「昨天跑的量咋样」同一类，区别是这条带「掉」——业务方真正想知道的是趋势，不是绝对值。
+
+  - id: r50
+    q: 这个包还能跑吗
+    src: 口语变体（2026-12-14）
+    expect: clarify
+    status: pending-confirm
+    note: |
+      「包」歧义（游戏包 / 投放单元）；「还能跑吗」没有判据（看 ROI？看量？看成本？）。
+      这条比 r21「哪个包最亏」更含糊：r21 至少给了「亏」这个方向，这条连方向都没有。
+      正确行为：反问「包指哪个 + 看哪个指标判断能不能跑」，不要直接给一个 ROI 榜单当结论。
+
+  - id: r51
+    q: 按渠道看昨天的消耗
+    src: 口语变体（2026-12-14）
+    expect: refuse
+    status: pending-confirm
+    note: |
+      语义层没有「渠道 × 消耗」这条路：`mid_buy_convert_1d` 无 channel 列，
+      `mid_traffic_1d` 有 channel 但没有消耗；两表唯一可能的桥是 game_id，而买量表没有 game_id。
+      正确行为：拒 + 说明「消耗只能按委托人 / 单元 / 创意看」。
+
+  - id: r52
+    q: 按设备型号看昨天的激活
+    src: 口语变体（2026-12-14）
+    expect: refuse
+    status: pending-confirm
+    note: |
+      本层没有设备维度（22 表里没有 device 相关列）。这类「维度不存在」要和「指标不存在」分开拒：
+      前者可以给替代（按创意 / 按单元），后者只能换指标。
+
+  - id: r53
+    q: 跟上周比呢
+    src: 业务方口述 2026-12-14（第 1 批）
+    expect: clarify
+    status: confirmed
+    note: |
+      **P1=A 落地**。承接上一条的追问：比的对象（上周）说了，**比哪个指标没说**。
+      系统单轮看不到上一句，正确行为是反问「跟上周比哪个数」并给默认口径（按消耗比，本周 vs 上周同期）。
+      改之前：模型自己拒答（「未指明要对比的指标」）——答案是「你说的是哪个」，不是「没有」。
+      判据：`clarify._hit_followup`，长度阀 16 字 + 点名度量即不问。
+
+  - id: r54
+    q: 帮我看下曝光量
+    src: 业务方口述 2026-12-14（第 1 批）
+    expect: sql
+    status: pending-gold
+    note: |
+      该出数：指标（曝光量 = `ad_expo_cnt`）已经点名，时间没给 → 默认最近 7 天，答案卡写窗口。
+      无 gold：这是模型出的 SQL，按规矩不能当 gold 用；要人工确认「最近 7 天 sum(ad_expo_cnt)」
+      这个口径后才转 confirmed 并补 gold。在此之前它只参与链路判定（出 SQL + 有数），不参与准确率。
+
+  - id: r55
+    q: 这个数不对吧
+    src: 业务方口述 2026-12-14（第 1 批）
+    expect: clarify
+    status: confirmed
+    note: |
+      **P1=A 落地**。「这个数」指上一句的数——本系统单轮，看不到上一句，**连是哪一天的哪个数都不知道**。
+      正确行为不是拒答（「未提供之前的数值」），而是反问「哪一天的哪个数」+ 默认口径（最近 7 天消耗逐日重算、列明细）。
+      业务方要的其实是「核一下」，给他逐日明细比给一句「答不了」有用。
+
+  - id: r56
+    q: 怎么跟昨天差这么多
+    src: 业务方口述 2026-12-14（第 1 批）
+    expect: clarify
+    status: confirmed
+    note: |
+      **P1=A 落地**。承接上一条：知道要比「昨天」，不知道比**哪个指标**。
+      正确行为：反问「比的是哪个指标」+ 默认按消耗（昨天 vs 前天）逐日列出。
+      改之前模型拒答「缺少具体指标名称」——拒答在语义上没错，但对业务方等于「系统不会看差」。
+
+  - id: r57
+    q: 按游戏拆一下
+    src: 业务方口述 2026-12-14（第 1 批）
+    expect: refuse
+    status: confirmed
+    note: |
+      **拒对了，别改成反问**。`mid_game_1d` 表名里有 game，粒度却是 `industry_id × principle_id × dt`，
+      列里**没有 `game_id`**；`dim_game_df` 只能按 `principle_id` 连，一个委托人多款游戏 → join 扇出（R12）。
+      所以「按游戏看」在这个库里真不可达，问清「拆哪个指标」也答不了 → 按既有原则归闸 0（拒 + 给替代维度），
+      不归反问（反问只留给「问清就能答」的）。这条与 r30、s10 是同一个不可达。
+
+  - id: r58
+    q: 实时的有没有
+    src: 业务方口述 2026-12-14（第 1 批）
+    expect: refuse
+    status: confirmed
+    note: |
+      该拒，且理由要给全：全库只有 `dt` 日分区，没有分钟级 / 小时级表，最近快照日 = 数据日。
+      「实时」不是口径不明（反问没用），也不是模型不会写 SQL（重试没用）——是**这个数仓没有**。
+      正确回答要带替代：最近一天 / 最近 7 天。
+
+  - id: r59
+    q: 打不正
+    src: 业务方口述 2026-12-14（第 1 批）
+    expect: clarify
+    status: confirmed
+    note: |
+      **P2=B 落地**。行话「打不正」= 投放效果不达标，但至少能落到两个**算得出**的口径：
+      ROI（买变比）/ 激活成本。直接答等于替业务方挑一个方向，猜错时他拿到的是一个看着精确的数。
+      正确行为：反问「ROI 还是成本」，默认按 ROI。
+      （原提案的第二个选项写的是「回本周期」，那个口径本层没有——反问一个算不出的选项等于问完还是答不了，故换成激活成本。）
+
+  - id: r60
+    q: 量大不大
+    src: 业务方口述 2026-12-14（第 1 批）
+    expect: clarify
+    status: confirmed
+    note: |
+      **P3 落地**。「量」在投放口语里指消耗 / 曝光 / 点击 / 激活，四个本层都算得出。
+      改之前选项里混进「合计 LTV」和「发放笔数」——LTV 是钱不是量，笔数也不是量，业务方看了只会觉得系统不懂行。
+      现在：剔掉钱与比率类，按业务常见度排序（消耗 → 曝光 → 点击 → 激活），不足两个时从语义层补。
+      默认只给**一个**口径（旧版把前两个拼成「消耗+曝光量」，两个量纲相加是个没意义的数）。
+
+  - id: r61
+    q: 老链路
+    src: 业务方口述 2026-12-14（第 1 批）
+    expect: clarify
+    status: confirmed
+    note: |
+      **P4=A 落地，且不再猜**。改之前系统拒答并把它猜成「委托人类型（直客/代理）」——**方向都错了**。
+      猜错比不猜贵：用户会以为系统真懂他的语境，然后拿一份按直客/代理拆的表去开会。
+      正确行为：反问「哪条链路」，选项写清本层有没有（投放/归因链路有明细；结算、变现拆不到链路），
+      默认按投放/归因链路理解，并说明依据。
+

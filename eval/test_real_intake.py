@@ -20,9 +20,18 @@ sys.path.insert(0, str(ROOT / "src"))
 sys.path.insert(0, str(ROOT / "eval"))
 
 from adquest.retrieval import load_schema  # noqa: E402
-from real_intake import _dim_drift, _majority_sig, _verdict  # noqa: E402
+from real_intake import _dedupe_pasted, _dim_drift, _majority_sig, _norm_q, _verdict  # noqa: E402
 
 SCHEMA = load_schema()
+
+# 粘贴查重：同一句话再贴一遍，不许算成「新增覆盖」。
+# 2026-12-14 第一批实测就撞上了：10 条里「这周花了多少」与 r33 逐字相同，脚本报「新增 10 条」。
+DEDUP_CASES = [
+    ("同句、标点不同 → 命中 dup", "这周花了多少？", {"这周花了多少": "r33"}, "r33"),
+    ("同句、中间多空格 → 命中 dup", "这周 花了 多少", {"这周花了多少": "r33"}, "r33"),
+    ("多一个字就是另一个问法 → 不命中", "这周花了多少钱", {"这周花了多少": "r33"}, None),
+    ("题库里没有 → 不命中（这才是真新增）", "实时的有没有", {"这周花了多少": "r33"}, None),
+]
 
 CASES = [
     # (名称, expect, decision, stable, has_gold, 期望 verdict)
@@ -39,6 +48,14 @@ CASES = [
     # 空结果：decision=sql 但 0 行。旧判定会给 pass（阶段 4 实测 r14 就吃掉了这条）。
     ("该出 SQL、出了但 0 行 → empty（空结果不算通过）", "sql", "sql", True, False, "empty"),
     ("该出 SQL、出了但 0 行且不稳 → 仍是 empty（先报空，再谈稳不稳）", "sql", "sql", False, False, "empty"),
+    # 反问出口（2026-12-14 加）：expect=clarify 的三条原话，反问才算对；其余 expect 被反问 = 误伤
+    ("该反问且反问了 → pass", "clarify", "clarify", True, False, "pass"),
+    ("该反问却直接出数 → answered-unclear（替用户挑的口径会被当成事实）", "clarify", "sql", True, False, "answered-unclear"),
+    ("该反问却直接拒答 → wrong-refuse", "clarify", "refuse", True, False, "wrong-refuse"),
+    ("该出 SQL 却被反问 → wrong-clarify（问清楚了的用户被打断）", "sql", "clarify", True, False, "wrong-clarify"),
+    # 粘贴进来的原话（expect=unknown）：还没人拍过板，反问也只能记 recorded。
+    # 旧实现会走 clarify 分支记成 wrong-clarify——等于先有答案再出题（2026-12-14 管道测试踩到）。
+    ("未标注 expect + 反问 → recorded（还没人拍板，不能说它问错了）", "unknown", "clarify", True, False, "recorded"),
 ]
 
 
@@ -85,6 +102,15 @@ def main() -> int:
             "where dt between '20261113' and '20261212' group by dt order by dt",
             set(),
         ),
+        (
+            # 2026-12-14 加：去重列跨维度汇总的**正确写法**是「子查询先按最细粒度汇总，外层再 sum」。
+            # 旧实现把子查询里的 group by 也算成漂移，r11 因此被标 ⚠（假警报）。
+            "子查询按 game_id/channel 分组、外层只 sum → 不算替用户分组",
+            "昨天DAU多少",
+            "select sum(dau) as dau from (select dt, game_id, channel, sum(dau) as dau "
+            "from adadm.mid_traffic_1d where dt = '20261211' group by dt, game_id, channel) t",
+            set(),
+        ),
     ]
     for name, q, sql, want in drift:
         extra, _missing = _dim_drift(q, sql, SCHEMA)
@@ -112,7 +138,15 @@ def main() -> int:
         ok += 1
     print(f"[{'ok' if good else 'FAIL'}] 1:1 平票取最先出现: {sig}")
 
-    total = len(CASES) + len(drift) + 2
+    # ---- 粘贴查重 ----
+    for name, q, known, want in DEDUP_CASES:
+        got = _dedupe_pasted([{"id": "p01", "q": q, "expect": "unknown"}], known)[0].get("dup_of")
+        good = got == want
+        if good:
+            ok += 1
+        print(f"[{'ok' if good else 'FAIL'}] {name}: dup_of={got} (want {want})")
+
+    total = len(CASES) + len(drift) + len(DEDUP_CASES) + 2
     print(f"\n{ok}/{total}")
     return 0 if ok == total else 1
 

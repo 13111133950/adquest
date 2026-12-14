@@ -27,7 +27,8 @@ def main() -> int:
     good_n = bad_n = 0
 
     for e in spec["entries"]:
-        res = check_sql(str(e["sql"]), schema, required_filters=e.get("require"))
+        res = check_sql(str(e["sql"]), schema, required_filters=e.get("require"),
+                        question=str(e.get("q") or ""))
         codes = {v.code for v in res.violations}
         if e["id"].startswith("good"):
             good_n += 1
@@ -37,6 +38,14 @@ def main() -> int:
         else:
             bad_n += 1
             expect = set(e.get("expect") or [])
+            # 错误码对了不等于话术对：pair 断言的就是「报的是哪条边」。
+            # 拒答话术（refuse.py）直接把 hint/pair 交给业务方，指错边等于给了个假理由。
+            want_pair = e.get("expect_pair")
+            if want_pair:
+                got_pairs = [list(v.pair) for v in res.violations if v.code in expect and v.pair]
+                if list(want_pair) not in got_pairs:
+                    fails += 1
+                    print(f"✗ {e['id']}: 报错了边，期望 {want_pair}，实得 {got_pairs}")
             if res.ok:
                 fails += 1
                 print(f"✗ {e['id']}: 坏 SQL 被放行")
@@ -46,6 +55,24 @@ def main() -> int:
 
     print(f"\n校验器自测：good {good_n} 条 / bad {bad_n} 条 → "
           f"{'全部符合预期' if fails == 0 else f'{fails} 条不符合预期'}")
+
+    # 第二段：题库的 gold SQL 必须全部通过——**这是唯一能证明「规则没误伤正解」的检查**。
+    # 反例集是手写的一小撮，覆盖的是「已知的错法」；gold 是 33 条真实口径，
+    # 规则收得过紧时它会先叫（R14 上线时就靠这段确认 33/33 没被误拦）。
+    gold = yaml.safe_load((ROOT / "eval" / "gold_sql.yaml").read_text(encoding="utf-8"))
+    n = gfail = 0
+    for e in gold["entries"]:
+        if not e.get("gold"):
+            continue
+        n += 1
+        res = check_sql(str(e["gold"]), schema, required_filters=e.get("require"),
+                        question=str(e.get("q") or ""))
+        if not res.ok:
+            gfail += 1
+            print(f"✗ gold {e['id']} 被误拦 —— {'；'.join(res.errors())[:160]}")
+    print(f"gold 题库回归：{n - gfail}/{n} 条正解通过校验器"
+          f"{'' if gfail == 0 else f'（{gfail} 条被拦，规则收得过紧）'}")
+    fails += gfail
     return 1 if fails else 0
 
 

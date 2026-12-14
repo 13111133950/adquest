@@ -81,6 +81,29 @@ def _flat(rows, cols=None) -> list[float]:
     return out
 
 
+def _decimals(x: float) -> int:
+    """数值的小数位数（按 6 位截断后去尾零）。"""
+    s = f"{abs(float(x)):.6f}".rstrip("0")
+    return len(s.split(".")[1]) if "." in s else 0
+
+
+def _close(av: float, gv: float, tol: float) -> bool:
+    """答案与 gold 是否同值。
+
+    除常规容差外，额外接受**「答案精度更低、但按答案位数舍入后一致」**：
+    2026-12-14 扩题 r39 实测——gold 写 `round(...,4)`=1.3809，模型写 `round(...,2)`=1.38，
+    口径完全一样，只差保留位数，却被判错。尺子不该因为「谁写得更细」判错。
+    限制：只在答案有 ≥2 位小数时放宽（1 位小数如 1.4 已经粗到会改变业务判断，仍判错）；
+    且放宽幅度不超过该位的半个单位（0.005 @2 位），不会把 1.38 与 1.39 判成同值。
+    """
+    if abs(av - gv) <= tol:
+        return True
+    k = _decimals(av)
+    if k < 2 or k > 6:
+        return False
+    return round(gv, k) == round(av, k)
+
+
 def _match(ans_rows, gold_rows, ans_cols=None, gold_cols=None) -> tuple[bool, str]:
     """逐值容差匹配。返回 (是否一致, 差异说明)。
 
@@ -100,7 +123,7 @@ def _match(ans_rows, gold_rows, ans_cols=None, gold_cols=None) -> tuple[bool, st
     pool = list(a)
     for gv in sorted(g, key=abs):
         tol = max(ABS_TOL, REL_TOL * abs(gv))
-        hit = next((i for i, av in enumerate(pool) if abs(av - gv) <= tol), None)
+        hit = next((i for i, av in enumerate(pool) if _close(av, gv, tol)), None)
         if hit is None:
             near = min(pool, key=lambda av: abs(av - gv))
             return False, f"数值不符：gold {gv:g} vs 答案最接近 {near:g}（差 {abs(near - gv):g} > 容差 {tol:g}）"
@@ -154,6 +177,7 @@ def _run_entry(con, schema, e: dict, model: str, repairs: int = 2) -> dict:
         "refused_after_repair": ans.refused_after_repair,
         "attempts": [{"round": a["round"], "kind": a["kind"],
                       "violations": a["violations"][:3]} for a in ans.attempts],
+        "caveats": ans.caveats,
         "gold_rows": gold_rows[:5],
         "ans_rows": ans.rows[:5],
     }
@@ -210,6 +234,7 @@ def evaluate(path: Path, model: str, repeat: int = 3, repairs: int = 2) -> dict:
         "end_to_end": round(sum(1 for r in rows if r["ok"]) / max(1, len(rows)), 3),
         "refuse_correct": round(sum(1 for r in ref_rows if r["ok"]) / max(1, len(ref_rows)), 3),
         "stability": round(sum(1 for r in rows if r["stable"]) / max(1, len(rows)), 3),
+        "approx_notes": sum(1 for r in rows if r.get("caveats")),
         "p50_latency_ms": sorted(r["latency_ms"] for r in rows)[len(rows) // 2],
         "max_latency_ms": max(r["latency_ms"] for r in rows),
     }

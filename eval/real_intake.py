@@ -28,6 +28,7 @@
 from __future__ import annotations
 
 import json
+import re
 import sys
 from pathlib import Path
 
@@ -46,6 +47,9 @@ from adquest.generation.select import detect_slots  # noqa: E402
 from adquest.retrieval import load_schema  # noqa: E402
 from run_stage3 import _flat, _match  # noqa: E402  同一把尺子，避免两处比对口径漂移
 
+# 归一化时去掉的字符：空白与中英文标点。字词一律不动。
+_PUNCT_RE = re.compile(r"[\s，。？！、；：“”‘’「」『』（）()【】\[\]…—\-~·,.?!;:]+")
+
 
 def _fingerprint(rows, cols) -> tuple:
     """结果指纹：只取度量列、排序后取 6 位小数。用来判「两次答的是不是同一个数」。
@@ -57,40 +61,36 @@ def _fingerprint(rows, cols) -> tuple:
 
 
 def _group_cols(sql: str) -> set[str]:
-    """SQL 里的 group by 列名（去表前缀、去 dt）。解析失败就返回空集，不抛。"""
+    """**顶层** select 的 group by 列名（去表前缀、去 dt）。解析失败就返回空集，不抛。
+
+    2026-12-14 修：原来用 `tree.find_all(exp.Group)`，把子查询里的分组也算进来，
+    于是 `sum(dau) from (select ... group by dt, game_id, channel)` 被记成
+    「替用户分组 channel / game_id」——而那是**去重列跨维度汇总的正确写法**（r11 假警报）。
+    假警报多了真警报就没人看；判据与静态校验 R14 保持一致：只看顶层。
+    """
     try:
         tree = sqlglot.parse_one(sql, dialect="hive")
     except Exception:
         return set()
-    out: set[str] = set()
-    for g in tree.find_all(exp.Group):
-        for c in g.find_all(exp.Column):
-            if c.name and c.name != "dt":
-                out.add(c.name)
-    return out
+    sel = tree if isinstance(tree, exp.Select) else tree.find(exp.Select)
+    if not isinstance(sel, exp.Select):
+        return set()
+    g = sel.args.get("group")
+    if not g:
+        return set()
+    return {c.name for c in g.find_all(exp.Column) if c.name and c.name != "dt"}
 
 
 def _mentioned_dims(question: str, schema: dict) -> set[str]:
-    """问法里**明说了**的维度列名（含事实表里的非 id 维度列，如 `channel`）。
+    """问法里明说的维度列名（含事实表里的非 id 维度列）。
 
-    为什么单靠槽位不够：`detect_slots` 只认维表的 `*_id`，而 `channel` / `game_type` /
-    `revisit_src` 这些维度是**事实表里的普通列**，槽位永远看不见。
-    实测：「几个主要渠道的量分别是多少」明明要求按渠道，却被判成「维度漂移」——
-    这类假警报多了，真警报就没人看了。
-    只在**抹掉度量名之后**的问法里找，保证「政策结算金额」里的「政策」不算（它属于指标名）。
+    实现在 `select.mentioned_dims`，这里只做转发：**「问法里提没提这个维度」只有一份判据**。
+    2026-12-14 之前生成侧与评测侧各写一遍，改一边就漂——而这条判据现在同时管
+    「槽位要不要补维度」和「R14 单值守卫要不要让路」，两边必须一致。
     """
-    from adquest.generation.select import _strip_declared_names
+    from adquest.generation.select import mentioned_dims
 
-    q = _strip_declared_names(question, schema)
-    out: set[str] = set()
-    for t in schema["tables"]:
-        for c in t["columns"]:
-            if c.get("additive") is not None:  # 有 additive 标记 = 度量，不是维度
-                continue
-            cn = str(c.get("cn") or "")
-            if (len(cn) >= 2 and cn in q) or (c["n"] in q):
-                out.add(c["n"])
-    return out
+    return mentioned_dims(question, schema)
 
 
 def _dim_drift(question: str, sql: str, schema: dict) -> tuple[set[str], set[str]]:
@@ -101,11 +101,17 @@ def _dim_drift(question: str, sql: str, schema: dict) -> tuple[set[str], set[str
     """
     if not sql:
         return set(), set()
+    from adquest.generation.select import dim_display_cols
+
     slots = detect_slots(question, schema)
     want = {s.unit.name for s in slots if s.unit.kind == "field"}
     legit = want | _mentioned_dims(question, schema)
     got = _group_cols(sql)
-    return {c for c in got if c not in legit}, {c for c in want if c not in got}
+    # 名称列折回主键列再比：问「按行业」→ 槽位是 industry_id，模型 group by industry_name 是对的，
+    # 直接按列名比会把它记成漂移（r15/r19 各 1 条假警报）。
+    name2id = {k.split(".", 1)[1]: v for k, v in dim_display_cols(schema).items()}
+    eff = {name2id.get(c, c) for c in got}
+    return {c for c in got if name2id.get(c, c) not in legit}, {c for c in want if c not in eff}
 
 
 def _entry_runs(con, schema, e: dict, model: str, repeat: int, repairs: int) -> list[dict]:
@@ -128,6 +134,11 @@ def _entry_runs(con, schema, e: dict, model: str, repeat: int, repairs: int) -> 
                 "usage": ans.usage,
                 "repairs": ans.repairs,
                 "refused_after_repair": ans.refused_after_repair,
+                # 修到无路可走时由守卫转成的拒答（refuse.py）。跟「模型自己拒」分开记：
+                # 前者是「守卫挡住了假数并说清了为什么」，后者是「模型判定答不了」。
+                "refused_from": list((ans.trace or {}).get("refused_from") or []),
+                "clarify": list(ans.clarify),
+                "caveats": list(ans.caveats),
             }
         )
     return out
@@ -148,11 +159,34 @@ def _majority_sig(runs: list[dict]) -> tuple:
 
 
 def _verdict(e: dict, cited: dict, stable: bool, has_gold: bool) -> tuple[str, str]:
-    """链路级判定。**不含「数值对不对」**——那要有 gold 才有资格说。"""
+    """链路级判定。**不含「数值对不对」**——那要有 gold 才有资格说。
+
+    2026-12-14 加 `clarify`（反问）这一档。判定方向必须两边都管住：
+      · expect=clarify 的题（r20/r21/r24）反问才是 pass，硬答记 answered-unclear；
+      · 其余 expect 的题被反问，记 **wrong-clarify**——这是新增的**误伤**通道，
+        和误拒同级别：问清楚的用户被回一句「你说的量指什么」，会认为系统坏了。
+    """
     exp_kind = e.get("expect", "unknown")
     dec = cited["decision"]
     if has_gold:
         return "gold", ""
+    if exp_kind == "unknown":
+        # 粘贴进来的原话还没有预期，只能记录。把「模型这么判」直接记成「判错了」，
+        # 等于先有答案再出题：p03「最近跑得咋样」第一次跑就被记 wrong-clarify，
+        # 而它到底该不该问，还没人拍过板。（2026-12-14 管道测试踩到）
+        if dec in ("invalid", "error"):
+            return "broken", f"{dec}：{cited['reason'][:120]}"
+        return "recorded", ""
+    if dec == "clarify":
+        if exp_kind == "clarify":
+            return "pass", ""
+        return "wrong-clarify", f"问法口径已明确（expect={exp_kind}），却先反问：{cited['reason'][:100]}"
+    if exp_kind == "clarify":
+        if dec == "sql":
+            return "answered-unclear", "该反问却直接出数——替用户挑的口径会被当成事实"
+        if dec == "refuse":
+            return "wrong-refuse", f"该反问却直接拒答：{cited['reason'][:100]}"
+        return "broken", f"{dec}：{cited['reason'][:100]}"
     if exp_kind == "sql":
         if dec == "sql":
             # 空结果单列一类：decision 是 sql 但一行都没回来，判 pass 等于替系统撒谎。
@@ -196,12 +230,16 @@ def evaluate(entries: list[dict], model: str, repeat: int = 3, repairs: int = 2)
         if has_gold and cited["decision"] == "sql":
             acc, note = _match(cited["rows"], gold_rows, cited["columns"], gold_cols)
         verdict, why = _verdict(e, cited, stable, has_gold)
-        extra, missing = _dim_drift(str(e["q"]), cited["sql"], schema)
+        # 拒答不判漂移：没给出答案就谈不上「粒度错」，而 refuse 时残留的 sql
+        # 是最后一条被拦下的尝试，算进去只会记成假警报（r29 实测）。
+        extra, missing = (_dim_drift(str(e["q"]), cited["sql"], schema)
+                          if cited["decision"] == "sql" else (set(), set()))
         rows.append(
             {
                 "id": e["id"],
                 "q": e["q"],
                 "src": e.get("src", ""),
+                "status": e.get("status", ""),
                 "expect": e.get("expect", "unknown"),
                 "dup_of": e.get("dup_of"),
                 "verdict": verdict,
@@ -224,6 +262,9 @@ def evaluate(entries: list[dict], model: str, repeat: int = 3, repairs: int = 2)
                 "latency_ms": sorted(r["latency_ms"] for r in runs)[len(runs) // 2],
                 "repairs": cited["repairs"],
                 "refused_after_repair": any(r["refused_after_repair"] for r in runs),
+                "refused_from": cited["refused_from"],
+                "clarify": cited["clarify"],
+                "caveats": cited["caveats"],
                 "runs": [{"decision": r["decision"], "fp": len(r["fp"]) if r["fp"] else 0,
                           "latency_ms": r["latency_ms"]} for r in runs],
             }
@@ -232,6 +273,14 @@ def evaluate(entries: list[dict], model: str, repeat: int = 3, repairs: int = 2)
 
     n = len(rows)
     gold_rows_ = [r for r in rows if r["accuracy"] is not None]
+    # 分层报准确率：`confirmed` 是业务方确认过口径的 gold，`pending-confirm` 是 AI 按语义层手写的 gold。
+    # 两者混成一个数会把「AI 与 AI 自己一致」当成「业务口径对」——那正是这个项目一直在防的自证。
+    conf_rows = [r for r in gold_rows_ if r["status"] == "confirmed"]
+    pend_rows = [r for r in gold_rows_ if r["status"] != "confirmed"]
+
+    def _acc(rs):
+        return round(sum(1 for r in rs if r["accuracy"]) / len(rs), 3) if rs else None
+
     stats = {
         "n": n,
         "n_new": sum(1 for r in rows if not r["dup_of"]),
@@ -239,34 +288,80 @@ def evaluate(entries: list[dict], model: str, repeat: int = 3, repairs: int = 2)
         "repairs_budget": repairs,
         "decided_sql": sum(1 for r in rows if r["decision"] == "sql"),
         "decided_refuse": sum(1 for r in rows if r["decision"] == "refuse"),
+        "decided_clarify": sum(1 for r in rows if r["decision"] == "clarify"),
         "decided_broken": sum(1 for r in rows if r["decision"] in ("invalid", "error")),
         "sql_rate": round(sum(1 for r in rows if r["decision"] == "sql") / max(1, n), 3),
         "refuse_rate": round(sum(1 for r in rows if r["decision"] == "refuse") / max(1, n), 3),
+        "clarify_rate": round(sum(1 for r in rows if r["decision"] == "clarify") / max(1, n), 3),
         "broken_rate": round(sum(1 for r in rows if r["decision"] in ("invalid", "error")) / max(1, n), 3),
         "stable_rate": round(sum(1 for r in rows if r["stable"]) / max(1, n), 3),
         "wrong_refuse": sum(1 for r in rows if r["verdict"] == "wrong-refuse"),
         "unsafe_answer": sum(1 for r in rows if r["verdict"] == "unsafe-answer"),
+        "wrong_clarify": sum(1 for r in rows if r["verdict"] == "wrong-clarify"),
+        "unclear_answered": sum(1 for r in rows if r["verdict"] == "answered-unclear"),
         "broken": sum(1 for r in rows if r["verdict"] == "broken"),
         "empty_result": sum(1 for r in rows if r["verdict"] == "empty"),
         "dim_drift": sum(1 for r in rows if r["extra_dims"]),
+        "refuse_from_guard": sum(1 for r in rows if r["refused_from"]),
+        # 答得出、但数只是上限的条数（去重类 UV 按维度加总）。不参与对错判定，
+        # 单独报——「对了」和「对了但只是上限」是两件事，混起来报等于替系统加戏。
+        "approx_notes": sum(1 for r in rows if r["caveats"]),
         "gold_n": len(gold_rows_),
-        "accuracy": round(sum(1 for r in gold_rows_ if r["accuracy"]) / len(gold_rows_), 3) if gold_rows_ else None,
+        "accuracy": _acc(gold_rows_),
+        "gold_n_confirmed": len(conf_rows),
+        "accuracy_confirmed": _acc(conf_rows),
+        "gold_n_pending": len(pend_rows),
+        "accuracy_pending": _acc(pend_rows),
         "p50_latency_ms": sorted(r["latency_ms"] for r in rows)[n // 2] if n else 0,
         "max_latency_ms": max((r["latency_ms"] for r in rows), default=0),
     }
     return {"stats": stats, "rows": rows, "model": model}
 
 
+def _norm_q(q: str) -> str:
+    """问法归一：只去空白与中英文标点，不动字词。
+
+    「这周花了多少」与「这周花了多少钱」归一后仍不同——那是两个问法，不该合并。
+    归一的目的只有一个：同一句话贴两遍（标点、空格不同）不该算成两条覆盖。
+    """
+    return _PUNCT_RE.sub("", str(q or "")).lower()
+
+
+def _dedupe_pasted(entries: list[dict], known: dict[str, str]) -> list[dict]:
+    """给粘贴条目补 `dup_of`。**同句再贴一遍不算新增覆盖。**
+
+    `n_new` 是阶段 6 门禁指标（业务原话条数）的分子，虚高一条就是虚报一条。
+    2026-12-14 实测：第一批 10 条里「这周花了多少」与 r33 逐字相同，
+    而脚本照旧报「新增覆盖 10 条」——因为 `dup_of` 只从条目里读、从不计算。
+    """
+    out = []
+    for e in entries:
+        if not e.get("dup_of"):
+            hit = known.get(_norm_q(e.get("q", "")))
+            if hit and hit != e.get("id"):
+                e = {**e, "dup_of": hit}
+        out.append(e)
+    return out
+
+
 def _load_entries(args) -> list[dict]:
     if args.from_text:
         lines = Path(args.from_text).read_text(encoding="utf-8").splitlines()
+        # 题库里已有的问法：粘贴时先比一遍，重复的不算新覆盖
+        known: dict[str, str] = {}
+        try:
+            spec = yaml.safe_load((ROOT / "eval" / "real_queries.yaml").read_text(encoding="utf-8"))
+            for x in spec.get("entries") or []:
+                known.setdefault(_norm_q(x.get("q", "")), str(x.get("id")))
+        except Exception:  # noqa: BLE001  题库读不到不该拦住收题
+            known = {}
         out = []
         for i, ln in enumerate(lines, 1):
             q = ln.strip()
             if not q or q.startswith("#"):
                 continue
             out.append({"id": f"p{i:02d}", "q": q, "src": f"pasted:{args.from_text}", "expect": "unknown"})
-        return out
+        return _dedupe_pasted(out, known)
     spec = yaml.safe_load(Path(args.spec).read_text(encoding="utf-8"))
     return list(spec.get("entries") or [])
 
@@ -291,33 +386,58 @@ def _plain(v):
 
 
 def _write_draft(rep: dict, path: Path) -> None:
-    """候选 gold 草稿。**只写草稿，不写回 real_queries.yaml**——避免模型输出变成永久 gold。"""
+    """候选 gold 草稿。**只写草稿，不写回 real_queries.yaml**——避免模型输出变成永久 gold。
+
+    三类决策都留档（2026-12-14 扩题后改）：原先只收 `decision == sql`，于是粘贴原话时
+    「该拒 / 该反问」的条目直接从草稿里消失——而那两类恰恰是最需要人看一眼的
+    （拒错了是漏能力，问错了是烦人）。现在每类都写一条，用 `suggest_expect` 标注模型倾向，
+    `draft_gold` 只在真有 SQL 时出现。
+    """
     cand = []
     for r in rep["rows"]:
-        if r["decision"] != "sql" or r.get("gold"):
-            continue
-        cand.append(
-            {
-                "id": r["id"],
-                "q": r["q"],
-                "draft_gold": r["sql"],
-                "n_rows": r["n_rows"],
-                "rows_head": [[_plain(v) for v in row] for row in r["rows_head"]],
-                "columns": r["columns"],
-                "caveat": "这只是「模型自己这么写」，不是口径依据；确认时对照 semantic/metrics.yaml 与业务定义，"
-                          "不要对照这个数——否则就是把模型输出当标准答案。",
-                "reviewed": False,
-            }
+        if r.get("gold"):
+            continue  # 已有 gold 的不进草稿，免得拿模型输出去覆盖已确认的口径
+        dec = r["decision"]
+        item = {
+            "id": r["id"],
+            "q": r["q"],
+            "suggest_expect": {"sql": "sql", "refuse": "refuse", "clarify": "clarify"}.get(dec, dec),
+            "why": r.get("why") or "",
+            "stable": r["stable"],
+            "reviewed": False,
+        }
+        if dec == "sql":
+            item.update(
+                {
+                    "draft_gold": r["sql"],
+                    "n_rows": r["n_rows"],
+                    "columns": r["columns"],
+                    "rows_head": [[_plain(v) for v in row] for row in r["rows_head"]],
+                }
+            )
+        elif dec == "clarify":
+            item["clarify"] = r.get("clarify") or []
+            item["assumptions"] = r.get("assumptions") or []
+        else:
+            item["reason"] = r.get("reason") or ""
+            item["suggest"] = r.get("suggest") or ""
+        item["caveat"] = (
+            "suggest_expect 是模型的行为，不是判定依据：拒/问是否合理要回到语义层核对"
+            "（指标在不在、维度可不可达、歧义词是否真有两个以上指代）；"
+            "draft_gold 也只是「模型自己这么写」，确认时对照 semantic/metrics.yaml 与业务定义，"
+            "不要对照这个数——否则就是把模型输出当标准答案。"
         )
+        cand.append(item)
     path.write_text(
         yaml.safe_dump(
             {
                 "meta": {
-                    "what": "真实问法的候选 gold（草稿）",
-                    "generated_by": "eval/real_intake.py --draft",
+                    "what": "真实问法的候选条目（草稿，三类决策都收：该答 / 该拒 / 该反问）",
+                    "generated_by": "eval/real_intake.py --draft（--from-text 模式下自动产出）",
                     "model": rep["model"],
-                    "how_to_use": "逐条人工确认 → 把确认过的 gold 与 expect 抄进 eval/real_queries.yaml 并改 status: confirmed；"
-                                  "本文件永远不入库",
+                    "how_to_use": "逐条人工确认 → 把确认过的 expect（与 sql）抄进 eval/real_queries.yaml；"
+                                  "AI 手写的 gold 标 status: pending-confirm，业务确认后才改 confirmed。"
+                                  "本文件永远不入库。",
                 },
                 "entries": cand,
             },
@@ -354,9 +474,18 @@ def main() -> None:
     print(f"一致性 {s['stable_rate']:.3f}（同题多次结果指纹一致；无 gold 时这是唯一的硬指标）")
     print(f"误拒 {s['wrong_refuse']} 条   该拒未拒 {s['unsafe_answer']} 条   "
           f"空结果 {s['empty_result']} 条   维度漂移 {s['dim_drift']} 条")
+    print(f"反问 {s['decided_clarify']} 条（误反问 {s['wrong_clarify']} 条 / "
+          f"该反问却硬答 {s['unclear_answered']} 条）")
+    print(f"近似提示 {s['approx_notes']} 条（UV 类按维度加总，答案里标了上限）")
     print(f"延迟 p50 {s['p50_latency_ms']} ms / max {s['max_latency_ms']} ms")
     if s["accuracy"] is not None:
-        print(f"准确率 {s['accuracy']:.3f}（仅 {s['gold_n']} 条有 gold 的可算；其余不算，别拿它当整体分数）")
+        print(f"准确率 {s['accuracy']:.3f}（{s['gold_n']} 条有 gold 的可算；其余不算，别拿它当整体分数）")
+        if s["gold_n_confirmed"]:
+            print(f"  ├ 业务已确认 {s['gold_n_confirmed']} 条：{s['accuracy_confirmed']:.3f}"
+                  f"（能对外说的就是这个数）")
+        if s["gold_n_pending"]:
+            print(f"  └ AI 手写待确认 {s['gold_n_pending']} 条：{s['accuracy_pending']:.3f}"
+                  f"（只证明「与语义层口径一致」，不证明「业务口径对」）")
     else:
         print("准确率 —— 没有 gold，不算。真实问法一开始就该是这个状态。")
     print()
@@ -365,10 +494,12 @@ def main() -> None:
     for r in rep["rows"]:
         flag = "" if r["stable"] else " ⇄"
         dim = f" ⚠分组{','.join(r['extra_dims'])}" if r["extra_dims"] else ""
+        approx = " ※近似" if r["caveats"] else ""
         print(f"{r['id']:<5}{r['verdict']:<14}{r['decision']:<9}"
-              f"{('✓' if r['stable'] else '✗'):<4}{r['n_rows']:>5}  {r['q'][:34]}{flag}{dim}")
+              f"{('✓' if r['stable'] else '✗'):<4}{r['n_rows']:>5}  {r['q'][:34]}{flag}{dim}{approx}")
 
-    bad = [r for r in rep["rows"] if r["verdict"] in ("wrong-refuse", "unsafe-answer", "broken", "pass-flaky")]
+    bad = [r for r in rep["rows"]
+           if r["verdict"] in ("wrong-refuse", "unsafe-answer", "broken", "pass-flaky", "wrong-clarify")]
     if bad:
         print("\n--- 要看明细的 ---")
         for r in bad:
@@ -379,19 +510,36 @@ def main() -> None:
                 print(f"  多出分组列 {r['extra_dims']}（问法没要求，像替用户加的）；槽位 {r['missing_dims']} 未落在 group by")
             if r["sql"]:
                 print(f"  sql={r['sql'][:200]}")
+            if r["clarify"]:
+                print(f"  反问={r['clarify']}")
             if r["suggest"]:
                 print(f"  建议={r['suggest']}")
 
     no_gold = [r["id"] for r in rep["rows"] if r["decision"] == "sql" and r.get("accuracy") is None]
-    if no_gold:
+    if no_gold and not args.from_text:
         print(f"\n待人工确认 gold：{', '.join(no_gold)}（--draft 可导出候选 SQL 草稿到 build/real_draft.yaml）")
+
+    if args.from_text:
+        # 粘贴原话的第一件事是分类，不是看分数：没有 gold 时准确率本来就算不出来，
+        # 唯一有价值的信息是「这句被当成哪一类」+「依据是什么」。
+        print("\n--- 粘贴原话的三分类（逐条拍：该答 / 该拒 / 该反问）---")
+        for r in rep["rows"]:
+            mark = "✓" if r["stable"] else "✗"
+            print(f"[{r['id']}] {r['decision']:<8}{mark} {r['q'][:34]}")
+            if r["decision"] == "sql":
+                print(f"    {r['n_rows']} 行 {r['columns']}")
+                print(f"    sql: {(r['sql'] or '')[:150]}")
+            elif r["decision"] == "clarify":
+                print(f"    反问槽位 {r['clarify']}；默认口径 {r['assumptions']}")
+            else:
+                print(f"    理由 {(r['reason'] or '')[:110]}")
 
     Path(args.json).write_text(json.dumps(rep, ensure_ascii=False, indent=2, default=str), encoding="utf-8")
     print(f"\n明细已写 {args.json}")
-    if args.draft:
+    if args.draft or args.from_text:
         out = ROOT / "build" / "real_draft.yaml"
         _write_draft(rep, out)
-        print(f"候选 gold 草稿已写 {out}（未确认前不许挪进 real_queries.yaml）")
+        print(f"候选条目草稿已写 {out}（三类决策都收；未确认前不许挪进 real_queries.yaml）")
 
 
 if __name__ == "__main__":

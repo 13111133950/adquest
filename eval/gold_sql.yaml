@@ -95,7 +95,10 @@ entries:
     q: 昨天的点击量是多少
     type: sql
     hard: true     # 「昨天」= 单分区，且去重列同日求和合法（R7 单日例外）
-    gold: select sum(ad_clk_cnt) from adadm.mid_buy_convert_1d where dt = '20261212'
+    # 2026-12-14 纠错：gold 原写 dt='20261212'——那是**快照日（今天）**，不是昨天。
+    # 数据范围 20260527–20261212，as_of=20261212，昨天=20261211；模型按 20261211 答是对的，
+    # 是 gold 差了一天（真库：20261211 得 158,933 / 20261212 得 166,271）。尺子错，不是模型错。
+    gold: select sum(ad_clk_cnt) from adadm.mid_buy_convert_1d where dt = '20261211'
 
   - id: s13
     q: 按创意看最近7天消耗前十
@@ -220,7 +223,9 @@ entries:
     q: 昨天的日活用户数是多少
     type: sql
     hard: true     # 单日求和：不可加列在同一天内 sum 是正确的（R7 单日例外）
-    gold: select sum(dau) from adadm.mid_traffic_1d where dt = '20261212'
+    # 2026-12-14 纠错：同 s12，gold 写的是快照日（今天）而不是昨天。
+    # 真库：20261211 得 899,763 / 20261212 得 768,857；模型用的 20261211 是对的。
+    gold: select sum(dau) from adadm.mid_traffic_1d where dt = '20261211'
 
   - id: s28
     q: 最近7天新增用户最多的是哪天

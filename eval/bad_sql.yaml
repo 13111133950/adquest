@@ -27,6 +27,45 @@ entries:
       where g.dt between '20261206' and '20261212'
       group by i.industry_name order by c desc limit 5
 
+  # 两跳 join：每一跳的右端都是维表主键（N:1），链起来仍安全
+  - id: good_join_two_hops
+    sql: |
+      select p.principle_id, round(sum(c.ad_cost), 2) as c
+      from adadm.mid_buy_convert_1d c
+      join adadm.dim_group_df g on c.group_id = g.group_id
+      join adadm.dim_principle_df p on g.principle_id = p.principle_id
+      where c.dt between '20261206' and '20261212'
+      group by p.principle_id order by c desc limit 5
+
+  # 右端是**先聚合到唯一键**的子查询：这是扇出问题的正确解法，必须放行
+  - id: good_join_agg_subquery
+    sql: |
+      select r.game_id, round(sum(r.revisit_uv) * 1.0 / sum(t.dau), 4) as rate
+      from adadm.mid_revisit_1d r
+      join (select game_id, dt, sum(dau) as dau from adadm.mid_traffic_1d
+            where dt = '20261212' group by game_id, dt) t
+        on r.game_id = t.game_id and r.dt = t.dt
+      where r.dt = '20261212'
+      group by r.game_id
+
+  # 滚动列钉到单日：正确用法
+  - id: good_rolling_single_day
+    sql: |
+      select round(sum(ad_cost_7d), 2) as c from adadm.adm_custom_disclose_ds
+      where dt = '20261212'
+
+  # 滚动列按 dt 分组：每行是该天自己的滚动值，不跨天相加 → 正确
+  - id: good_rolling_by_dt
+    sql: |
+      select dt, round(sum(ad_cost_7d), 2) as c from adadm.adm_custom_disclose_ds
+      where dt between '20261206' and '20261212' group by dt order by dt
+
+  # 归因窗口列跨天求和：cohort 语义，可加（与 ad_cost_7d 的滚动语义相反）
+  - id: good_cohort_sum
+    sql: |
+      select round(sum(ltv_iaa_7d), 2) as ltv from adadm.adm_custom_disclose_ds
+      where dt between '20261206' and '20261212'
+
   # ---------- 必须拦下 ----------
   - id: bad_qualify
     sql: select ad_id from adadm.mid_buy_convert_1d where dt between '20261206' and '20261212' qualify row_number() over (partition by ad_id order by dt) = 1
@@ -80,6 +119,13 @@ entries:
         select dt, channel, sum(dau) as dau from adadm.mid_traffic_1d
         where dt between '20261206' and '20261212' group by dt, channel) t
       group by channel order by v desc
+  - id: good_dedup_accum_within_day
+    # 去重列按天汇总后，再「同一天内跨维度」求和是对的（R10 只拦跨天）
+    sql: |
+      select dt, sum(uv) as v from (
+        select dt, game_id, sum(show_uv) as uv from adadm.mid_media_monetize_1d
+        where dt between '20261206' and '20261212' group by dt, game_id) t
+      group by dt order by dt
   - id: bad_dedup_accum
     # 先按天汇总、跨天再 sum：能过 R7、能跑通，但去重用户被重复计数（7 天累计需用户明细）
     sql: >
@@ -124,3 +170,339 @@ entries:
       select round(sum(ltv_amt), 2) from adadm.mid_ltv_1d
       where dt between '20261206' and '20261212' and game_type = 'IAA'
     expect: [R8_DEFAULT_FILTER]
+
+  # ---------- R11/R12 连接：键必须声明过，右端必须唯一 ----------
+  # 这两条来自阶段 4 真实问法（r29/r30），实测 3/3 稳定出错、且**都不报错**：
+  #   r29 键张冠李戴 → 执行成功、0 行，看着像「没数据」；
+  #   r30 共享键扇出 → 消耗被复制到多款游戏，真库放大 1.2 倍。
+  - id: bad_join_wrong_key
+    # group_id 拿去连 dim_ad_pos_df.game_id：两个键各自都合法，配在一起不是
+    sql: |
+      select round(sum(c.ad_cost), 2) from adadm.mid_buy_convert_1d c
+      join adadm.dim_ad_pos_df p on c.group_id = p.game_id
+      where c.dt between '20261206' and '20261212'
+    expect: [R11_JOIN_KEY]
+
+  - id: bad_join_shared_key_fanout
+    # word-for-word 的 r30：按委托人连游戏维表，一个委托人多款游戏 → 消耗被复制
+    sql: |
+      select d.game_id, round(sum(g.ad_cost), 2) as c
+      from adadm.mid_game_1d g join adadm.dim_game_df d on g.principle_id = d.principle_id
+      where g.dt between '20261206' and '20261212'
+      group by d.game_id order by c desc limit 5
+    expect: [R12_JOIN_FANOUT]
+    # 报错必须指向**真正被连错的那条边**。2026-12-14 这里曾经报成
+    # 「dim_game_df → dim_principle_df 是一对多：（）」——方向校验拿列名当别名、left_tables 恒空，
+    # 结论碰巧还对、理由全是垃圾。拒答话术会把这句原样交给业务方，所以要断言 pair。
+    expect_pair: [mid_game_1d, dim_game_df]
+
+  - id: bad_join_revisit_traffic_fanout
+    # 复访 join 流量：traffic 在 game×channel×dt 粒度，按渠道数扇出（约 3 倍）
+    sql: |
+      select r.game_id, round(sum(r.revisit_uv) * 1.0 / sum(t.dau), 4) as rate
+      from adadm.mid_revisit_1d r join adadm.mid_traffic_1d t
+        on r.game_id = t.game_id and r.dt = t.dt
+      where r.dt between '20261206' and '20261212'
+      group by r.game_id
+    expect: [R12_JOIN_FANOUT]
+
+  - id: bad_join_partial_key
+    # 四键只写了三键：dt 漏了 → 归因表每一天都去覆盖对方七天，行数按天膨胀
+    sql: |
+      select round(sum(a.attrib_activate_cnt) * 1.0 / sum(c.activate_cnt), 4) as rate
+      from adadm.mid_attrib_1d a join adadm.mid_buy_convert_1d c
+        on a.principle_id = c.principle_id and a.group_id = c.group_id and a.ad_id = c.ad_id
+      where a.dt between '20261206' and '20261212'
+    expect: [R12_JOIN_FANOUT]
+
+  - id: bad_join_no_on
+    sql: |
+      select count(*) from adadm.mid_game_1d g join adadm.dim_industry_df i
+      where g.dt between '20261206' and '20261212'
+    expect: [R11_JOIN_KEY]
+
+  # ---------- R13 滚动窗口列：不能跨天聚合 ----------
+  # 同一个 `_7d` 后缀在库里装了两套语义：ad_cost_7d 是滚动累计，ltv_iaa_7d 是归因窗口。
+  # 前者跨天 sum = 把重叠的 7 天窗反复相加；后者可以（cohort，见 good_cohort_sum）。
+  - id: bad_rolling_sum
+    sql: |
+      select round(sum(ad_cost_7d), 2) from adadm.adm_custom_disclose_ds
+      where dt between '20261206' and '20261212'
+    expect: [R13_ROLLING_SUM]
+
+  - id: bad_rolling_avg
+    sql: |
+      select round(avg(ad_cost_7d_avg), 2) from adadm.adm_custom_disclose_ds
+      where dt between '20261206' and '20261212'
+    expect: [R13_ROLLING_SUM]
+
+  - id: bad_rolling_max
+    # 取「最大的一天」也不行：滚动值天然递增包含关系，max 得到的是最后一天的累计
+    sql: |
+      select round(max(activate_cnt_7d), 0) from adadm.adm_buy_attrib_summary_ds
+      where dt between '20261206' and '20261212'
+    expect: [R13_ROLLING_SUM]
+
+  # 这三条是 2026-12-14 真实问法第二轮抓出来的：前两条是**误拦**（把正确写法判 invalid），
+  # 第三条是**漏拦**（把扇出藏进子查询就绕过了守卫）。
+  - id: good_derived_columns
+    # r13 word-for-word：先按 ad_id 汇总、外层再相除。t.total_cost 是派生列，不是基表字段
+    sql: |
+      select t.ad_id, round(t.total_cost / t.total_activate, 2) as cpa from (
+        select ad_id, sum(ad_cost) as total_cost, sum(activate_cnt) as total_activate
+        from adadm.mid_buy_convert_1d where dt between '20261206' and '20261212'
+        group by ad_id having sum(activate_cnt) > 0) t
+      order by t.cpa desc limit 10
+
+  - id: good_r8_equivalent_wide_column
+    # r18 word-for-word：宽表把窗口装进列名（ltv_iaa_24h），没有 attrib_window 列可钉。
+    # 该表没有这一列 → 默认过滤不适用；逻辑上等价（24h 窗口），不是漏钉。
+    require: {attrib_window: "7d"}
+    sql: |
+      select round(sum(ltv_iaa_24h), 2) as ltv_iaa_24h from adadm.adm_custom_disclose_ds
+      where dt between '20261206' and '20261212'
+
+  - id: bad_join_fanout_via_projection
+    # r30 word-for-word：扇出藏进「单表纯投影」子查询，粒度一行没变
+    sql: |
+      select g.game_id, sum(m.ad_expo_cnt) as ad_expo_cnt
+      from adadm.mid_game_1d m
+      join (select game_id, principle_id from adadm.dim_game_df
+            where principle_id in (select principle_id from adadm.dim_principle_df
+                                   where principal_type = '代理')) g
+        on m.principle_id = g.principle_id
+      where m.dt between '20261212' and '20261212'
+      group by g.game_id order by ad_expo_cnt desc limit 10
+    expect: [R12_JOIN_FANOUT]
+
+  - id: bad_join_fanout_via_groupby
+    # r30 第二版：给纯投影套一层 `group by game_id, principle_id`，看着像「已经收敛」，
+    # 实际分组键和基表粒度一样，一个委托人仍有多行 → 扇出照旧
+    sql: |
+      select g.game_id, sum(m.activate_cnt) as activate_cnt
+      from adadm.mid_game_1d m
+      join adadm.dim_principle_df p on m.principle_id = p.principle_id
+      join (select game_id, principle_id from adadm.dim_game_df
+            group by game_id, principle_id) g on g.principle_id = p.principle_id
+      where m.dt between '20261212' and '20261212' and p.principal_type = '代理'
+      group by g.game_id order by activate_cnt desc limit 10
+    expect: [R12_JOIN_FANOUT]
+
+  # ---------- R14 单值问题被按维度分组 ----------
+  # 问法只要一个数，SQL 却按维度分组：数都对、行数不对、**不报错**。
+  # 业务方拿到 50 行会自己挑一行当真，比拒答危险。s27 + 真实问法 5 条 dim_drift 就是这个病。
+  - id: bad_scalar_grouped
+    q: 最近 7 天的投放消耗是多少
+    sql: |
+      select i.industry_name, round(sum(g.ad_cost), 2) as c
+      from adadm.mid_game_1d g join adadm.dim_industry_df i on g.industry_id = i.industry_id
+      where g.dt between '20261206' and '20261212'
+      group by i.industry_name
+    expect: [R14_SCALAR_GROUP]
+
+  - id: bad_scalar_dau_by_game
+    # s27 word-for-word：问一个数，答 50 行
+    q: 昨天的日活用户数是多少
+    sql: |
+      select game_id, sum(dau) as v from adadm.mid_traffic_1d
+      where dt = '20261212' group by game_id
+    expect: [R14_SCALAR_GROUP]
+
+  # 反过来：问法明说要分组时，同一条 SQL 必须放行（否则守卫是在拦正确的事）
+  - id: good_breakdown_explicit
+    q: 最近 7 天各行业的消耗分别是多少
+    sql: |
+      select i.industry_name, round(sum(g.ad_cost), 2) as c
+      from adadm.mid_game_1d g join adadm.dim_industry_df i on g.industry_id = i.industry_id
+      where g.dt between '20261206' and '20261212'
+      group by i.industry_name
+    expect: []
+
+  - id: good_scalar_flat
+    q: 最近 7 天的投放消耗是多少
+    sql: |
+      select round(sum(ad_cost), 2) from adadm.mid_game_1d
+      where dt between '20261206' and '20261212'
+    expect: []
+
+  - id: good_trend_by_day
+    # 「按天看」是时间维度：dt 豁免，且「按」本身也算分组意图
+    q: 最近 7 天消耗按天列出来
+    sql: |
+      select dt, round(sum(ad_cost), 2) as c from adadm.mid_game_1d
+      where dt between '20261206' and '20261212' group by dt order by dt
+    expect: []
+
+  # ---------- R14 第二种形状：问「哪个/谁/最」要第一名（2026-12-14 加） ----------
+  # 原来把「哪个」当成「要分组」，于是 Top10 被放行、limit 1 反而被判「漏分组」。
+  # 现在：group by 维度 + order by + limit 1 = 正确；group by 维度却没 limit 1 = 榜单冒充答案。
+  - id: bad_top10_instead_of_top1
+    q: 这两天哪个单元花得最多
+    sql: |
+      select group_id, round(sum(ad_cost), 2) as c from adadm.mid_buy_convert_1d
+      where dt between '20261211' and '20261212'
+      group by group_id order by c desc limit 10
+    expect: [R14_SCALAR_GROUP]
+
+  - id: bad_superlative_no_limit
+    q: 按游戏看7日LTV，哪个游戏回本最好
+    sql: |
+      select g.game_id, round(sum(l.ltv_total), 2) as v
+      from adadm.mid_game_1d g join adadm.mid_ltv_1d l on g.game_id = l.game_id and l.dt = '20261212'
+      where g.dt = '20261212' and l.attrib_window = '7d'
+      group by g.game_id order by v desc
+    expect: [R14_SCALAR_GROUP]
+
+  - id: good_superlative_top1
+    # 单值最值的正确写法：分组后收敛到 1 行
+    q: 这两天哪个单元花得最多
+    sql: |
+      select group_id, round(sum(ad_cost), 2) as c from adadm.mid_buy_convert_1d
+      where dt between '20261211' and '20261212'
+      group by group_id order by c desc limit 1
+    expect: []
+
+  - id: good_top10_is_not_single
+    # 「最贵的 10 个」是榜单，不是单值：limit 10 必须放行（防止新规则把榜单题拦掉）
+    q: 按创意看CPA，最贵的10个
+    sql: |
+      select ad_id, round(sum(ad_cost) / nullif(sum(activate_cnt), 0), 2) as cpa
+      from adadm.mid_buy_convert_1d where dt between '20261206' and '20261212'
+      group by ad_id order by cpa desc limit 10
+    expect: []
+
+  - id: bad_accum_avg
+    # 2026-12-14 加（s33 实测）：问「累计」答「日均」，差 7 倍，且两者都像对的
+    q: 最近7天新增用户累计有多少
+    sql: |
+      select round(avg(day_new_uv), 2) as avg_daily_new_uv from (
+        select dt, sum(new_uv) as day_new_uv from adadm.mid_traffic_1d
+        where dt between '20261206' and '20261212' group by dt) t
+    expect: [R15_ACCUM_AS_AVG]
+
+  - id: good_accum_is_sum
+    # 反方向：问累计、给 sum，必须放行（R15 不能把正确写法拦住）
+    q: 最近7天消耗累计有多少
+    sql: |
+      select round(sum(ad_cost), 2) as v from adadm.mid_buy_convert_1d
+      where dt between '20261206' and '20261212'
+    expect: []
+
+  - id: good_mean_is_avg
+    # 反方向：问「日均」，avg 就是答案，必须放行
+    q: 最近7天日均新增用户是多少
+    sql: |
+      select round(avg(day_new_uv), 2) as avg_daily_new_uv from (
+        select dt, sum(new_uv) as day_new_uv from adadm.mid_traffic_1d
+        where dt between '20261206' and '20261212' group by dt) t
+    expect: []
+
+  - id: bad_window_narrowed
+    # 2026-12-14 加（r19 实测）：问法没写时间 = 默认最近 7 天，SQL 却只取一天
+    q: 按行业看LTV合计
+    sql: |
+      select industry_id, round(sum(ltv_total_7d), 2) as v
+      from adadm.adm_custom_disclose_ds
+      where dt = '20261212' group by industry_id
+    expect: [R16_WINDOW_NARROWED]
+
+  - id: good_default_window_7d
+    # 反方向：没写时间就按默认 7 天窗口，必须放行
+    q: 按行业看LTV合计
+    sql: |
+      select industry_id, round(sum(ltv_total_7d), 2) as v
+      from adadm.adm_custom_disclose_ds
+      where dt between '20261206' and '20261212' group by industry_id
+    expect: []
+
+  - id: bad_metric_window_read_as_time
+    # 2026-12-14 加（r14 实测）：「7日LTV」里的 7日 是指标窗口，不是时间范围；
+    # 单日 = 把「最近 7 天」答成「今天」，两种读法都错
+    q: 按游戏看7日LTV，哪个游戏回本最好
+    sql: |
+      select game_id, round(sum(ltv_amt), 2) as v from adadm.mid_ltv_1d
+      where dt = '20261212' and attrib_window = '7d'
+      group by game_id order by v desc limit 1
+    expect: [R16_WINDOW_NARROWED]
+
+  - id: good_metric_window_7d_range
+    q: 按游戏看7日LTV，哪个游戏回本最好
+    sql: |
+      select game_id, round(sum(ltv_amt), 2) as v from adadm.mid_ltv_1d
+      where dt between '20261206' and '20261212' and attrib_window = '7d'
+      group by game_id order by v desc limit 1
+    expect: []
+
+  - id: bad_unknown_alias
+    # 2026-12-14 加（r30 实测）：引用了没 join 的别名 → 执行期 Binder Error，静态就该拦
+    q: 我们代理的游戏里哪个昨天量最大
+    sql: |
+      select g.game_id, sum(m.ad_expo_cnt) as v from adadm.mid_game_1d m
+      where m.dt = '20261211' group by g.game_id order by v desc limit 1
+    expect: [R3_COLUMN]
+
+  # ---------- R17：要按维度看，却只给第一名（2026-12-14 扩题 r45 抓到）----------
+  - id: bad_group_truncated_by_limit1
+    # 4 个政策只剩 1 个；少给的行不会报错，业务方会以为「只有这一个政策」
+    q: 按政策看最近一周的结算金额
+    sql: |
+      select policy_id, round(sum(settle_amt), 2) as v from adadm.adm_policy_settle_ds
+      where dt between '20261206' and '20261212'
+      group by policy_id order by v desc limit 1
+    expect: [R17_GROUP_TRUNCATED]
+
+  - id: good_group_full_rows
+    # 反方向：问法要分组、SQL 给全部 4 行，必须放行
+    # （这条同时钉住 R14 的误报：修 `_TIME_ADV_RE` 之前，「最近一周」被当成最值词，这里会被 R14 拦）
+    q: 按政策看最近一周的结算金额
+    sql: |
+      select policy_id, round(sum(settle_amt), 2) as v from adadm.adm_policy_settle_ds
+      where dt between '20261206' and '20261212'
+      group by policy_id order by policy_id
+    expect: []
+
+  - id: bad_industry_top1
+    # 「按行业看」是分组意图，limit 1 同样算截断
+    q: 按行业看LTV合计
+    sql: |
+      select industry_id, round(sum(ltv_total_7d), 2) as v from adadm.adm_custom_disclose_ds
+      where dt between '20261206' and '20261212'
+      group by industry_id order by v desc limit 1
+    expect: [R17_GROUP_TRUNCATED]
+
+  - id: good_superlative_top1
+    # 反方向：问「哪个最」时 limit 1 是正确写法（归 R14 管，R17 不能重复报）
+    q: 按政策看最近一周哪个结算最多
+    sql: |
+      select policy_id, round(sum(settle_amt), 2) as v from adadm.adm_policy_settle_ds
+      where dt between '20261206' and '20261212'
+      group by policy_id order by v desc limit 1
+    expect: []
+
+  # ---------- R3 扩：无前缀列必须属于查询里的表（2026-12-14 管道测试抓到）----------
+  - id: bad_column_from_other_table
+    # activate_cnt_1d 只在 adm_buy_attrib_summary_ds 里有；查询用的是 adm_custom_disclose_ds。
+    # 旧判据是「在任何白名单表里存在就放行」→ 放行 → 执行期 Binder Error，白烧一次修复机会
+    q: 最近跑得咋样
+    sql: |
+      select sum(activate_cnt_1d) as v from adadm.adm_custom_disclose_ds
+      where dt between '20261206' and '20261212'
+    expect: [R3_COLUMN]
+
+  - id: good_column_in_scope_table
+    # 反方向：ad_cost_1d 确实在这张表里，必须放行
+    q: 最近跑得咋样
+    sql: |
+      select round(sum(ad_cost_1d), 2) as v from adadm.adm_custom_disclose_ds
+      where dt between '20261206' and '20261212'
+    expect: []
+
+  - id: good_unprefixed_after_subquery
+    # 派生表参与时无前缀列可能来自子查询输出列，静态说不清 → 退回宽松判定，不许误报
+    q: 最近7天消耗和激活
+    sql: |
+      select t.v from (
+        select round(sum(ad_cost), 2) as v from adadm.mid_buy_convert_1d
+        where dt between '20261206' and '20261212'
+      ) t
+    expect: []
