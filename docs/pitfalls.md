@@ -570,6 +570,40 @@ compose 注释「想开混合检索就把它设回 0.3」因此是句假话：�
 `docker compose config` 通过、`uv lock --check` 通过，都不会告诉你这个变量是死的。
 排查手法：`grep -rn "变量名" src/`，一行都没有就是死的；有一行也要看它是不是只被日志引用。
 
+**52. 本机跑得好好的，进了容器一进去就 500：缺件抛的 `SystemExit` 兜不住（2026-12-15）**
+现象：`docker compose up` 起得来、容器 healthy、页面能开，但 `/api/health` 直接 `Internal Server Error`，
+日志一屏 traceback：`SystemExit: 缺 build/schema.json`。
+根子两层：① Dockerfile 排的是 `gen_data.py` → `load.py`，**漏了生成语义层的 `semantic/loader.py`**；
+② `load_schema()` 与缺 key 都是 `raise SystemExit(...)`，而 `SystemExit` 继承的是 `BaseException`，
+服务层写的是 `except Exception` —— **兜不住**，于是穿透成 500。
+为什么本机永远看不见：`build/schema.json` 早就在磁盘上，`load_schema()` 一次都没抛过。
+「本机能跑」与「镜像能跑」之间，差的是**一台没有你的缓存的机器**。
+正确做法：Dockerfile 补齐三步（顺序不能换，`semantic/loader.py` 用 `read_only` 连库，必须在 `load` 之后）；
+`/health`、`/ask`、SSE 三条路径显式接住 `SystemExit`，一律 **503** 并说清缺什么、怎么补
+（缺件是部署没齐，不是这条问不出来）。`/health` 刻意**不用 200 + `ok:false`**：
+容器 `HEALTHCHECK` 只看状态码，返回 200 会把「镜像里没库」显示成 healthy，比报错更难查。
+守卫：`test_service` I 段 6 条（`/health` 503、`/ask` 503、SSE 必须是 `error` 事件、缺 key 同样 503）。
+
+**53. 容器默认 UTC：中国的 0–8 点，「今天」比本地少一天（2026-12-15）**
+现象：拒答话说「今天（20261214）的数据还没到」，而提问的人手机上明明是 15 号。
+`timewin.py` 用 `datetime.now()`，基础镜像里没有 `TZ` 就按 UTC 走——**行为没错（两天都该拒），但说法错了一天**。
+这类错最容易被读成「系统不靠谱」，而且只在夜里复现，白天测一百次都正常。
+正确做法：业务按本地日算，就在 compose 里钉 `TZ=Asia/Shanghai`
+（`python:3.12-slim` 自带 `/usr/share/zoneinfo/Asia/Shanghai`，不用装 tzdata）。
+记忆点：**「今天是哪天」是业务口径，不是运行时环境的副产品。**
+
+**54. `.env` 躺在磁盘上，容器里什么都没有：一键起其实是两步（2026-12-15）**
+现象：`config/.env` 里有 key，但 `.dockerignore` 把它挡在镜像外（这是对的），
+而 compose 只从宿主 shell 的 `${DASHSCOPE_API_KEY}` 取——宿主机环境变量里没有（它在 `.env` 里）。
+结果：容器 healthy、页面能开、**一问就缺 key**。看着像「模型挂了」，其实是「配置没进去」。
+同类隐坑：`.env` 里 `OLLAMA_BASE=127.0.0.1:11434`，进容器后 127.0.0.1 指**容器自己**——
+照注释把 `w_vec` 开回 0.3 也一定连不上。
+正确做法：`env_file: config/.env`（`required: false`，没有该文件也能起，只是 `model_key:false`）；
+`OLLAMA_BASE` 显式改成 `host.docker.internal` 并加 `extra_hosts: host.docker.internal:host-gateway`（Linux 需要）。
+另外**构建前提也是配置的一种**：这台机器直连 Docker Hub 超时（`registry-1.docker.io` 的 IPv6 不通），
+是用 `docker.1panel.live/library/python:3.12-slim` 拉下来再 `docker tag` 的；
+Dockerfile 保持标准写法，别人的内网环境可能撞同一堵墙。
+
 ## 六、什么不记（负样本，防止台账变流水账）
 
 - **字段拼错、列名不一致、某张表少个键**：修一次就没了。只有它会**改变判断**时才升格——

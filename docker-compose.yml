@@ -7,14 +7,27 @@ services:
     ports:
       - "8000:8000"
     environment:
-      # 问数要调模型：把自己的百炼 key 放进宿主机环境变量，或写 config/.env 后
-      # `set -a; . config/.env; set +a` 再 compose up。**不写进镜像**。
-      DASHSCOPE_API_KEY: ${DASHSCOPE_API_KEY:-}
+      # 优先级：environment 覆盖 env_file，所以下面几项仍然按这里/宿主 shell 决定。
       # 生成档模型（升级到 qwen4-max 必须人工确认，见 config/models.yaml 的 policies）
       ADQUEST_SQL_MODEL: ${ADQUEST_SQL_MODEL:-qwen4-35b-a3b}
+      # 容器默认 UTC：中国的 0–8 点，「今天」会比本地少一天，
+      # 拒答理由会写成「今天（昨天日期）」。业务按本地日算，这里钉死时区。
+      TZ: ${TZ:-Asia/Shanghai}
       # 没有 ollama 时保持 0：纯 BM25，页面会标「检索仅 BM25」。
-      # 宿主机有 ollama 且容器能访问时，改成 0.3 并把 OLLAMA_BASE 指过去。
+      # 宿主机有 ollama 且容器能访问时，改成 0.3（OLLAMA_BASE 已默认指向宿主机，见下）。
       ADQUEST_W_VEC: ${ADQUEST_W_VEC:-0}
+      # 容器里的 127.0.0.1 是容器自己：config/.env 里若写的是 127.0.0.1，
+      # 后面开混合检索也一定连不上。这里默认改指宿主机。
+      OLLAMA_BASE: ${OLLAMA_BASE:-http://host.docker.internal:11434}
+    # 密钥与模型选择放这里，**不写进镜像**（.dockerignore 挡了 config/.env）。
+    # required: false —— 没有这个文件也能起：起得来但答不了，/health 会报 model_key:false，
+    # 比「compose 直接报错说文件不存在」更好查（至少能打开首页看到原因）。
+    env_file:
+      - path: config/.env
+        required: false
+    # Linux 上 host.docker.internal 不会自动解析（Docker Desktop 有）；加一条映射让两边一致。
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
     restart: unless-stopped
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request;urllib.request.urlopen('http://127.0.0.1:8000/api/health',timeout=3)"]

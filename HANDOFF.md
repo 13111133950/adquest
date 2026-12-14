@@ -18,7 +18,7 @@ uv run python scripts/test_loader.py     # 应 16/16
 uv run python eval/test_refuse.py       # 应 18/18（拒答话术：单元 14 + 退化 2 + 管道 2）
 uv run python eval/test_clarify.py      # 应 176/176（反问：判定表 26 + 质量护栏 13 + 题库护栏 91 + 单选项 4 + 选项可点 39 + 管道 3）
 uv sync --extra service --group dev      # 阶段 7 的两个 web 依赖，只在跑服务/服务自测时需要
-uv run python eval/test_service.py       # 应 45/45（HTTP 形状 / SSE 顺序 / 按钮可按 / 回放开关 / 观测隔离）
+uv run python eval/test_service.py       # 应 51/51（HTTP 形状 / SSE 顺序 / 按钮可按 / 回放开关 / 观测隔离 / 缺件 503）
 uv run python eval/test_validator.py    # 应 72/72（33 good + 39 bad）+ gold 33/33 + R19 5/5
 uv run python scripts/check_models.py    # 应 PASS
 uv run python scripts/check_naming.py    # 应 ✅（库 adadm + mid_/adm_/dim_ 前缀）
@@ -31,7 +31,7 @@ uv run python scripts/check_naming.py    # 应 ✅（库 adadm + mid_/adm_/dim_ 
 rerank 实测否决）、阶段 3（受控生成）、阶段 4（受控自修复 + 扩题：端到端 **41 条** ×3 次取多数 → 执行 **1.000** /
 准确 **1.000** / 拒答 **1.000** / 稳定率 **0.976**（唯一翻转 s08）；自修复 1 条（s33 首轮跨天 sum 被 R7 拦，回填后转正确拒答）；硬题切片 10/10）。
 静态校验 R1–**R19** 反例自测 **72/72**（33 good + 39 bad）+ gold 正解回归 **33/33** + R19 **5/5**、比对器 **16/16**、
-JSON 提取 **9/9**、修复器 **25/25**、语义层 **16/16**、拒答话术 **18/18**、反问出口 **176/176**、入口判定 **28/28**、服务化 **45/45**、
+JSON 提取 **9/9**、修复器 **25/25**、语义层 **16/16**、拒答话术 **18/18**、反问出口 **176/176**、入口判定 **28/28**、服务化 **51/51**、
 数据未到/上限提示 **26/26**。
 
 **阶段 5 已收口（2026-12-14）**：拒答话术（`refuse.py`）+ **反问出口**（`clarify.py`）两块都落地，
@@ -337,6 +337,15 @@ vs `eval/bad_sql.yaml`（50 条 + gold 33/33 回归，只测 `validate.py` 规�
     `timewin.compare_window()` 给「等长的上一段」，`prompt.build_user` 多一行「本期 …；上期 …」，
     并要求不得拿残周比完整周。词表必须收紧（`环比 / 同比 / 对比 / 跟…比 / 比上周 / 差多少`）：
     单个「比」在中文里太常见（占比 / 比例 / 买变比），误判会把没人要的日期塞进 prompt。
+
+29. **「本机能跑」不等于「镜像能跑」：动了 Dockerfile / 依赖 / 环境变量，必须真起一次容器**（2026-12-15 加）：
+    Docker 第一次真跑，30 秒就撞出三个本机永远看不见的缺陷：镜像漏跑 `semantic/loader.py`
+    （`build/schema.json` 本机早就在，所以 `load_schema()` 一次都没抛过）、
+    容器默认 UTC 让「今天」少一天、`config/.env` 根本没进容器。
+    更阴的是**缺件抛的是 `SystemExit`（继承 `BaseException`），服务层写的是 `except Exception`，兜不住**——
+    请求穿透成 500 + 一屏 traceback，页面上什么都读不出来。判据：`/health` 必须 **503** 且一句话说清怎么补，
+    不许 200 + `ok:false`（`HEALTHCHECK` 只看状态码，会显示成 healthy）；`test_service` I 段 6 条守着。
+    同理，`docker compose config` 与 `uv lock --check` 通过**都不构成「能构建」的证据**——它们不拉基础镜像、不跑 RUN。
 
 
 ## 4. 还缺的输入（只有用户能给）

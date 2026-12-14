@@ -49,11 +49,11 @@
 - **不在服务层改话术**。拒答说什么由 `refuse.py` 决定，服务层只把 `suggest` 原样给前端。
 - **不做鉴权**。这是本地演示件，不是上线件；真上线最少要加限流与 key（见 §六）。
 
-## 四、自测（`eval/test_service.py`，45 条，零模型调用）
+## 四、自测（`eval/test_service.py`，51 条，零模型调用）
 
 | 段 | 断言什么 |
 |-|-|
-| A 健康 | 快照日是**真查库**得的；可查表 20 / 物理 22 分开报；检索退化成 BM25 时必须给理由 |
+| A 健康 | 快照日是**真查库**得的；可查表 20 / 物理 22 分开报；检索退化成 BM25 时必须给理由；只报 `model_key` 配没配、不回显 key |
 | B 五种结局 | `sql` 的行列与数值类型、`clarify` 零模型调用且带默认口径、`refuse` 原因、`invalid` 不报 500、异常兜成 `{error}` 且**不吐 traceback** |
 | C SSE | 事件顺序与真实步骤一致、末尾必有 `answer`、反问路径没有 `generate` |
 | D 按钮 | 每个选项 `ask_back` 补进去后**该槽位必须消失**；`dead` 选项必须仍被拦住；`accept_ask_back` 补进去必须进到出数路径 |
@@ -61,11 +61,12 @@
 | F 观测 | `on_event` 抛异常时取数照常完成 |
 | G 页面 | 首页 200、无外链 CDN（离线演示要求） |
 | H 配置 | `ADQUEST_W_VEC` 真被读：默认 0.3、设 0 就走 BM25、写错不把检索关掉；显式关掉时理由不许甩锅给 ollama |
+| I 缺件 | 缺 `schema.json` / 缺 key 时**一律 503**（不是 500），`/health`、`/ask`、SSE 三条路径都要说清缺什么、指向怎么补 |
 
 `test_clarify.py` 同步从 136 加到 **176**（新增「选项可点」护栏 39 条 + 1 条 `measure` 反例），
-`test_caveat` 26、`test_refuse` 18、`test_repair` 25、`test_validator` 69+33、`test_real_intake` 28 全绿。
+`test_caveat` 26、`test_refuse` 18、`test_repair` 25、`test_validator` 72+33、`test_real_intake` 28 全绿。
 
-## 五、联调时暴露的四个缺陷（这一阶段的真实产出）
+## 五、联调时暴露的七个缺陷（这一阶段的真实产出）
 
 **① 「就按默认」是个按钮，不是一句文案。**
 答案卡上写着「回『就按默认』我直接按这个出数」，但 `clarify` 从来没给过「默认要怎么补进问句」。
@@ -102,31 +103,55 @@
 这类缺陷的共性值得记一笔：**凡是「配置」和「行为」之间隔着一层代码，就必须有一条断言穿过去**。
 `docker compose config` 通过、`uv lock --check` 通过，都不会告诉你这个变量是死的。
 
-## 六、Docker
+**⑤ 镜像漏跑 `semantic/loader.py`，容器一进去就 500。**
+Dockerfile 里排的是 `gen_data.py` → `load.py`，少了生成 `build/schema.json` 那一步。
+本机之所以永远看不见：那个文件早就在磁盘上，`load_schema()` 一次都没抛过。
+更麻烦的是它抛的是 `SystemExit`（继承 `BaseException`），而服务层写的是 `except Exception`
+——**兜不住**，于是请求穿透成 `Internal Server Error` + 一屏 traceback，页面上什么都读不出来。
+两处都修：Dockerfile 补齐三步顺序；`/health`、`/ask`、SSE 三条路径显式接住 `SystemExit`，
+一律 **503** 并说清「缺什么、怎么补」（缺件是部署没齐，不是这条问不出来，所以不用 500）。
+`/health` 这条还刻意**不用 200 + `ok:false`**：容器的 `HEALTHCHECK` 只看状态码，
+返回 200 会让「镜像里没库」显示成 healthy，比报错更难查。
 
-`Dockerfile` 在构建时自己造数 + 建库（`gen_data.py` 1.1 s、`load.py` 1.3 s，实测），
-所以镜像自带库、`docker run` 就能问——`data/` 与 `*.duckdb` 都在 .gitignore 里，
-克隆下来本来没有，靠挂载等于要求收的人先跑两步脚本。
+**⑥ 容器默认 UTC，中国的 0–8 点「今天」少一天。**
+`timewin.py` 用 `datetime.now()`，镜像里没有 `TZ`，于是拒绝理由写成「今天（20261214）的数据还没到」，
+而用户手机上明明是 15 号。行为没错（两个日期都该拒），但**说法错了一天**——这类错最容易被当成系统不靠谱。
+修法：compose 里钉 `TZ: Asia/Shanghai`（`python:3.12-slim` 自带 zoneinfo，不用装 tzdata）。
+
+**⑦ compose 没接 `config/.env`，「一键起」实际是两步。**
+密钥原本只从宿主 shell 的 `${DASHSCOPE_API_KEY}` 取，而它躺在 `config/.env` 里、且被 `.dockerignore` 挡在镜像外。
+直接 `docker compose up` 的结果是：容器健康、页面能开、**一问就缺 key**。
+改用 `env_file: config/.env`（`required: false`，没有该文件也能起）。
+顺带一个隐坑：`.env` 里若写 `OLLAMA_BASE=127.0.0.1:11434`，进容器后指的是**容器自己**，
+按注释把 `w_vec` 开回 0.3 也一定连不上——compose 里显式改成 `host.docker.internal` 并加 `extra_hosts`。
+
+## 六、Docker（已验，2026-12-15）
+
+`Dockerfile` 在构建时自己造数 + 建库 + 生成语义层，三步顺序不能换：
 
 ```bash
 docker compose up --build          # → http://127.0.0.1:8000
 ```
 
+| 验证项 | 实测 |
+|-|-|
+| 构建 | `docker compose up --build -d` **30 s**（基础镜像已缓存时），三步 RUN 全过，镜像 `adquest:0.7.0` |
+| 容器状态 | `Up (healthy)`，`HEALTHCHECK` 真打 `/api/health` |
+| `/api/health` | `data_as_of 20261212 / tables 20 / tables_total 22 / metrics 31 / model_key true / bm25-only` |
+| 答 | 「最近7天消耗是多少」→ **1935737.19**（1418 ms，`dt between '20261206' and '20261212'`） |
+| 拒 | 「今天消耗多少」→「今天（20261215）的数据还没到，库里最新只到 20261212」 |
+| 反问 | 「跟上周比呢」→ 3 个选项 + 「就按默认」 |
+| SSE | 「跟上周比呢；投放消耗」→ `window → select → compare(20261130–20261206 / 20261123–20261129) → generate → reply(2647ms) → validate(ok) → execute → done → answer`，值 **1930717.72 / 1907654.82** |
+
 镜像里**没有 ollama**，所以 `ADQUEST_W_VEC=0`：检索退到纯 BM25，
 `/api/health` 与页面都会明说 `bm25-only`（阶段 2 实测混合 vs BM25 是 0.991 vs 0.955 的召回差，
-不说明的话「查不到表」会被当成模型不行）。宿主机有 ollama 且容器能访问时改回 0.3 即可。
+不说明的话「查不到表」会被当成模型不行）。退化的只是**召回方式、不是口径**——
+本机 `ADQUEST_W_VEC=0` 的实例与容器给出同一个值 1935737.19。宿主机有 ollama 时改回 0.3 即可
+（`OLLAMA_BASE` 已默认指向 `host.docker.internal`）。
 
-**这条路径已在本机模拟验过**（`ADQUEST_W_VEC=0` 起一个实例，等价于没有 ollama 的容器）：
-`/api/health` → `{"mode":"bm25-only","w_vec":0.0,"why":"ADQUEST_W_VEC=0，按键配置关闭向量召回"}`，
-同一条「最近7天消耗是多少」给出同一个值 **1935737.19**（1493 ms），即退化的只是**召回方式**，
-不是口径。顺带查出**第四个缺陷**：这个变量当时在 Dockerfile 与 compose 里都写着、**代码里没人读**，
-compose 注释里「想开混合检索就把它设回 0.3」是句假话——现已真读（§五 ④）。
-
-> **本机未验完的一条**：Docker 守护进程当时没起（`dockerDesktopLinuxEngine` 找不到），
-> `docker build` 没跑成。已验的只有 `docker compose config`（语法/变量替换通过）与
-> `uv lock --check`（锁文件与 pyproject 一致），以及上面这条「无 ollama」的本机等价模拟。
-> **镜像能构建这句话现在还不能说**——等守护进程起来补跑一次 `docker compose up --build`
-> 再把这条改成既成事实。
+> **构建需要能拉到 `python:3.12-slim`**。这台机器的 Docker 没有配 registry mirror，
+> 直连 Docker Hub 是超时的（IPv6 那条路不通）；本次用 `docker.1panel.live/library/python:3.12-slim`
+> 拉下来再 `docker tag` 成标准名，Dockerfile 本身保持标准写法。别人在内网构建也可能撞同一堵墙。
 
 ## 七、接口示例
 

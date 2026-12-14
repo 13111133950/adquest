@@ -120,6 +120,22 @@ def _degrade_reason() -> str:
     return f"未连上 ollama（{OLLAMA_BASE}），向量召回关闭"
 
 
+def _setup_hint(msg: str) -> str:
+    """把启动期缺件翻成「该补哪一步」。
+
+    这类错在代码里是 `raise SystemExit(...)`（继承 BaseException），
+    `except Exception` **兜不住**——本机一切正常、容器里一进去就 500 吐 traceback，
+    就是这么来的。缺件不是「查询失败」，是「部署没齐」，所以给 503 而不是 500。
+    """
+    if "schema.json" in msg:
+        return f"{msg}。镜像里的顺序是 gen_data → load → semantic/loader，缺最后一步就重建镜像"
+    if "DASHSCOPE_API_KEY" in msg:
+        return f"{msg}。容器里要显式传入（compose 已配 env_file: config/.env）"
+    if ".duckdb" in msg or "database" in msg.lower():
+        return f"{msg}。镜像里应自带库（scripts/load.py），宿主机挂载缺失时也会这样"
+    return msg
+
+
 def runtime() -> dict[str, Any]:
     if _RT:
         return _RT
@@ -215,20 +231,30 @@ def _guard_today(today: str | None) -> None:
 
 
 @app.get("/api/health")
-def health() -> dict[str, Any]:
-    rt = runtime()
+def health() -> JSONResponse:
+    """数据到哪天 / 表数 / 指标数 / 检索模式 / 模型。
+
+    **缺件必须 503**，不能 200 + `ok:false`：容器的 HEALTHCHECK 只看状态码，
+    返回 200 会让「镜像里没库」这种状态显示成 healthy，比报错更难查。
+    """
+    try:
+        rt = runtime()
+    except SystemExit as e:
+        return JSONResponse(status_code=503, content={"ok": False, "why": _setup_hint(str(e))})
     con = duckdb.connect(str(pipeline.DB), read_only=True)
     try:
         as_of = timewin.data_as_of(con)
     finally:
         con.close()
-    return {
+    return JSONResponse(content={
         "ok": True,
         "data_as_of": as_of,
         "tables": rt["tables"],
         "tables_total": rt["tables_total"],
         "metrics": rt["metrics"],
         "model": llm.PRIMARY_MODEL,
+        # 只报「配了没配」，绝不回显 key 本身
+        "model_key": bool(llm.api_key()),
         "retrieval": {
             "mode": "hybrid" if rt["vectors_live"] else "bm25-only",
             "w_vec": rt["w_vec"],
@@ -236,7 +262,7 @@ def health() -> dict[str, Any]:
             "why": "" if rt["vectors_live"] else _degrade_reason(),
         },
         "uptime_s": int(time.time() - _STARTED),
-    }
+    })
 
 
 @app.post("/api/ask")
@@ -245,6 +271,10 @@ def ask_api(req: AskIn) -> JSONResponse:
     t0 = time.perf_counter()
     try:
         ans = _run(req.question.strip(), req.today)
+    except SystemExit as e:
+        # 缺 schema / 缺 key 是「部署没齐」，不是「这条问不出来」：503，且不许吐 traceback。
+        return JSONResponse(status_code=503,
+                            content={"error": _setup_hint(str(e)), "code": 503})
     except llm.NeedsApproval as e:
         # 升级档是红线：服务层不许自己换模型，也不许把「需要更强模型」说成「查不了」。
         raise HTTPException(status_code=403, detail=f"需要更强模型，待确认：{e}") from e
@@ -273,6 +303,8 @@ async def ask_stream(req: AskIn) -> StreamingResponse:
         try:
             ans = _run(req.question.strip(), req.today, on_event=on_event)
             q.put(("answer", payload(ans)))
+        except SystemExit as e:
+            q.put(("error", {"message": _setup_hint(str(e)), "code": 503}))
         except llm.NeedsApproval as e:
             q.put(("error", {"message": f"需要更强模型，待确认：{e}", "code": 403}))
         except Exception as e:  # noqa: BLE001

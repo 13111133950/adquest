@@ -24,10 +24,14 @@ COPY scripts ./scripts
 COPY sql ./sql
 COPY config ./config
 
+# 三步顺序不能换：造数 → 入仓 → 读库生成语义层。
+# `semantic/loader.py` 用 read_only 连库校验，所以只能排在 load 之后；
+# 漏了它，镜像里就没有 build/schema.json，服务一问就 500（真实踩过，见 docs/pitfalls）。
 RUN pip install --no-cache-dir uv \
  && uv sync --frozen --no-dev --extra service \
  && uv run python scripts/gen_data.py \
- && uv run python scripts/load.py
+ && uv run python scripts/load.py \
+ && uv run python semantic/loader.py
 
 # 没有 ollama 就没有向量召回：w_vec=0，`/api/health` 会明确报 `bm25-only`。
 # 想开混合检索：compose 里把 ADQUEST_W_VEC 设回 0.3，并让 OLLAMA_BASE 指向宿主机。

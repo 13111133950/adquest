@@ -258,6 +258,55 @@ def main() -> int:
         os.environ.pop("ADQUEST_W_VEC", None)
         svc._RT.clear()                      # 别把测试用的运行时常驻给后面的调用
 
+    # ---------- I. 缺件是「部署没齐」，不是「这条问不出来」 ----------
+    # 起因：镜像漏跑 semantic/loader.py → 容器里 /api/health 直接 500，日志一屏 traceback。
+    # 根子是 load_schema / 缺 key 都 `raise SystemExit`（继承 BaseException），
+    # 而服务层写的是 `except Exception` —— 兜不住。本机有 build/schema.json，所以永远看不见。
+    os.environ["ADQUEST_W_VEC"] = "0"
+    orig_schema = svc.load_schema
+
+    def _no_schema(*a, **kw):
+        raise SystemExit("缺 build/schema.json，先跑 `uv run python semantic/loader.py`")
+
+    svc.load_schema = _no_schema
+    svc._RT.clear()
+    try:
+        h3 = CLIENT.get("/api/health")
+        chk("I 缺 schema 时 /health 是 503 不是 500", h3.status_code == 503, str(h3.status_code))
+        why = h3.json().get("why", "")
+        chk("I /health 说清缺什么且指向补法", "schema.json" in why and "重建镜像" in why, why[:70])
+
+        r3 = CLIENT.post("/api/ask", json={"question": "昨天花了多少"})
+        chk("I 缺 schema 时 /ask 是 503 且给 hint",
+            r3.status_code == 503 and "重建镜像" in r3.json().get("error", ""),
+            f"{r3.status_code} {str(r3.json())[:70]}")
+
+        s3 = CLIENT.post("/api/ask/stream", json={"question": "昨天花了多少"})
+        ev3 = _events(s3.text)
+        chk("I SSE 必须是 error 事件而不是空流结束",
+            any(k == "error" and v.get("code") == 503 for k, v in ev3), str(ev3)[:110])
+    finally:
+        svc.load_schema = orig_schema
+        svc._RT.clear()
+
+    def _no_key(*a, **kw):
+        raise SystemExit("缺 DASHSCOPE_API_KEY（放 config/.env 或环境变量）")
+
+    orig_chat = llm.chat
+    llm.chat = _no_key
+    try:
+        r4 = CLIENT.post("/api/ask", json={"question": "昨天花了多少"})
+        chk("I 缺 key 时 /ask 是 503 且指向 env_file",
+            r4.status_code == 503 and "env_file" in r4.json().get("error", ""),
+            f"{r4.status_code} {str(r4.json())[:80]}")
+    finally:
+        llm.chat = orig_chat
+        os.environ.pop("ADQUEST_W_VEC", None)
+        svc._RT.clear()
+
+    chk("I /health 只报 key 配没配、不回显", isinstance(b.get("model_key"), bool)
+        and all("sk-" not in str(v) for v in b.values()), str(b.get("model_key")))
+
     print(f"\n服务化自测：{ok + fail} 条 → {'全部符合预期' if fail == 0 else f'{fail} 条不符合预期'}")
     return 1 if fail else 0
 
