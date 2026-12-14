@@ -69,21 +69,36 @@ class Selection:
 
 
 def _strip_declared_names(question: str, schema: dict) -> str:
-    """把问法里**已经属于某个指标/字段中文名**的片段抹掉，再做维度词匹配。
+    """把问法里**已经属于某个度量中文名**的片段抹掉，再做维度词匹配。
 
-    为什么：指标名里常常自带维度词。「政策结算金额」含「政策」，「广告位展示量」含「广告位」。
+    为什么：指标名里常常自带维度词。「政策结算金额」含「政策」，「广告位曝光量」含「广告位」。
     不抹掉就会出现「用户没要求分组，代码替他分组」——阶段 4 扩题实测：
     问「最近7天政策结算金额」，槽位把「政策」当成「按政策看」，硬塞 `group by policy_id`，
     一条正确题被判错。方向是**答非所问**，比拒答更难发现（数看着都对，只是多了一列维度）。
     抹成占位符而不是删空：避免前后文拼出新词（「…政策」+「结算…」）。
+
+    只抹**度量名**（指标中文名/别名、度量列中文名），**不抹维度列名**（阶段 6 前置件实测）：
+    问「几个主要渠道的量分别是多少」，「渠道」是 dim 表的维度列名，它**本身就是要分组的意思**；
+    旧版把维度列名一起抹掉，槽位探测不到「渠道」，于是这条本来正确的分组被标成「维度漂移」。
+    抹多了会把真信号抹掉，代价是告警变成噪音，而噪音最后一定被忽略。
     """
-    names = {m.get("cn", "") for m in schema["metrics"]}
-    names |= {c.get("cn", "") for t in schema["tables"] for c in t["columns"]}
     q = question or ""
+    covered = [False] * len(q)
+    names: set[str] = {m.get("cn", "") for m in schema["metrics"]}
+    for m in schema["metrics"]:
+        names |= {a for a in (m.get("aliases") or []) if isinstance(a, str)}
+    for t in schema["tables"]:
+        for c in t["columns"]:
+            # 有 additive 标记的才算度量列；维度列（*_id + 名称列）不抹
+            if c.get("additive") is not None:
+                names.add(c.get("cn", ""))
     for n in sorted((x for x in names if len(x) >= 2), key=len, reverse=True):
-        if n in q:
-            q = q.replace(n, "\u3000")
-    return q
+        start = q.find(n)
+        while start != -1:
+            for i in range(start, start + len(n)):
+                covered[i] = True
+            start = q.find(n, start + 1)
+    return "".join("\u3000" if covered[i] else ch for i, ch in enumerate(q))
 
 
 def detect_slots(question: str, schema: dict) -> list[Slot]:

@@ -16,7 +16,7 @@
 
 **当前状态（2026-12-14）**：地基（阶段 0–1）、Schema 检索（阶段 2）、受控生成（阶段 3）、受控自修复（阶段 4）已完成——22 表语义层、双方言 DDL 派生、跨引擎回归 7/7、语义层与 DDL 强一致校验 + 反向自测 11/11、Schema 召回 Recall@5 **0.991** / 全覆盖 **0.982**（[阶段 2 报告](docs/stage2-retrieval.md)）；端到端 **41 条** × 3 次取多数：执行通过率 **1.000**、结果准确率 **1.000**、拒答正确率 **1.000**、端到端 **1.000**、稳定率 **1.000**（自修复开/关两档同分、触发 0 次；硬题切片 10/10），静态校验器 R1–R10 反例自测 **27/27**、比对器自测 **16/16**、修复器自测 **24/24**、语义层自测 **11/11**（[阶段 3 报告](docs/stage3-generation.md) / [阶段 4 报告](docs/stage4-repair.md)）。踩坑与口径沿革见 [坑台账](docs/pitfalls.md)。
 
-未实现：结果自证与拒答话术（阶段 5）、评测体系（阶段 6）。详见[当前进度](#当前进度)与[架构总览](docs/architecture.md)。本 README 只把**已跑通的部分**写成既成事实。
+未实现：结果自证与拒答话术（阶段 5）、评测体系（阶段 6）。阶段 6 的前置件**真实问法入口**已建但内容空着（`eval/real_queries.yaml` 仅 1 条 confirmed，与 `s10` 同题、新增覆盖 0）——机制就绪、等业务原话，见 [真实问法入口](docs/real-questions.md)。详见[当前进度](#当前进度)与[架构总览](docs/architecture.md)。本 README 只把**已跑通的部分**写成既成事实。
 
 > 本仓库所有数据均为**合成数据**（`scripts/gen_data.py` 生成，固定种子可复现），schema 基于真实业务经验脱敏重建，不含任何真实业务数据与客户信息。
 
@@ -41,6 +41,8 @@ uv run python eval/test_json.py         # 阶段 3/4：JSON 提取反向自测�
 uv run python eval/test_repair.py       # 阶段 4：修复循环边界自测（stub 断言，24 条，不调模型）
 uv run python eval/run_stage3.py        # 阶段 3/4：端到端 41 条 ×3 次（调模型，约 ¥0.1；--repairs 0 为对照档）
 uv run python eval/hard_slice.py        # 阶段 4：硬题切片（10 条口径陷阱单独算）
+uv run python eval/test_real_intake.py  # 阶段 6 前置：真实问法入口判定自测（16 条，不调模型）
+uv run python eval/real_intake.py --from-text eval/real_questions.txt   # 阶段 6 前置：跑贴进来的业务原话
 uv run python -m adquest.generation.pipeline "最近7天消耗是多少"   # 单条查询（需 PYTHONPATH=src）
 ```
 
@@ -78,7 +80,7 @@ adquest/
 ├── eval/queries.yaml         # 111 条 Schema 召回评测集（template 99 + hard 12，均 synthetic）
 ├── eval/make_queries.py      # 评测集生成器（带 gold 存在性自检）
 ├── eval/schema_recall.py     # Recall@5 / MRR 评测，按来源与类型分组，输出失败样例
-├── eval/gold_sql.yaml        # 阶段 3 端到端冒烟集（10 条，带手写 gold SQL）
+├── eval/gold_sql.yaml        # 阶段 3/4 端到端题库（41 条：33 条带手写 gold SQL + 8 条该拒，10 条标 hard）
 ├── eval/run_stage3.py        # 阶段 3 评测：执行通过率 / 结果准确率 / 拒答正确率（同题 3 次取多数）
 ├── eval/test_compare.py      # 比对器反向自测（Decimal 当数值、舍入容差、计数严格，12 例）
 ├── eval/test_json.py         # JSON 提取反向自测（围栏 / 前缀 / 双对象 / 数组 / 截断，9 例）
@@ -86,6 +88,10 @@ adquest/
 ├── eval/test_repair.py       # 修复循环边界自测（拒答不重试 / 无进展即停 / 只追加尾部）
 ├── eval/hard_slice.py        # 硬题切片：hard:true 的题单独报分（口径陷阱不混进总分）
 ├── eval/test_validator.py    # 校验器自测（不调模型、不连库，秒级）
+├── eval/real_queries.yaml    # 阶段 6 前置：真实业务问法（原话照抄；允许无 gold；现仅 1 条 confirmed）
+├── eval/real_questions.txt   # 真实问法收件箱：一行一条原话，# 注释（可直接贴）
+├── eval/real_intake.py       # 真实问法入口：出 SQL/拒答/坏掉 + 一致性 + 延迟 + 维度漂移；--draft 只出草稿
+├── eval/test_real_intake.py  # 入口判定逻辑自测（16 条，stub 替身，不调模型不连库）
 ├── docs/architecture.md      # 架构总览：分层骨架（五层 + 横切知识库）、构建期/运行期全景、产物落盘、向量索引细节
 ├── docs/stage2-retrieval.md  # 阶段 2 报告：四档实测 + rerank 为何有害 + 已知缺口
 ├── docs/stage3-generation.md # 阶段 3 报告：端到端实测 + 粒度不可达 + 思考型模型空 content
@@ -214,7 +220,7 @@ adquest/
 | 3 受控生成 | **完成**（Qwen4-35B-A3B，thinking 默认关；当天口径：端到端 10 条 ×3 次取多数 → 执行 0.875 / 准确 0.875 / 拒答 1.000 / 稳定率 1.000；静态校验 R1–R8 反例自测 19/19；缺口=无人审自修，归阶段 4 —— 阶段 4 已把它扩到 41 条、R1–R10） |
 | 4 校验与自修复 | **完成**（受控修复：只修 `invalid`/`error`、每轮全量复校、无进展即停、拒答不是入口；题库 10 → **41 条**（33 SQL + 8 该拒，含 10 条 hard）；扩题当场抓出 5 处规则/尺子缺陷（单日求和误拦、派生列误拦、跨天累计漏判、槽位把指标名里的维度词当分组、int 型 `*_id` 被当数值），全部修在规则侧；最终 41 条 ×3 次两档均 **1.000**、稳定率 1.000、修复 0 触发；校验器 27/27、比对器 16/16、修复器 24/24） |
 | 5 结果自证与拒答 | 待做 |
-| 6 评测体系 | 待做（40 条题 + 双指标 + 门禁；出题 DeepSeek-v4-pro 异族，裁判双裁换序 + kappa ≥0.6） |
+| 6 评测体系 | 待做（40 条题 + 双指标 + 门禁；出题 DeepSeek-v4-pro 异族，裁判双裁换序 + kappa ≥0.6）。**前置件已建**：真实问法入口（`real_queries.yaml` + `real_intake.py` + 收件箱 `real_questions.txt`，判定自测 16/16）——内容空着，只有 1 条 confirmed 且与 s10 同题，新增覆盖 **0** |
 | 7 服务化 | 待做 |
 | 8 作品化 | 待做 |
 

@@ -1,0 +1,40 @@
+meta:
+  version: 1
+  created: 2026-12-14
+  what: 真实业务问法（业务方原话）
+  why: |
+    gold_sql.yaml 是「按语义层口径反写问法」，它证明的是语义层自洽，不证明线上可用。
+    本文件里每一条都必须来自业务方嘴里/群里的原句，**一个字的「改通顺」都不许做**——
+    改通顺就把口语里的省略、指代、黑话抹掉了，而这些恰好是线上失败的主因。
+    两份题集的分数不可互换：gold_sql.yaml 的 1.000 只说明「同一套口径自洽」。
+  rules:
+    - 原话照抄。错别字、口语、省略主语、黑话全保留
+      （例：「昨天跑的量咋样」不许改成「昨天的投放消耗是多少」）
+    - 一条只写一句问法；两句合在一起的要拆开，否则失败无法归因到哪一句
+    - 允许没有 gold。没有 gold 时只报链路（出 SQL / 拒答 / 执行 / 一致性 / 延迟），不报准确率
+    - gold 只能人工确认后填。模型自己出的 SQL 一律进 build/real_draft.yaml 当草稿
+      （拿模型输出当 gold 再算准确率 = 自己判自己，这个数必然虚高）
+    - 问法本身有歧义的，expect 写 unclear，note 里写「业务方到底要什么」；
+      这类条目用来暴露歧义，不参与评分
+  expect_values: [sql, refuse, unclear, unknown]
+  status_values: [confirmed, pending-gold, draft]
+  # 首批为空这件事本身要写下来：真实问法只能在业务方那边拿到，
+  # 拿不到时「扩同源题」只会把 1.000 刷得更稳，不会多一分分辨率。
+
+batches:
+  - date: 2026-12-14
+    owner: 李一飞
+    src: 对话原话（adquest 阶段 3 讨论）
+    note: 首批仅 1 条，且与 gold_sql.yaml 的 s10 同题 —— 先用来验证入口脚本，不计新增覆盖
+
+entries:
+  - id: r01
+    q: 激活量排名前十的游戏
+    src: 对话原话 2026-12-14
+    expect: refuse
+    status: confirmed
+    dup_of: s10
+    note: |
+      「问得没毛病、数据不存在」的典型：业务方要榜单，activate_cnt 注册在 mid_buy_convert_1d，
+      该表没有 game_id；借 principle_id join dim_game 是一对多会扇出。
+      正确行为是拒答 + 给替代口径（按行业/按包看），不是硬凑一个榜单。
