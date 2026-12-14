@@ -18,8 +18,8 @@ uv run python scripts/test_loader.py     # 应 16/16
 uv run python eval/test_refuse.py       # 应 18/18（拒答话术：单元 14 + 退化 2 + 管道 2）
 uv run python eval/test_clarify.py      # 应 176/176（反问：判定表 26 + 质量护栏 13 + 题库护栏 91 + 单选项 4 + 选项可点 39 + 管道 3）
 uv sync --extra service --group dev      # 阶段 7 的两个 web 依赖，只在跑服务/服务自测时需要
-uv run python eval/test_service.py       # 应 36/36（HTTP 形状 / SSE 顺序 / 按钮可按 / 回放开关 / 观测隔离）
-uv run python eval/test_validator.py    # 应 69/69（32 good + 37 bad）+ gold 33/33
+uv run python eval/test_service.py       # 应 45/45（HTTP 形状 / SSE 顺序 / 按钮可按 / 回放开关 / 观测隔离）
+uv run python eval/test_validator.py    # 应 72/72（33 good + 39 bad）+ gold 33/33 + R19 5/5
 uv run python scripts/check_models.py    # 应 PASS
 uv run python scripts/check_naming.py    # 应 ✅（库 adadm + mid_/adm_/dim_ 前缀）
 ```
@@ -30,8 +30,8 @@ uv run python scripts/check_naming.py    # 应 ✅（库 adadm + mid_/adm_/dim_ 
 阶段 2（Schema 检索：**202** 单元（171 字段 + 31 指标；2026-12-15 复跑，召回数字未变）；补词表后 BM25 退到 0.955/0.937，混合到 **0.991/0.938、全覆盖 0.982**；
 rerank 实测否决）、阶段 3（受控生成）、阶段 4（受控自修复 + 扩题：端到端 **41 条** ×3 次取多数 → 执行 **1.000** /
 准确 **1.000** / 拒答 **1.000** / 稳定率 **0.976**（唯一翻转 s08）；自修复 1 条（s33 首轮跨天 sum 被 R7 拦，回填后转正确拒答）；硬题切片 10/10）。
-静态校验 R1–**R17** 反例自测 **69/69**（32 good + 37 bad）+ gold 正解回归 **33/33**、比对器 **16/16**、
-JSON 提取 **9/9**、修复器 **25/25**、语义层 **16/16**、拒答话术 **18/18**、反问出口 **176/176**、入口判定 **28/28**、服务化 **36/36**、
+静态校验 R1–**R19** 反例自测 **72/72**（33 good + 39 bad）+ gold 正解回归 **33/33** + R19 **5/5**、比对器 **16/16**、
+JSON 提取 **9/9**、修复器 **25/25**、语义层 **16/16**、拒答话术 **18/18**、反问出口 **176/176**、入口判定 **28/28**、服务化 **45/45**、
 数据未到/上限提示 **26/26**。
 
 **阶段 5 已收口（2026-12-14）**：拒答话术（`refuse.py`）+ **反问出口**（`clarify.py`）两块都落地，

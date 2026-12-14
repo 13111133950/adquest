@@ -96,12 +96,37 @@ def _vectors_live(timeout: float = 1.5) -> bool:
         return False
 
 
+def w_vec_target() -> float:
+    """向量权重，来自 `ADQUEST_W_VEC`（默认 0.3，设 0 = 纯 BM25）。
+
+    这个变量以前的处境很典型：Dockerfile 和 compose 里都写着它，**代码里没人读**。
+    于是 compose 注释里「想开混合检索就把 ADQUEST_W_VEC 设回 0.3」是句假话——
+    真正决定走不走向量的只有启动时那次 ollama 探测。配置写了不等于配置生效。
+    """
+    raw = (os.environ.get("ADQUEST_W_VEC") or "").strip()
+    if not raw:
+        return 0.3
+    try:
+        v = float(raw)
+    except ValueError:
+        return 0.3  # 写错就当没写，别让一个拼错的变量把检索能力关掉
+    return max(0.0, min(1.0, v))
+
+
+def _degrade_reason() -> str:
+    """为什么退化成纯 BM25。**分开说**：变量显式关的，别甩锅给 ollama 没起。"""
+    if w_vec_target() <= 0:
+        return "ADQUEST_W_VEC=0，按键配置关闭向量召回"
+    return f"未连上 ollama（{OLLAMA_BASE}），向量召回关闭"
+
+
 def runtime() -> dict[str, Any]:
     if _RT:
         return _RT
     schema = load_schema()
     units = build_units(schema)
-    live = _vectors_live()
+    w_target = w_vec_target()
+    live = w_target > 0 and _vectors_live()
     vectors: list = []
     if live:
         try:
@@ -113,7 +138,7 @@ def runtime() -> dict[str, Any]:
         "schema": schema,
         "units": units,
         "searcher": HybridSearcher(units, corpus_text(units), vectors=vectors or []),
-        "w_vec": 0.3 if live else 0.0,
+        "w_vec": w_target if live else 0.0,
         "vectors_live": live,
         # 对外只报**能查的**：22 张物理表里有 2 张整表不暴露（个人标签 / 算法特征），
         # 报 22 会让业务方以为「按用户标签也能问」。
@@ -208,7 +233,7 @@ def health() -> dict[str, Any]:
             "mode": "hybrid" if rt["vectors_live"] else "bm25-only",
             "w_vec": rt["w_vec"],
             "embed_model": EMBED_MODEL,
-            "why": "" if rt["vectors_live"] else f"未连上 ollama（{OLLAMA_BASE}），向量召回关闭",
+            "why": "" if rt["vectors_live"] else _degrade_reason(),
         },
         "uptime_s": int(time.time() - _STARTED),
     }

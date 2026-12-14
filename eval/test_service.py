@@ -233,6 +233,31 @@ def main() -> int:
     chk("G 首页不依赖外网 CDN", "http://" not in r.text.replace("http://127.0.0.1", "")
         and "https://cdn" not in r.text, "离线演示要求零外部依赖")
 
+    # ---------- H. 配置写了就得真生效 ----------
+    # 起因：ADQUEST_W_VEC 在 Dockerfile 与 compose 里都写着，代码里没人读。
+    # 于是「想开混合检索就把它设回 0.3」是句假话——真正起作用的只有 ollama 探测。
+    # 这类死配置比没配置更坏：它让人以为开关拨过了。
+    chk("H 不设变量时默认 0.3", svc.w_vec_target() == 0.3, str(svc.w_vec_target()))
+    for raw, want in (("0", 0.0), ("0.5", 0.5), ("abc", 0.3), ("-1", 0.0), ("2", 1.0)):
+        os.environ["ADQUEST_W_VEC"] = raw
+        got = svc.w_vec_target()
+        chk(f"H ADQUEST_W_VEC={raw} → {want}", got == want, f"得到 {got}")
+
+    os.environ["ADQUEST_W_VEC"] = "0"
+    try:
+        chk("H 显式关掉时理由不许甩锅给 ollama", "ADQUEST_W_VEC" in svc._degrade_reason(),
+            svc._degrade_reason())
+        svc._RT.clear()                      # 强制按新变量重建运行时
+        rt = svc.runtime()
+        chk("H 设 0 后运行时真走 BM25", rt["vectors_live"] is False and rt["w_vec"] == 0.0,
+            f"live={rt['vectors_live']} w_vec={rt['w_vec']}")
+        h2 = CLIENT.get("/api/health").json()["retrieval"]
+        chk("H 设 0 后 /health 报 bm25-only",
+            h2["mode"] == "bm25-only" and h2["w_vec"] == 0.0, str(h2))
+    finally:
+        os.environ.pop("ADQUEST_W_VEC", None)
+        svc._RT.clear()                      # 别把测试用的运行时常驻给后面的调用
+
     print(f"\n服务化自测：{ok + fail} 条 → {'全部符合预期' if fail == 0 else f'{fail} 条不符合预期'}")
     return 1 if fail else 0
 
