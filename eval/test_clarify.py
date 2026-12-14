@@ -67,6 +67,8 @@ CASES: list[tuple[str, str, list[str]]] = [
     ("P2 反例：行话 + 已经说了看 ROI", "打不正的话 ROI 多少", []),
     ("P4 反例：链路已经说清（投放归因）", "老链路（投放归因）昨天的消耗多少", []),
     ("P4 反例：「链路」是普通词，不是指代", "链路太长导致超时了", []),
+    # ---- 不该问：说了口径就不再问（2026-12-15 做服务化时补的缺口）----
+    ("measure 反例：说了按 ROI 看，就别再问「亏」按哪个算", "哪个包最亏，按 ROI 看", ["entity"]),
 ]
 
 
@@ -196,6 +198,43 @@ def _askable_guard() -> tuple[int, int]:
     return fails, len(cases)
 
 
+def _answerable_guard() -> tuple[int, int]:
+    """反问卡上的选项**点了必须有用**（2026-12-15 做服务化第 7 阶段时定的）。
+
+    交互是这样：反问卡列出几个选项，点一下 = 「把这句话补进我的问题里再问一次」。
+    所以每个选项都要能被这一步验一次：补进去之后，**这句话不该再被同一个槽位拦住**。
+    拦住就说明按钮是坏的——按下去还是同一句反问，业务方会以为系统在打转。
+
+    标了 `dead` 的选项例外，而且方向相反：它们**必须仍然拦住**（否则标错了，
+    界面会把它做成灰色说明而实际能点）。两类都是这条断言在管。
+    """
+    probes = ["跟上周比呢", "这个数不对吧", "怎么跟昨天差这么多", "打不正",
+              "老链路", "昨天跑的量咋样", "哪个包最亏", "双十二那几天量怎么样"]
+    fails = 0
+    n = 0
+    for q in probes:
+        for h in _detect(q).hits:
+            for opt in h.options:
+                n += 1
+                short = opt.split("（")[0].strip()  # 服务层就是这么取短标签的，测试与实现同源
+                left = [x.slot for x in _detect(f"{q}；{short}").hits]
+                cleared = h.slot not in left
+                dead = opt in h.dead
+                if cleared == dead:
+                    fails += 1
+                    print(f"✗ 可点性「{q}」+「{short}」：消解={cleared} 标 dead={dead}"
+                          f" —— {'能消解却被标死' if cleared else '点了没用的却被做成按钮'}")
+            # 「就按默认」按钮：accept 补进去必须真的消解，否则那句话只是文案
+            if h.accept:
+                n += 1
+                left = [x.slot for x in _detect(f"{q}；{h.accept}").hits]
+                if h.slot in left:
+                    fails += 1
+                    print(f"✗ 默认口径「{q}」+「{h.accept}」补进去还是被 {h.slot} 拦住"
+                          f" —— 「回就按默认」等于没有按钮")
+    return fails, n
+
+
 def _quality_guard() -> tuple[int, int]:
     """反问的「质量」：选项必须能兑现、必须给默认口径。
 
@@ -239,12 +278,14 @@ def main() -> int:
     fails += a_fails
     q_fails, q_n = _quality_guard()
     fails += q_fails
+    b_fails, b_n = _answerable_guard()
+    fails += b_fails
     p_fails, p_n = _pipeline_check()
     fails += p_fails
 
-    total = len(CASES) + g_n + a_n + q_n + p_n
+    total = len(CASES) + g_n + a_n + q_n + b_n + p_n
     print(f"\n反问出口自测：{total} 条（判定表 {len(CASES)} + 题库护栏 {g_n} + "
-          f"单选项护栏 {a_n} + 质量护栏 {q_n} + 管道 {p_n}）→ "
+          f"单选项护栏 {a_n} + 质量护栏 {q_n} + 选项可点护栏 {b_n} + 管道 {p_n}）→ "
           f"{'全部符合预期' if fails == 0 else f'{fails} 条不符合预期'}")
     return 1 if fails else 0
 

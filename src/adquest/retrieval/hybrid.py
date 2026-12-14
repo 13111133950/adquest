@@ -62,12 +62,22 @@ def _cos(a: list[float], b: list[float]) -> float:
 
 
 class HybridSearcher:
-    def __init__(self, units, texts: list[str], model: str = EMBED_MODEL):
+    def __init__(self, units, texts: list[str], model: str = EMBED_MODEL,
+                 vectors: list | None = None):
+        """`vectors` 显式传入时不再读缓存 / 不调 ollama。
+
+        给服务化用：容器里没有 ollama 也没有 `build/` 缓存，此时传 `[]` 就是
+        「只有 BM25」。**退化了要说出来**——`/api/health` 会报 `bm25-only`，
+        因为混合检索与纯 BM25 在阶段 2 是 0.991 vs 0.955 的召回差，
+        一次「找不到表」若被当成模型不行，后面的判断就全错了。
+        """
         self.units = units
         self.texts = texts
         self.bm = BM25(texts)
         self.model = model
-        self.vectors = load_or_build_vectors(texts, model=model)
+        if vectors is None:
+            vectors = load_or_build_vectors(texts, model=model)
+        self.vectors = vectors
         self._qcache: dict[str, list[float]] = {}
 
     def _query_vec(self, query: str) -> list[float]:
@@ -98,7 +108,8 @@ class HybridSearcher:
             fused[idx] = fused.get(idx, 0.0) + w_bm / (rrf_k + rank + 1)
         # w_vec=0 时完全不碰向量：这样才能在没有 ollama 的环境里跑纯 BM25
         # （离线自测、CI、别人的机器）。否则「跑个守卫」会先要求起一个 embedding 服务。
-        if w_vec > 0:
+        # `self.vectors` 为空（显式传入 []）同理：按 BM25 走，不静默报错也不假装混合。
+        if w_vec > 0 and self.vectors:
             for rank, idx in enumerate(self._vec_rank(query)):
                 fused[idx] = fused.get(idx, 0.0) + w_vec / (rrf_k + rank + 1)
 

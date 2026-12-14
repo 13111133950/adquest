@@ -85,7 +85,7 @@ _FOLLOW_PAT: tuple[tuple[re.Pattern, str, str, str], ...] = (
     (re.compile(r"^(那|那么)?(跟|和|与)[^，。；]{1,10}(比|相比)(呢|咋样|怎么样|如何|多少)?[？?]?$"),
      "比较口径说了，比的是哪个指标没说",
      "要跟上周比哪个数？",
-     "默认按投放消耗比（本周 vs 上周同期），并给出变化率"),
+     "默认按投放消耗比（上周 vs 上上周，两个完整自然周），并给出变化率"),
     (re.compile(r"^(那|那么)[^，。；]{1,10}(呢|咋样|怎么样)[？?]?$"),
      "只给了时间指代，没给指标",
      "只看哪个指标？",
@@ -162,6 +162,14 @@ class Hit:
     ask: str
     default: str
     options: tuple[str, ...] = ()
+    # 点了也答不了的选项：本层算不出口径（「毛利」）、或本身还是歧义（「大促那几天」）。
+    # 反问卡上这些只能显示成说明，**不能做成按钮**——按下去还是同一句反问，
+    # 业务方会以为按钮是坏的（2026-12-15 做服务化时实测出来的）。
+    dead: tuple[str, ...] = ()
+    # 「就按默认」时补进问句的那句话。答案卡上写着「回『就按默认』我直接按这个出数」，
+    # 那就必须真有一个能按的按钮——把这句话补在原问法后面重问即可（单轮，不是多轮）。
+    # 空串表示这一槽位给不出可执行的默认（目前没有，留作以后）。
+    accept: str = ""
 
 
 @dataclass
@@ -189,7 +197,13 @@ class Clarify:
         return [h.default for h in self.hits if h.default]
 
     def slots(self) -> list[dict]:
-        return [{"slot": h.slot, "word": h.word, "options": list(h.options)} for h in self.hits]
+        """给下游（服务层 / 评测）的结构。`dead` 与 `options` 一一对应地标出能不能点。"""
+        return [{"slot": h.slot, "word": h.word, "options": list(h.options),
+                 "dead": list(h.dead), "accept": h.accept} for h in self.hits]
+
+    def accepts(self) -> list[str]:
+        """「就按默认」要补进问句的那几句。服务层据它生成 `accept_ask_back`。"""
+        return [h.accept for h in self.hits if h.accept]
 
 
 def _metric_options(sel: Selection | None, schema: dict) -> tuple[str, ...]:
@@ -261,6 +275,7 @@ def _hit_followup(q: str, schema: dict) -> Hit | None:
         ask=f"这句是接着上一句说的，{why}——{tail}",
         default=default,
         options=("投放消耗", "曝光量", "激活量"),
+        accept="投放消耗",
     )
 
 
@@ -280,6 +295,7 @@ def _hit_jargon(q: str, schema: dict) -> Hit | None:
             ask=f"「{word}」{spec['why']}——看哪个？",
             default=spec["default"],
             options=spec["options"],
+            accept="买变比 / ROI",
         )
     return None
 
@@ -298,6 +314,7 @@ def _hit_referent(q: str) -> Hit | None:
             ask=f"「{word}」指哪条链路？",
             default=spec["default"],
             options=spec["options"],
+            accept="投放 / 归因链路",
         )
     return None
 
@@ -315,6 +332,9 @@ def _hit_window(q: str, window: dict) -> Hit | None:
         ask=f"「{word}」是哪几天（给个起止日期）？",
         default=f"默认按最近 7 天（{window.get('start')}–{window.get('end')}），边界写进口径说明",
         options=("双十二当天", "大促那几天", "最近 7 天"),
+        # 「大促那几天」不是答案，是同一个问题的另一种说法：点了等于再问一遍。
+        dead=("大促那几天",),
+        accept="最近 7 天",
     )
 
 
@@ -338,6 +358,7 @@ def _hit_metric(q: str, sel: Selection | None, schema: dict) -> Hit | None:
         # 那是两个不同量纲的数相加，业务方照着念会得到一个没意义的和。
         default=f"「{word}」默认按「{opts[0]}」给（要别的说一声）",
         options=opts,
+        accept=opts[0],
     )
 
 
@@ -353,11 +374,20 @@ def _hit_entity(q: str) -> Hit | None:
             ask=f"「{word}」指 {'还是'.join(s.split('（')[0] for s in spec['options'])}？",
             default=spec["default"],
             options=spec["options"],
+            accept=spec["options"][0].split("（")[0].strip(),
         )
     return None
 
 
-def _hit_measure(q: str) -> Hit | None:
+def _hit_measure(q: str, schema: dict) -> Hit | None:
+    """口径不明。「亏」在本层只能按 ROI 算，但要问清——业务方说的「亏」可能是毛利。
+
+    说了指标就不问（2026-12-15 补）：`_hit_measure` 原来只看「亏」在不在句子里，
+    于是「哪个包最亏；按 ROI 看」还会被再问一次「『亏』按 ROI 算吗」——
+    反问卡上点一下选项本该消解这个槽位，点完还在问，等于按钮是坏的。
+    """
+    if _strip_declared_names(q, schema) != q:
+        return None
     for word, spec in _MEASURE.items():
         if word not in q:
             continue
@@ -367,6 +397,9 @@ def _hit_measure(q: str) -> Hit | None:
             ask=f"「{word}」按 {spec['options'][0].split('（')[0]} 算吗（{spec['options'][1].split('（')[0]}口径本层没有）？",
             default=spec["default"],
             options=spec["options"],
+            # 选「毛利」在本层无路可走：点了还是同一句反问，只能当说明摆着。
+            dead=(spec["options"][1],),
+            accept=spec["options"][0].split("（")[0].strip(),
         )
     return None
 
@@ -395,5 +428,5 @@ def detect(question: str, sel: Selection | None, schema: dict, window: dict) -> 
         return Clarify()
     hits = [h for h in (_hit_window(q, window), _hit_followup(q, schema), _hit_jargon(q, schema),
                         _hit_referent(q), _hit_metric(q, sel, schema),
-                        _hit_entity(q), _hit_measure(q)) if askable(h)]
+                        _hit_entity(q), _hit_measure(q, schema)) if askable(h)]
     return Clarify(hits=hits)

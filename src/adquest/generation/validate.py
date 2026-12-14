@@ -47,6 +47,17 @@ BANNED = [
 ]
 DT_RE = re.compile(r"\bdt\b\s*(?:between|>=|<=|>|<|=|\bin\b)", re.I)
 DATE8_RE = re.compile(r"'(20\d{6})'")
+# R18（2026-12-15 加）：**跟着 dt 的那个字面量**必须正好 8 位。
+# R6 原来只在整条 SQL 里找「有没有 8 位字面量」，于是
+# `dt between '202606' and '20261212'` 也能过——少两位，字符串比较把起点放大到 6 月，
+# 7 天的数变成半年的数，不报错。合成题库 s04 实测撞上（2026-12-15，冒烟 40/41）。
+DT_LITERAL_RE = re.compile(
+    r"\bdt\b\s*(?:between\s*'([^']*)'\s*and\s*'([^']*)'"
+    r"|(?:=|>=|<=|<>|!=|>|<)\s*'([^']*)'"
+    r"|in\s*\(([^)]*)\))",
+    re.I,
+)
+_EIGHT = re.compile(r"^20\d{6}$")
 # 单日谓词：dt = 'YYYYMMDD' / dt between 'X' and 'X' / dt in ('YYYYMMDD')
 _ONE_DAY_EQ = re.compile(r"\bdt\b\s*=\s*'(20\d{6})'", re.I)
 _ONE_DAY_RANGE = re.compile(r"\bdt\b\s+between\s+'(20\d{6})'\s+and\s+'(20\d{6})'", re.I)
@@ -180,7 +191,15 @@ def _is_top1(tree) -> bool:
 
 
 def check_sql(sql: str, schema: dict, whitelist: dict | None = None, denylist: dict | None = None,
-              required_filters: dict[str, str] | None = None, question: str = "") -> Check:
+              required_filters: dict[str, str] | None = None, question: str = "",
+              window: tuple[str, str] | None = None,
+              compare: dict | None = None) -> Check:
+    """`window=(start, end)` 传了才校 R19；`compare` 里的上期也允许出现在 dt 里。
+
+    为什么不给默认值（比如「不传就不校」）就算完：**生产路径必须传**。
+    `pipeline.ask` 算完窗口就传进来，于是「模型把 `20261206` 敲成 `20260606`」
+    这种 8 位但越界的错，会在执行前被拦住并进修复轮——它原来会直接出数，差半年。
+    """
     wl = whitelist or _load("whitelist.json")
     dl = denylist or _load("denylist.json")
     allowed_tables = {name: set(wl["tables"].get(name, [])) for name in wl["allowed_tables"]}
@@ -285,6 +304,38 @@ def check_sql(sql: str, schema: dict, whitelist: dict | None = None, denylist: d
         elif len(literals) >= 2 and literals[0] > literals[1]:
             # 起止写反的后果是「静默空结果」：不报错，只是没数，最容易被当成数据缺失
             out.violations.append(Violation("R6_DT", f"dt 起止颠倒：{literals[0]} > {literals[1]}"))
+        # 逐个数「跟着 dt 的字面量」：少一位/多一位都不报错，只是范围错
+        dt_vals: list[str] = []
+        for m in DT_LITERAL_RE.finditer(sql):
+            span = m.group(0)
+            vals = [v for v in (m.group(1), m.group(2)) if v and not v.startswith("$")]
+            if m.group(3):
+                vals = [m.group(3)]
+            if m.group(4):
+                if "select" in m.group(4).lower():
+                    continue  # dt in (子查询)：字面量不在这里，别误伤
+                vals = [v.strip().strip("'\"") for v in m.group(4).split(",")]
+            dt_vals += [v for v in vals if v]
+            bad = [v for v in vals if v and not _EIGHT.match(v)]
+            if bad:
+                out.violations.append(Violation(
+                    "R6_DT", f"dt 字面量必须是 8 位 yyyyMMdd，这里有 {bad}（{span[:40]}）"))
+
+        # R19：dt 必须落在数据窗口内（2026-12-15 加）。
+        # 起因是合成题库 s04：模型把窗口起点 `20261206` 敲成 `20260606`——**8 位、格式合法**，
+        # R6 管不到，DuckDB 也不报错，于是「最近 7 天」变成了半年，数大 20 倍。
+        # 判据只需要「窗口是代码算的」这个既有事实：本期 + 对比期上期，之外一律拦。
+        if window:
+            lo, hi = str(window[0]), str(window[1])
+            if compare:
+                lo = min(lo, str(compare.get("prev_start") or lo))
+                hi = max(hi, str(compare.get("prev_end") or hi))
+            stray = [v for v in dt_vals if _EIGHT.match(v) and not (lo <= v <= hi)]
+            if stray:
+                out.violations.append(Violation(
+                    "R19_DT_OUT_OF_WINDOW",
+                    f"dt 越界：{stray} 不在数据窗口 {lo}..{hi} 内"
+                    f"（窗口由代码算，不要自己改日期）"))
 
     # R7 不可加字段：禁止「跨天」求和，但允许「按 dt 分组的日内汇总」。
     # 这条区分是被一次误判逼出来的：把每日 UV 先按 dt 汇总、再对多天取日均，

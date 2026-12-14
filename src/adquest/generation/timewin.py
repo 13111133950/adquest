@@ -215,3 +215,37 @@ def resolve_window(question: str, as_of: str, default: int = DEFAULT_WINDOW_DAYS
         days, note = default, DEFAULT_NOTE
     start, end = window(as_of, days)
     return start, end, days, note
+
+
+# ---------------------------------------------------------------------------
+# 对比类问法（2026-12-15 阶段 7 加）
+# ---------------------------------------------------------------------------
+
+# 「跟上周比呢」「比昨天差多少」「环比」「同比」——这类问法要**两段**日期。
+# 为什么必须由代码给：窗口只解析出一段（问的是「上周」），另一段（拿什么比）
+# 模型只能自己推。实测（2026-12-15，服务化联调）它把窗口那段标成了「本周」，
+# 于是「11-30~12-06」被叫作本周、「11-23~11-29」被叫成上周——数没错、口径错位一周，
+# 而口径错位正是业务方看不出来、会直接拿去开会的那种错。
+#
+# 词表必须收紧：单个「比」在中文里太常见（占比 / 比例 / 买变比 / 对比率），
+# 误判的代价是往 prompt 里塞一段没人要的日期，模型可能真的多算一段。
+_COMPARE_RE = re.compile(
+    r"环比|同比|对比|(?:跟|和|与)[^，。；]{0,8}(?:比|相比)"
+    r"|比(?:上周|本周|昨天|前天|上个月|上月|去年|同期)"
+    r"|差(?:多少|这么多|那多|很多)"
+)
+
+
+def compare_window(question: str, start: str, end: str, days: int) -> dict | None:
+    """对比问法 → 上一段等长区间。不是对比问法返回 None（不硬塞）。
+
+    「上一段」的定义：紧挨着本期、等长。上周 → 上上周；昨天 → 前天；
+    最近 7 天 → 前 7 天。**不按自然周对齐**：本周是残周（周一到快照日），
+    拿残周比完整周会得出「下降」的假结论，而这比不对比更糟。
+    """
+    if not _COMPARE_RE.search(question or ""):
+        return None
+    prev_end = shift(start, -1)
+    prev_start = shift(prev_end, -(max(1, days) - 1))
+    return {"start": start, "end": end, "days": days,
+            "prev_start": prev_start, "prev_end": prev_end}

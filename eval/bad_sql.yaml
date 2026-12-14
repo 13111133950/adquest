@@ -6,6 +6,9 @@
 # 且期望的错误码确实出现；good_* 必须放行（防止规则收得过紧，把正确写法也拦了）。
 entries:
   # ---------- 应放行 ----------
+  # 单日等值 + 完整 8 位：R6 的新判据不许误伤它
+  - id: good_dt_eq_full
+    sql: select round(sum(ad_cost), 2) from adadm.mid_buy_convert_1d where dt = '20261211'
   - id: good_agg
     sql: select round(sum(ad_cost), 2) from adadm.mid_buy_convert_1d where dt between '20261206' and '20261212'
   - id: good_subquery_rank
@@ -90,6 +93,14 @@ entries:
     expect: [R6_DT]
   - id: bad_dt_reversed
     sql: select sum(ad_cost) from adadm.mid_buy_convert_1d where dt between '20261212' and '20261206'
+    expect: [R6_DT]
+  # dt 字面量少两位：`'202606'` 比 `'20261206'` 小（前缀更短），
+  # 于是起点被悄悄放大到 6 月——不报错，只是把半年的数当成 7 天（2026-12-15 实测 s04 撞上）
+  - id: bad_dt_short_literal
+    sql: select sum(media_revenue) from adadm.mid_media_monetize_1d where dt between '202606' and '20261212'
+    expect: [R6_DT]
+  - id: bad_dt_eq_short
+    sql: select sum(ad_cost) from adadm.mid_buy_convert_1d where dt = '2026121'
     expect: [R6_DT]
   - id: bad_no_db
     sql: select sum(ad_cost) from mid_buy_convert_1d where dt between '20261206' and '20261212'

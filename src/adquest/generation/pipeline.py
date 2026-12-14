@@ -23,6 +23,7 @@ from __future__ import annotations
 import json
 import re
 import time
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -38,6 +39,10 @@ from .validate import check_sql
 ROOT = Path(__file__).resolve().parents[3]
 DB = ROOT / "adquest.duckdb"
 MAX_ROWS = 100
+
+# 进度回调：`(kind, payload)`。服务化（阶段 7）用它做流式进度，
+# 走的都是**真实发生的步骤**（闸门、调模型、校验、执行），不是定时假吐几个字。
+EventHook = Callable[[str, dict], None]
 
 
 @dataclass
@@ -184,6 +189,20 @@ def _usage_line(replies: list) -> str:
     )
 
 
+def _emit(on_event: EventHook | None, kind: str, **data) -> None:
+    """吐一个进度事件。**回调自己炸了不能拖垮查询**：它是观测，不是主链路。
+
+    这也意味着「前端能看到几步」与「服务端跑到第几步」可能不一致——
+    但反过来（让渲染异常把一次取数打断）更不能接受。`eval/test_service.py` 有一条断言守着。
+    """
+    if on_event is None:
+        return
+    try:
+        on_event(kind, data)
+    except Exception:  # noqa: BLE001
+        pass
+
+
 def ask(
     question: str,
     con=None,
@@ -195,6 +214,7 @@ def ask(
     max_repairs: int | None = None,
     w_vec: float = 0.3,
     today: str | None = None,
+    on_event: EventHook | None = None,
 ) -> Answer:
     """一条问题走完，带受控自修复。
 
@@ -204,6 +224,8 @@ def ask(
 
     `today` 只给评测/回放用：默认读系统时钟（`timewin.system_today()`），
     传进来就能复现「数据到齐那天」和「数据没到那天」两种行为。
+
+    `on_event` 只做进度上报，默认不传时行为与之前完全一致（评测不受影响）。
     """
     t0 = time.perf_counter()
     own = con is None
@@ -216,6 +238,7 @@ def ask(
     as_of = timewin.data_as_of(con)
     start, end, days, note = timewin.resolve_window(question, as_of)
     window = {"as_of": as_of, "days": days, "start": start, "end": end, "note": note}
+    _emit(on_event, "window", **window)
 
     # 闸 -1：数据还没到。排在最前面的理由有两个，都不是「快」：
     #   ① 结论是确定的（库里没有这一天的分区），调模型只可能得到一段绕远的解释；
@@ -237,6 +260,8 @@ def ask(
             latency_ms=int((time.perf_counter() - t0) * 1000),
             usage="未调用模型（数据未到）",
         )
+        _emit(on_event, "gate", name="stale_today", blocked=[stale])
+        _emit(on_event, "done", decision="refuse", latency_ms=ans.latency_ms, n_rows=0)
         if own:
             con.close()
         return ans
@@ -244,6 +269,7 @@ def ask(
     ranked = searcher.search(question, 20, w_vec=w_vec)
     sel = select(question, ranked, units, schema)
     trace = {"candidates": [u.id for u in sel.units], "slots": [s.token for s in sel.slots]}
+    _emit(on_event, "select", candidates=trace["candidates"], slots=trace["slots"])
 
     # 闸 0：粒度可达性。判不过就不花钱调模型——结论是确定的，没必要让模型再答一遍
     blocked = blocked_reasons(sel, schema)
@@ -258,6 +284,9 @@ def ask(
             latency_ms=int((time.perf_counter() - t0) * 1000),
             usage="未调用模型（粒度校验拦截）",
         )
+        _emit(on_event, "gate", name="granularity", blocked=blocked,
+              suggest=ans.suggest)
+        _emit(on_event, "done", decision="refuse", latency_ms=ans.latency_ms, n_rows=0)
         if own:
             con.close()
         return ans
@@ -279,13 +308,23 @@ def ask(
             latency_ms=int((time.perf_counter() - t0) * 1000),
             usage="未调用模型（口径不明，先反问）",
         )
+        _emit(on_event, "clarify", slots=cl.slots(), reason=cl.reason(),
+              assume=cl.assume())
+        _emit(on_event, "done", decision="clarify", latency_ms=ans.latency_ms, n_rows=0)
         if own:
             con.close()
         return ans
 
+    # 对比类问法要两段日期（本期 + 等长的上期）。由代码算，不让模型推——
+    # 推出来的标签会整体错位一段，数还看着挺对。
+    compare = timewin.compare_window(question, start, end, days)
+    if compare:
+        trace["compare"] = compare
+        _emit(on_event, "compare", **compare)
     messages = [
         {"role": "system", "content": prompt.build_system(schema)},
-        {"role": "user", "content": prompt.build_user(question, sel, as_of, start, end, days, note)},
+        {"role": "user", "content": prompt.build_user(question, sel, as_of, start, end, days, note,
+                                                      compare=compare)},
     ]
     ans = Answer(question=question, decision="error", window=window, trace=trace)
     replies: list = []
@@ -293,6 +332,7 @@ def ask(
     used = 0
 
     for rd in range(budget + 1):
+        _emit(on_event, "generate", round=rd + 1, model=model)
         try:
             reply = llm.chat(messages, model=model)
         except llm.NeedsApproval:
@@ -302,6 +342,8 @@ def ask(
             ans.reason = f"模型调用失败：{e}"
             break
         replies.append(reply)
+        _emit(on_event, "reply", round=rd + 1, chars=len(reply.text),
+              latency_ms=reply.latency_ms, usage=reply.usage_line)
 
         try:
             obj = _extract_json(reply.text)
@@ -335,7 +377,15 @@ def ask(
 
         sql = str(obj["sql"]).strip().rstrip(";")
         ans.sql = sql
-        chk = check_sql(sql, schema, required_filters=_req_filters(sel, schema), question=question)
+        chk = check_sql(sql, schema, required_filters=_req_filters(sel, schema), question=question,
+                        window=(start, end), compare=compare)
+        # 通过后才把 SQL 推给前端：没过校验的 SQL 一旦露出去，
+        # 演示时最容易被当成「系统给的答案」截屏（拦下 ≠ 可以展示）。
+        if chk.ok:
+            _emit(on_event, "validate", round=rd + 1, ok=True, sql=sql, violations=[])
+        else:
+            _emit(on_event, "validate", round=rd + 1, ok=False, sql=sql,
+                  violations=[v.code for v in chk.violations])
 
         if not chk.ok:
             bad = chk.errors()
@@ -382,6 +432,7 @@ def ask(
             ans.reason = f"方言转换失败：{e}"
             break
 
+        _emit(on_event, "execute", round=rd + 1)
         try:
             cur = con.execute(ans.sql_duckdb)
             ans.columns = [d[0] for d in (cur.description or [])]
@@ -413,6 +464,8 @@ def ask(
     ans.latency_ms = int((time.perf_counter() - t0) * 1000)
     ans.usage = _usage_line(replies) if replies else "未调用模型"
     ans.trace = {**trace, "repairs": used, "attempts": ans.attempts}
+    _emit(on_event, "done", decision=ans.decision, latency_ms=ans.latency_ms,
+          n_rows=ans.n_rows, repairs=used)
     if own:
         con.close()
     return ans

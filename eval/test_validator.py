@@ -73,6 +73,34 @@ def main() -> int:
     print(f"gold 题库回归：{n - gfail}/{n} 条正解通过校验器"
           f"{'' if gfail == 0 else f'（{gfail} 条被拦，规则收得过紧）'}")
     fails += gfail
+
+    # 第三段：R19 窗口越界（2026-12-15 加）。这段必须显式传 window，因为反例集与 gold
+    # 回归都不传——R19 的判据是「窗口由代码算」，没有窗口就没有判据。
+    # 起因：s04 把 20261206 敲成 20260606（8 位、格式合法），7 天的数变成半年。
+    W = ("20261206", "20261212")
+    CMP = {"prev_start": "20261129", "prev_end": "20261205"}
+    r19 = [
+        ("窗口内（between 起点=终点）",
+         "select sum(ad_cost) from adadm.mid_buy_convert_1d where dt between '20261206' and '20261212'", None, True),
+        ("8 位但越界：20260606（s04 的真实错法）",
+         "select sum(ad_cost) from adadm.mid_buy_convert_1d where dt between '20260606' and '20261212'", None, False),
+        ("越界：窗口之后 20261213",
+         "select sum(ad_cost) from adadm.mid_buy_convert_1d where dt = '20261213'", None, False),
+        ("对比期上期允许出现",
+         "select sum(case when dt between '20261129' and '20261205' then ad_cost else 0 end) from adm_custom_disclose_ds"
+         .replace("adm_custom_disclose_ds", "adadm.mid_buy_convert_1d"), CMP, True),
+        ("未传窗口就不校（护栏：不能变成全局禁日期）",
+         "select sum(ad_cost) from adadm.mid_buy_convert_1d where dt between '20260606' and '20261212'", "skip", True),
+    ]
+    r19fail = 0
+    for desc, sql, cmp_, want in r19:
+        kw = {} if cmp_ == "skip" else {"window": W, "compare": cmp_}
+        got = check_sql(sql, schema, **kw)
+        if got.ok is not want:
+            r19fail += 1
+            print(f"✗ R19 {desc}：期望 {'放行' if want else '拦下'}，实得 {got.errors()}")
+    print(f"R19 窗口越界：{len(r19) - r19fail}/{len(r19)} 条符合预期")
+    fails += r19fail
     return 1 if fails else 0
 
 

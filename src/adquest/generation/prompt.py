@@ -181,14 +181,30 @@ def build_system(schema: dict) -> str:
 
 
 def build_user(question: str, sel: Selection, as_of: str, start: str, end: str, days: int,
-               window_note: str) -> str:
-    """动态部分：一问一变，放在最后。"""
+               window_note: str, compare: dict | None = None) -> str:
+    """动态部分：一问一变，放在最后。
+
+    `compare` 非空（对比类问法）时多给一段日期。**必须给**：
+    窗口只解析出一段，另一段模型只能自己推，而它推出来的标签会错位——
+    2026-12-15 实测把「11-30~12-06」标成「本周」、把真正的上周标成「上上周」。
+    数是对的、口径错一周，这种错业务方看不出来。
+    """
     lines = [
         f"问题：{question}",
         "",
         f"数据快照日：{as_of}（库里最大分区，所有「最近」都以此为基准）",
         f"窗口：最近 {days} 天 = {start}..{end}（已由代码算好，直接用这两个日期）",
         f"窗口依据：{window_note}",
+    ]
+    if compare:
+        lines += [
+            "",
+            f"对比：本期 {compare['start']}..{compare['end']}；"
+            f"上期 {compare['prev_start']}..{compare['prev_end']}（等长、紧挨着本期）",
+            "两段都要出现在 dt 条件里；列名必须能看出哪列是哪段（例如 xxx_cur / xxx_prev），"
+            "不得把上期写成本期，也不要拿残周（未过完的自然周）比完整周。",
+        ]
+    lines += [
         "",
         "检索候选（只是提示，不必全用；标注为「槽位」的必须落到 SQL 的 group by 或 where）：",
     ]
