@@ -279,6 +279,44 @@ def _hit_followup(q: str, schema: dict) -> Hit | None:
     )
 
 
+# 对账式质疑（2026-12-15 业务方原话触发）。
+# 「和 bi 跟我说的不一致」改之前落到 **refuse**，回的是「请提供 principle_id / industry_id /
+# 归因窗口」——业务方只会说「g1 那个包」，要他报 ID 等于把「你没说清」说成「我给不了」，
+# 与 5g 那五条承接型追问是同一种降级（坑 46）。
+# 正确出口是反问：对的是哪个数；默认重算并**附口径说明**——跟 BI 对不上，
+# 差异多半落在归因窗口与分母口径两处，而不是数算错。
+_DISPUTE_RE = re.compile(r"(跟|和|与|比)[^，。；]{0,12}(不一致|对不上|不一样|不符|不匹配)")
+_DISPUTE_OPTIONS = ("投放消耗", "买变比 / ROI", "合计 LTV")
+
+
+def _hit_dispute(q: str, schema: dict) -> Hit | None:
+    """对账式质疑：拿外面的数来对，但没说对哪个（「和 bi 跟我说的不一致」）。
+
+    先抹掉已点名的指标：「这周消耗和上周不一致」是完整句——它说清了对账的是消耗，
+    反问它等于打断一个说清楚了的人（同 `_hit_followup` 的判据）。
+    也刻意不认孤立的「不一致」：得带「跟 / 和 / 与 / 比」这个对照方，
+    否则「哪些包的数据不一致」这种要清单的完整问句会被反问掉。
+    """
+    sq = re.sub(r"\s+", "", q)
+    if len(sq) > _FOLLOW_MAX:
+        return None
+    if not _DISPUTE_RE.search(sq):
+        return None
+    if _strip_declared_names(sq, schema) != sq:
+        return None
+    have = {m.get("cn", "") for m in schema.get("metrics") or []}
+    opts = tuple(c for c in _DISPUTE_OPTIONS if c in have) or _DISPUTE_OPTIONS
+    return Hit(
+        slot="dispute",
+        word=sq[:10],
+        ask="这句是拿外面的数来对账——对的是哪个数？我按本层口径重算，并附口径说明",
+        default="默认按投放消耗、最近 7 天重算，并列出归因窗口与分母口径"
+                "（跟 BI 对不上，差异多半在这两处，不是数算错）",
+        options=opts,
+        accept="投放消耗",
+    )
+
+
 def _hit_jargon(q: str, schema: dict) -> Hit | None:
     """行话：一个词能落到两个以上算得出的指标（P2=B，反问答，不硬猜）。
 
@@ -426,7 +464,8 @@ def detect(question: str, sel: Selection | None, schema: dict, window: dict) -> 
     q = (question or "").strip()
     if not q:
         return Clarify()
-    hits = [h for h in (_hit_window(q, window), _hit_followup(q, schema), _hit_jargon(q, schema),
+    hits = [h for h in (_hit_window(q, window), _hit_dispute(q, schema),
+                        _hit_followup(q, schema), _hit_jargon(q, schema),
                         _hit_referent(q), _hit_metric(q, sel, schema),
                         _hit_entity(q), _hit_measure(q, schema)) if askable(h)]
     return Clarify(hits=hits)
