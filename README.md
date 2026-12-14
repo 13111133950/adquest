@@ -14,7 +14,7 @@
 
 一句话：**要证明的是「数仓的口径、权限、验收可以变成模型必须遵守的约束」，会写 SQL 只是副产品。**
 
-**当前状态（2026-12-14）**：地基（阶段 0–1）、Schema 检索（阶段 2）、受控生成（阶段 3）、受控自修复（阶段 4）已完成——22 表语义层、双方言 DDL 派生、跨引擎回归 7/7、语义层与 DDL 强一致校验 + 反向自测 11/11、Schema 召回 Recall@5 **0.991** / 全覆盖 **0.982**（[阶段 2 报告](docs/stage2-retrieval.md)）；端到端 10 条冒烟 × 3 次取多数：执行通过率 **1.000**、结果准确率 **1.000**、拒答正确率 **1.000**、端到端 **1.000**、稳定率 **1.000**（s08 的聚合粒度写进 prompt 硬规则第 4 条后首版即对；自修复开/关两档同分、触发 0 次），静态校验器 R1–R9 反例自测 **21/21**、比对器自测 **12/12**、修复器自测 **24/24**、语义层自测 **11/11**（[阶段 3 报告](docs/stage3-generation.md) / [阶段 4 报告](docs/stage4-repair.md)）。踩坑与口径沿革见 [坑台账](docs/pitfalls.md)。
+**当前状态（2026-12-14）**：地基（阶段 0–1）、Schema 检索（阶段 2）、受控生成（阶段 3）、受控自修复（阶段 4）已完成——22 表语义层、双方言 DDL 派生、跨引擎回归 7/7、语义层与 DDL 强一致校验 + 反向自测 11/11、Schema 召回 Recall@5 **0.991** / 全覆盖 **0.982**（[阶段 2 报告](docs/stage2-retrieval.md)）；端到端 **41 条** × 3 次取多数：执行通过率 **1.000**、结果准确率 **1.000**、拒答正确率 **1.000**、端到端 **1.000**、稳定率 **1.000**（自修复开/关两档同分、触发 0 次；硬题切片 10/10），静态校验器 R1–R10 反例自测 **27/27**、比对器自测 **16/16**、修复器自测 **24/24**、语义层自测 **11/11**（[阶段 3 报告](docs/stage3-generation.md) / [阶段 4 报告](docs/stage4-repair.md)）。踩坑与口径沿革见 [坑台账](docs/pitfalls.md)。
 
 未实现：结果自证与拒答话术（阶段 5）、评测体系（阶段 6）。详见[当前进度](#当前进度)与[架构总览](docs/architecture.md)。本 README 只把**已跑通的部分**写成既成事实。
 
@@ -35,9 +35,12 @@ uv run python scripts/check_naming.py   # 命名守卫：库 adadm + mid_/adm_/d
 uv run python index/build_index.py      # 阶段 2：建 Schema 检索索引（201 单元）+ 打印统计
 uv run python eval/make_queries.py      # 阶段 2：生成 111 条 Schema 召回评测集
 uv run python eval/schema_recall.py     # 阶段 2：跑 Recall@5 / MRR（门禁 0.90 / 0.70）
-uv run python eval/test_validator.py    # 阶段 3：静态校验器自测（21 条，秒级）
+uv run python eval/test_validator.py    # 阶段 3/4：静态校验器自测（27 条，秒级）
+uv run python eval/test_compare.py      # 阶段 3/4：比对器反向自测（16 条，含维度键剔除）
+uv run python eval/test_json.py         # 阶段 3/4：JSON 提取反向自测（9 条，围栏/双对象/截断）
 uv run python eval/test_repair.py       # 阶段 4：修复循环边界自测（stub 断言，24 条，不调模型）
-uv run python eval/run_stage3.py        # 阶段 3：端到端 10 条（调模型，约 ¥0.02）
+uv run python eval/run_stage3.py        # 阶段 3/4：端到端 41 条 ×3 次（调模型，约 ¥0.1；--repairs 0 为对照档）
+uv run python eval/hard_slice.py        # 阶段 4：硬题切片（10 条口径陷阱单独算）
 uv run python -m adquest.generation.pipeline "最近7天消耗是多少"   # 单条查询（需 PYTHONPATH=src）
 ```
 
@@ -69,7 +72,7 @@ adquest/
 ├── scripts/check_models.py   # 四角色配置校验 + 自测（同族裁判必被拦下）
 ├── scripts/check_naming.py   # 命名守卫：库名/表前缀/全限定，四处对齐
 ├── src/adquest/retrieval/    # 检索层：units（语义层→单元）/ bm25 / hybrid / embedding
-├── src/adquest/generation/   # 生成层：select（槽位+粒度可达）/ prompt（静态前缀）/ llm / validate（R1–R9）/ repair（修复循环）/ pipeline
+├── src/adquest/generation/   # 生成层：select（槽位+粒度可达）/ prompt（静态前缀）/ llm / validate（R1–R10）/ repair（修复循环）/ pipeline
 ├── index/build_index.py      # 建 Schema 检索索引（BM25）
 ├── index/build_vectors.py    # 建向量索引（本地 ollama，换模型必须 --force 全量重建）
 ├── eval/queries.yaml         # 111 条 Schema 召回评测集（template 99 + hard 12，均 synthetic）
@@ -79,8 +82,9 @@ adquest/
 ├── eval/run_stage3.py        # 阶段 3 评测：执行通过率 / 结果准确率 / 拒答正确率（同题 3 次取多数）
 ├── eval/test_compare.py      # 比对器反向自测（Decimal 当数值、舍入容差、计数严格，12 例）
 ├── eval/test_json.py         # JSON 提取反向自测（围栏 / 前缀 / 双对象 / 数组 / 截断，9 例）
-├── eval/bad_sql.yaml         # 静态校验反例集（7 good + 14 bad，覆盖 R1–R9）
+├── eval/bad_sql.yaml         # 静态校验反例集（11 good + 16 bad，覆盖 R1–R10）
 ├── eval/test_repair.py       # 修复循环边界自测（拒答不重试 / 无进展即停 / 只追加尾部）
+├── eval/hard_slice.py        # 硬题切片：hard:true 的题单独报分（口径陷阱不混进总分）
 ├── eval/test_validator.py    # 校验器自测（不调模型、不连库，秒级）
 ├── docs/architecture.md      # 架构总览：分层骨架（五层 + 横切知识库）、构建期/运行期全景、产物落盘、向量索引细节
 ├── docs/stage2-retrieval.md  # 阶段 2 报告：四档实测 + rerank 为何有害 + 已知缺口
@@ -207,8 +211,8 @@ adquest/
 | 0.5 分区与方言对齐 | **完成**（`dt` 分区、Hive/DuckDB 双方言 DDL 派生、7 条跨引擎回归） |
 | 1 语义层 | **完成**（表级 22 张 / 字段 184 个 / 指标 30 个；白名单 163、受限 16、PII 5；loader 与 DDL 强一致，反向自测 4/4） |
 | 2 Schema 检索 | **完成**（201 单元：171 字段 + 30 指标；BM25 0.955/0.949 → 混合 rrf 向量权重 0.3 达 **0.991/0.938**，全覆盖 0.982；rerank 实测有害，已决定不引入；缺口=维度槽位，归阶段 3） |
-| 3 受控生成 | **完成**（Qwen4-35B-A3B，thinking 默认关；端到端 10 条 ×3 次取多数：执行 0.875 / 准确 0.875 / 拒答 1.000 / 稳定率 1.000；静态校验 R1–R8 反例自测 19/19，比对器 12/12；缺口=无人审自修，归阶段 4） |
-| 4 校验与自修复 | **完成**（受控修复：只修 `invalid`/`error`、每轮全量复校、无进展即停、拒答不是入口；R9 封住「对原始列取 avg」这个逃逸口；最终 10 条 ×3 次两档均 **1.000**、修复 0 触发——分是**修入口**（prompt 第 4 条写死聚合粒度）拿到的，循环留作兜底；修复器自测 24/24，校验器 R1–R9 21/21） |
+| 3 受控生成 | **完成**（Qwen4-35B-A3B，thinking 默认关；当天口径：端到端 10 条 ×3 次取多数 → 执行 0.875 / 准确 0.875 / 拒答 1.000 / 稳定率 1.000；静态校验 R1–R8 反例自测 19/19；缺口=无人审自修，归阶段 4 —— 阶段 4 已把它扩到 41 条、R1–R10） |
+| 4 校验与自修复 | **完成**（受控修复：只修 `invalid`/`error`、每轮全量复校、无进展即停、拒答不是入口；题库 10 → **41 条**（33 SQL + 8 该拒，含 10 条 hard）；扩题当场抓出 5 处规则/尺子缺陷（单日求和误拦、派生列误拦、跨天累计漏判、槽位把指标名里的维度词当分组、int 型 `*_id` 被当数值），全部修在规则侧；最终 41 条 ×3 次两档均 **1.000**、稳定率 1.000、修复 0 触发；校验器 27/27、比对器 16/16、修复器 24/24） |
 | 5 结果自证与拒答 | 待做 |
 | 6 评测体系 | 待做（40 条题 + 双指标 + 门禁；出题 DeepSeek-v4-pro 异族，裁判双裁换序 + kappa ≥0.6） |
 | 7 服务化 | 待做 |

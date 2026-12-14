@@ -61,6 +61,32 @@ entries:
   - id: bad_uv_across_days
     sql: select sum(show_uv) from adadm.mid_media_monetize_1d where dt between '20261206' and '20261212'
     expect: [R7_ADDITIVE]
+  - id: bad_dau_across_days
+    sql: select sum(dau) from adadm.mid_traffic_1d where dt between '20261206' and '20261212'
+    expect: [R7_ADDITIVE]
+  # 单日例外（阶段 4 扩题才发现）：不可加是「跨天」的问题，同一天内按维度 sum 是正确口径。
+  # 旧规则只看「有没有 group by dt」，把「昨天日活」这类题一律判违规 → 拒答正确问题。
+  - id: good_dau_single_day
+    sql: select sum(dau) from adadm.mid_traffic_1d where dt = '20261212'
+  - id: good_dau_single_day_in
+    sql: select sum(dau) from adadm.mid_traffic_1d where dt in ('20261212')
+  - id: good_dau_one_day_range
+    sql: select sum(dau) from adadm.mid_traffic_1d where dt between '20261212' and '20261212'
+  # 派生列不再受不可加约束（阶段 4 扩题实测的两次误判）：内层按 (dt, 渠道) 汇总后，
+  # 外层 avg/sum 处理的是「单日值」，与物理列同名也不算违规。
+  - id: good_subquery_avg_derived
+    sql: >
+      select channel, round(avg(dau), 0) as v from (
+        select dt, channel, sum(dau) as dau from adadm.mid_traffic_1d
+        where dt between '20261206' and '20261212' group by dt, channel) t
+      group by channel order by v desc
+  - id: bad_dedup_accum
+    # 先按天汇总、跨天再 sum：能过 R7、能跑通，但去重用户被重复计数（7 天累计需用户明细）
+    sql: >
+      select sum(daily_new_uv) from (
+        select dt, sum(new_uv) as daily_new_uv from adadm.mid_traffic_1d
+        where dt between '20261206' and '20261212' group by dt) t
+    expect: [R10_DEDUP_ACCUM]
   - id: bad_syntax
     sql: select from where group by
     expect: [R1_PARSE]

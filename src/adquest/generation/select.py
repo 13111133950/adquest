@@ -68,8 +68,27 @@ class Selection:
         return out
 
 
+def _strip_declared_names(question: str, schema: dict) -> str:
+    """把问法里**已经属于某个指标/字段中文名**的片段抹掉，再做维度词匹配。
+
+    为什么：指标名里常常自带维度词。「政策结算金额」含「政策」，「广告位展示量」含「广告位」。
+    不抹掉就会出现「用户没要求分组，代码替他分组」——阶段 4 扩题实测：
+    问「最近7天政策结算金额」，槽位把「政策」当成「按政策看」，硬塞 `group by policy_id`，
+    一条正确题被判错。方向是**答非所问**，比拒答更难发现（数看着都对，只是多了一列维度）。
+    抹成占位符而不是删空：避免前后文拼出新词（「…政策」+「结算…」）。
+    """
+    names = {m.get("cn", "") for m in schema["metrics"]}
+    names |= {c.get("cn", "") for t in schema["tables"] for c in t["columns"]}
+    q = question or ""
+    for n in sorted((x for x in names if len(x) >= 2), key=len, reverse=True):
+        if n in q:
+            q = q.replace(n, "\u3000")
+    return q
+
+
 def detect_slots(question: str, schema: dict) -> list[Slot]:
     dims = [t for t in schema["tables"] if t.get("layer") == "dim"]
+    question = _strip_declared_names(question, schema)
     hits: list[Slot] = []
     for t in dims:
         for c in t["columns"]:

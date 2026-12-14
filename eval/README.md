@@ -13,11 +13,12 @@
 | 1 模型配置 | 四角色配置断言 | `scripts/check_models.py --selftest` | **6**（5 类破坏 + 原始） | 手写 | ✅ |
 | 2 Schema 检索 | 召回题库 | `eval/queries.yaml` | **111**（template 99 + hard 12） | **脚本从 30 指标反推**（synthetic） | ✅ |
 | 2 Schema 检索 | L2 组合可达（不是独立文件） | `eval/schema_recall.py` 默认输出 | 参与判定 **32** 条（multi 30 + single 2） | 由 gold + `metrics.yaml` 的 `grains` 推导 | ✅ |
-| 3 受控生成 | 端到端冒烟集（带 gold SQL） | `eval/gold_sql.yaml` + `eval/run_stage3.py` | **10**（8 SQL + 2 该拒） | 手写，synthetic | ✅ |
-| 3/4 静态校验 | 校验器反例集 | `eval/bad_sql.yaml` + `eval/test_validator.py` | **21**（7 good + 14 bad，覆盖 R1–R9） | 手写，每条对应一类真实错法 | ✅ |
+| 3/4 端到端 | 端到端题库（带 gold SQL） | `eval/gold_sql.yaml` + `eval/run_stage3.py` | **41**（33 SQL + 8 该拒；其中 10 条标 `hard`） | 手写，synthetic（阶段 4 由 10 条扩到 41） | ✅ |
+| 3/4 静态校验 | 校验器反例集 | `eval/bad_sql.yaml` + `eval/test_validator.py` | **27**（11 good + 16 bad，覆盖 R1–R10） | 手写，每条对应一类真实错法 | ✅ |
 | 4 自修复 | 修复循环边界自测 | `eval/test_repair.py` | **24**（拒答不重试 / 无进展即停 / 只追加尾部 / 不含 gold） | 手写，stub 替身，不调模型不连库 | ✅ |
-| 4 自修复 | 两档对照结果 | `build/eval_stage4_norepair.json` / `build/eval_stage4.json` | 10 条 × 3 次 × 2 档 | `run_stage3.py --repairs 0/2` | ⬜（`build/` 不入库） |
-| 3 结果比对 | 比对器反向自测 | `eval/test_compare.py` | **12**（Decimal 当数值 / 舍入容差 / 计数严格 / 形态宽松 / gold 无数值判错） | 手写，每条对应一类「尺子会错的方向」 | ✅ |
+| 4 自修复 | 两档对照结果 | `build/eval_stage4_norepair.json` / `build/eval_stage4.json` | 41 条 × 3 次 × 2 档 | `run_stage3.py --repairs 0/2` | ⬜（`build/` 不入库） |
+| 4 硬题切片 | 口径陷阱单独报分 | `eval/hard_slice.py` + 上面两个 json | **10** 条（`hard: true`：单日求和 / 去重列日均 / 双曝光口径 / 宽表取最新 / 窗口对比与显式窗口） | 由题库 `hard` 标记切片，不另建题库 | ✅ |
+| 3/4 结果比对 | 比对器反向自测 | `eval/test_compare.py` | **16**（Decimal 当数值 / 舍入容差 / 计数严格 / 形态宽松 / gold 无数值判错 / 维度键 `*_id` 剔除） | 手写，每条对应一类「尺子会错的方向」 | ✅ |
 | 3 输出容错 | JSON 提取反向自测 | `eval/test_json.py` | **9**（围栏 / 前缀 / 双对象 / 数组 / 截断） | 手写 | ✅ |
 | 5 自证与拒答 | 拒答集 | `eval/refusal.yaml` | 待建 | pii / 未暴露表 / 粒度不可达 三类 | ⬜ |
 | 6 评测体系 | 真实问法 | `eval/real_queries.yaml` | 待建，**real ≥60%** | **用户口述业务原话** | ⬜ |
@@ -57,7 +58,7 @@ type = single 80 / multi 30 / ambiguous 1；gold_mode = all 99 / any 12。
 |---|---|---|---|
 | L1 检索 | 该召回的单元进没进 Top-K | 找对了能不能算 | Recall@5 0.991 / 全覆盖@5 0.982 |
 | L2 组合 | 「指标 × 维度」在语义层声明上成不成立 | SQL 写得对不对 | 可达率 = **0.406**（32 条参与） |
-| L3 端到端 | 真跑出数、结果对、该拒的拒了 | 分母够不够大 | **1.000**（10 条冒烟 × 3 次取多数；自修复开/关同分、触发 0 次；稳定率 1.000） |
+| L3 端到端 | 真跑出数、结果对、该拒的拒了 | 分母够不够大 | **1.000**（**41 条** × 3 次取多数；自修复开/关同分、触发 0 次；稳定率 1.000；硬题切片 10/10） |
 
 三条规矩：
 

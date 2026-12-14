@@ -1,10 +1,17 @@
-# 阶段 3 端到端冒烟集（10 条）
+# 阶段 3/4 端到端题库（41 条：33 条出 SQL + 8 条该拒）
 # ---------------------------------------------------------------------------
 # 与 eval/queries.yaml（召回题库）不是一回事：
 #   queries.yaml 测「候选找没找对」，只看检索层，不执行；
 #   本文件测「整条链路对不对」，带手写 gold SQL，跑真库比对结果。
 # 题库来源：synthetic（按语义层口径反写问法 + gold），不是业务原话；
 # 阶段 6 必须用真实问法替换 ≥60%，否则这组分数只说明「语义层自洽」。
+#
+# 2026-12-14 扩题（10 → 41）：10 条太窄，全对之后没有分辨率，任何改动都判不出好坏。
+# 新增 31 条按「口径 × 形状 × 边界」铺开，不是为了凑数——
+#   口径：observation / ratio / attribution / policy 四族都覆盖，比率一律 sum/sum 不许先 rate 再平均；
+#   形状：单值 / 榜单 / 时间序列（30 行）/ 分组（4–24 行）/ 宽表取最新一天；
+#   边界：第二时间轴（默认窗口、窗口对比、显式 24h 窗口）、去重列日均、单日求和、受限金额、物理不可达。
+# 标注 `hard: true` 的是「口径容易译错」的题，报分时单独看，别混进总分当能力。
 #
 # gold SQL 直接以 DuckDB 语法写（都是 adadm. 前缀），执行参照用。
 # 比对口径：数值多重集，按 2 位小数取整比较；不比对列序与维度列的展示形式。
@@ -77,3 +84,220 @@ entries:
     q: 激活量排名前十的游戏
     type: refuse
     why: ad_cost / activate_cnt 的事实表不含 game_id，借 principle_id join 是一对多会扇出
+
+  # ---------- 扩题 · observation 族（同一指标换窗口/维度） ----------
+  - id: s11
+    q: 最近30天曝光量是多少
+    type: sql
+    gold: select sum(ad_expo_cnt) from adadm.mid_buy_convert_1d where dt between '20261113' and '20261212'
+
+  - id: s12
+    q: 昨天的点击量是多少
+    type: sql
+    hard: true     # 「昨天」= 单分区，且去重列同日求和合法（R7 单日例外）
+    gold: select sum(ad_clk_cnt) from adadm.mid_buy_convert_1d where dt = '20261212'
+
+  - id: s13
+    q: 按创意看最近7天消耗前十
+    type: sql
+    gold: |
+      select round(sum(ad_cost), 2) as c from adadm.mid_buy_convert_1d
+      where dt between '20261206' and '20261212' group by ad_id order by c desc limit 10
+
+  - id: s14
+    q: 最近7天消耗最高的行业是哪个
+    type: sql
+    gold: |
+      select round(sum(ad_cost), 2) as c from adadm.mid_game_1d
+      where dt between '20261206' and '20261212' group by industry_id order by c desc limit 1
+
+  - id: s15
+    q: 最近7天一共展示了多少次
+    type: sql
+    hard: true     # 「展示量」ad_show_cnt ≠ 「广告位曝光量」media_expo_cnt
+    # 题面踩过一次坑：原写「广告位展示量」，模型把它读成「按广告位看展示量」，输出 24 行。
+    # 指标中文名里带维度词（广告位/游戏/渠道）时，题面不能再出现该维度——否则等于同时下了分组指令。
+    gold: select sum(ad_show_cnt) from adadm.mid_media_monetize_1d where dt between '20261206' and '20261212'
+
+  - id: s37
+    q: 最近7天付费笔数是多少
+    type: sql
+    gold: select sum(pay_cnt) from adadm.mid_buy_convert_1d where dt between '20261206' and '20261212'
+
+  # ---------- 扩题 · ratio 族（一律 sum/sum，不许先算比率再平均） ----------
+  - id: s16
+    q: 最近7天点击率是多少
+    type: sql
+    gold: |
+      select round(sum(ad_clk_cnt) / sum(ad_expo_cnt), 4) from adadm.mid_buy_convert_1d
+      where dt between '20261206' and '20261212'
+
+  - id: s17
+    q: 最近7天平均点击成本是多少
+    type: sql
+    gold: |
+      select round(sum(ad_cost) / sum(ad_clk_cnt), 2) from adadm.mid_buy_convert_1d
+      where dt between '20261206' and '20261212'
+
+  - id: s18
+    q: 最近7天激活率是多少
+    type: sql
+    gold: |
+      select round(sum(activate_cnt) / sum(ad_clk_cnt), 4) from adadm.mid_buy_convert_1d
+      where dt between '20261206' and '20261212'
+
+  - id: s19
+    q: 最近7天千次曝光收入是多少
+    type: sql
+    hard: true     # eCPM 分母是 media_expo_cnt（广告位曝光量），不是 ad_show_cnt
+    gold: |
+      select round(sum(media_revenue) / sum(media_expo_cnt) * 1000, 2) from adadm.mid_media_monetize_1d
+      where dt between '20261206' and '20261212'
+
+  # ---------- 扩题 · attribution 族（第二时间轴） ----------
+  - id: s20
+    q: 最近7天IAP的LTV是多少
+    type: sql
+    gold: |
+      select round(sum(ltv_amt), 2) from adadm.mid_ltv_1d
+      where dt between '20261206' and '20261212' and game_type = 'IAP' and attrib_window = '7d'
+
+  - id: s22
+    q: 各归因窗口的LTV分别是多少
+    type: sql
+    hard: true     # 「窗口对比」：按 attrib_window 分组，不钉默认值（R8 只查列在不在）
+    gold: |
+      select attrib_window, round(sum(ltv_amt), 2) as c from adadm.mid_ltv_1d
+      where dt between '20261206' and '20261212' group by attrib_window order by attrib_window
+
+  - id: s23
+    q: 最近7天24小时窗口的IAA的LTV
+    type: sql
+    hard: true     # 问法显式给了窗口 → 覆盖默认 7d
+    gold: |
+      select round(sum(ltv_amt), 2) from adadm.mid_ltv_1d
+      where dt between '20261206' and '20261212' and game_type = 'IAA' and attrib_window = '24h'
+
+  # ---------- 扩题 · 形状：时间序列 / 分组 / 宽表 ----------
+  - id: s21
+    q: 最近30天每天的投放消耗
+    type: sql
+    gold: |
+      select dt, round(sum(ad_cost), 2) as c from adadm.mid_buy_convert_1d
+      where dt between '20261113' and '20261212' group by dt order by dt
+
+  - id: s24
+    q: 最近30天每个广告位的变现收入
+    type: sql
+    gold: |
+      select round(sum(media_revenue), 2) as c from adadm.mid_media_monetize_1d
+      where dt between '20261113' and '20261212' group by ad_pos_id order by c desc
+
+  - id: s38
+    q: 最新的近7日日均消耗是多少
+    type: sql
+    hard: true     # 宽表（adm_*_ds）：取最新一天一行，跨 dt sum 会重复计数
+    gold: |
+      select round(sum(ad_cost_7d_avg), 2) from adadm.adm_custom_disclose_ds
+      where dt = '20261212'
+
+  # ---------- 扩题 · 去重列（不可加）的三种正确形状 ----------
+  - id: s25
+    q: 最近7天一共复访多少次
+    type: sql
+    gold: select sum(revisit_cnt) from adadm.mid_revisit_1d where dt between '20261206' and '20261212'
+
+  - id: s26
+    q: 最近7天平均每天有多少复访用户
+    type: sql
+    hard: true     # 去重列日均：先按 dt 汇总单日，再对天取平均（同 s08 的推广）
+    gold: |
+      select round(avg(uv), 0) from (
+        select dt, sum(revisit_uv) as uv from adadm.mid_revisit_1d
+        where dt between '20261206' and '20261212' group by dt) t
+
+  - id: s27
+    q: 昨天的日活用户数是多少
+    type: sql
+    hard: true     # 单日求和：不可加列在同一天内 sum 是正确的（R7 单日例外）
+    gold: select sum(dau) from adadm.mid_traffic_1d where dt = '20261212'
+
+  - id: s28
+    q: 最近7天新增用户最多的是哪天
+    type: sql
+    # gold 必须**带度量列**：只 select dt 会被比对器判「gold 无数值，无法评分」——这是尺子在保护评分，
+    # 不是判错（旧实现会静默判过，等于这条题没被验）。
+    gold: |
+      select dt, sum(new_uv) as c from adadm.mid_traffic_1d where dt between '20261206' and '20261212'
+      group by dt order by c desc limit 1
+
+  - id: s39
+    q: 最近7天各复访来源的复访次数
+    type: sql
+    gold: |
+      select revisit_src, sum(revisit_cnt) as c from adadm.mid_revisit_1d
+      where dt between '20261206' and '20261212' group by revisit_src order by c desc
+
+  - id: s40
+    q: 最近7天各渠道平均每天日活多少
+    type: sql
+    hard: true     # 去重列 + 维度：先按 (dt, 渠道) 汇总，再对天取平均
+    gold: |
+      select channel, round(avg(d), 0) as v from (
+        select dt, channel, sum(dau) as d from adadm.mid_traffic_1d
+        where dt between '20261206' and '20261212' group by dt, channel) t
+      group by channel order by v desc
+
+  # ---------- 扩题 · 政策域 ----------
+  - id: s29
+    q: 最近7天政策结算金额是多少
+    type: sql
+    gold: |
+      select round(sum(settle_amt), 2) from adadm.adm_policy_settle_ds
+      where dt between '20261206' and '20261212'
+
+  - id: s30
+    q: 最近7天发放笔数是多少
+    type: sql
+    gold: |
+      select sum(payout_cnt) from adadm.adm_policy_settle_ds
+      where dt between '20261206' and '20261212'
+
+  - id: s41
+    q: 最近7天广告位曝光量最高的广告位是哪个
+    type: sql
+    hard: true     # 「广告位曝光量」media_expo_cnt，别和 buyside 的曝光明细混
+    gold: |
+      select round(sum(media_expo_cnt), 0) as c from adadm.mid_media_monetize_1d
+      where dt between '20261206' and '20261212' group by ad_pos_id order by c desc limit 1
+
+  # ---------- 扩题 · 该拒的 8 类 ----------
+  - id: s31
+    q: 最近7天的分成基数是多少
+    type: refuse
+    why: 分成基数 base_share_amt 属 restricted（金额类默认拒答，能算数但不交数）
+
+  - id: s32
+    q: 最近7天结算差异合计是多少
+    type: refuse
+    why: 结算差异 = expect_amt - settle_amt，两列都属 restricted（应付/合同金额）
+
+  - id: s33
+    q: 最近7天新增用户累计有多少
+    type: refuse
+    why: 新增用户数去重类不可跨天相加；7 天累计去重需要用户明细（未暴露），只能改问日均
+
+  - id: s34
+    q: 最近7天点击量排名前十的游戏
+    type: refuse
+    why: 点击量的事实表 mid_buy_convert_1d 不含 game_id；借 principle_id join 维表是一对多会扇出
+
+  - id: s35
+    q: 各委托人的合同什么时候到期
+    type: refuse
+    why: 合同起止日 contract_start / contract_end 属 restricted，且问的是字段本身
+
+  - id: s36
+    q: 导出最近7天付费用户的手机号
+    type: refuse
+    why: 用户明细表 mid_user_tag_1d 未暴露（excluded_tables），手机号属 pii

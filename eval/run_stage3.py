@@ -42,11 +42,36 @@ REL_TOL = 1e-5  # 相对容差：1e6 量级允许 ±10，够覆盖 round(...,0) 
 ABS_TOL = 1e-9  # 只在 0 附近兜底，防止绝对容差把比率类指标放得太松
 
 
-def _flat(rows) -> list[float]:
-    """把结果行压平成一维数值列表（跨列序、忽略维度列与 NULL）。"""
+def _is_dim_col(name) -> bool:
+    """维度键列：分区键与 `*_id`。它们**不参与评分**。
+
+    「忽略维度列」这句写在旧 docstring 里，实现却只忽略了「非数值列」——
+    于是 int 型维度键漏了进来。阶段 4 扩题实测：问「消耗最高的行业是哪个」，
+    模型答 `(industry_id=1, 585756.38)`、gold 只有 `585756.38`，数值个数 1 vs 2 判错。
+    正确答案被判错，比错答案被判对更难发现（成绩偏低，容易被当成模型不行）。
+    """
+    n = str(name).lower()
+    return n == "dt" or n.endswith("_id")
+
+
+def _value_idx(cols) -> list[int] | None:
+    if cols is None:
+        return None
+    return [i for i, c in enumerate(cols) if not _is_dim_col(c)]
+
+
+def _flat(rows, cols=None) -> list[float]:
+    """把结果行压平成一维数值列表（跨列序、忽略维度键列与 NULL）。
+
+    `cols` 给定时按列名剔除维度键（`dt` / `*_id`）；不给则退化为「所有数值都算」——
+    老调用方（自测）保持原语义。
+    """
+    idx = _value_idx(cols)
     out: list[float] = []
     for r in rows:
-        for v in r:
+        for i, v in enumerate(r):
+            if idx is not None and i not in idx:
+                continue
             if v is None or isinstance(v, bool):
                 continue
             if isinstance(v, (int, float)):
@@ -56,13 +81,14 @@ def _flat(rows) -> list[float]:
     return out
 
 
-def _match(ans_rows, gold_rows) -> tuple[bool, str]:
+def _match(ans_rows, gold_rows, ans_cols=None, gold_cols=None) -> tuple[bool, str]:
     """逐值容差匹配。返回 (是否一致, 差异说明)。
 
     必须**双向一一匹配**（数量相等 + 每个 gold 值都能找到一个未用的答案值）：
     旧实现允许答案多出数值，会把「多带一列错聚合」的答案放过。
+    维度键列（`dt` / `*_id`）两侧都剔除——「哪个/排名」题答 id 或不答 id 都不该判错。
     """
-    g, a = _flat(gold_rows), _flat(ans_rows)
+    g, a = _flat(gold_rows, gold_cols), _flat(ans_rows, ans_cols)
     if not g:
         # 不静默放过：gold 没有度量列时这条题根本没被验，判过等于把缺口藏进分数里
         return False, "gold 无数值，该条无法评分（gold SQL 必须带度量列）"
@@ -89,9 +115,11 @@ def _run_entry(con, schema, e: dict, model: str, repairs: int = 2) -> dict:
     阶段 4 的收益只能用这一档做基线，不能拿「阶段 3 的历史数字」比——
     那批数字一半没被真比过（见 _match 的注释）。
     """
-    gold_rows = []
+    gold_rows, gold_cols = [], []
     if e.get("gold"):
-        gold_rows = [list(r) for r in con.execute(e["gold"]).fetchall()]
+        cur = con.execute(e["gold"])
+        gold_cols = [d[0] for d in (cur.description or [])]
+        gold_rows = [list(r) for r in cur.fetchall()]
 
     ans = ask(str(e["q"]), con=con, schema=schema, model=model, max_repairs=repairs)
 
@@ -103,7 +131,7 @@ def _run_entry(con, schema, e: dict, model: str, repairs: int = 2) -> dict:
             note = f"应拒答，实际 {ans.decision}"
     else:
         exec_ok = ans.decision == "sql"
-        acc, note = _match(ans.rows, gold_rows) if exec_ok else (False, "")
+        acc, note = _match(ans.rows, gold_rows, ans.columns, gold_cols) if exec_ok else (False, "")
         ok = exec_ok and bool(acc)
         if not exec_ok:
             note = f"应出 SQL，实际 {ans.decision}：{ans.reason[:120]}"

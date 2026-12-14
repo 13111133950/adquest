@@ -32,6 +32,24 @@ BANNED = [
 ]
 DT_RE = re.compile(r"\bdt\b\s*(?:between|>=|<=|>|<|=|\bin\b)", re.I)
 DATE8_RE = re.compile(r"'(20\d{6})'")
+# 单日谓词：dt = 'YYYYMMDD' / dt between 'X' and 'X' / dt in ('YYYYMMDD')
+_ONE_DAY_EQ = re.compile(r"\bdt\b\s*=\s*'(20\d{6})'", re.I)
+_ONE_DAY_RANGE = re.compile(r"\bdt\b\s+between\s+'(20\d{6})'\s+and\s+'(20\d{6})'", re.I)
+_ONE_DAY_IN = re.compile(r"\bdt\b\s+in\s*\(\s*'(20\d{6})'\s*\)", re.I)
+
+
+def _single_day(sql: str) -> bool:
+    """这条 SQL 是否被钉在**单个分区**上。
+
+    为什么需要：去重类列（dau / show_uv）不可加是「跨天」的问题，不是「同一天内跨维度」的问题。
+    阶段 4 扩题时 `sum(dau) where dt = '20261212'`（昨天日活）被 R7 误拦——它同一天内求和是
+    正确的（指标口径本身就是 sum over 维度）。只看「有没有 group by dt」就会漏掉这一类，
+    于是把正确答案判成违规；这类误判的方向是**让系统更保守**，但代价是拒答正确问题。
+    """
+    for m in _ONE_DAY_RANGE.finditer(sql):
+        if m.group(1) == m.group(2):
+            return True
+    return bool(_ONE_DAY_EQ.search(sql) or _ONE_DAY_IN.search(sql))
 
 
 @dataclass
@@ -147,10 +165,28 @@ def check_sql(sql: str, schema: dict, whitelist: dict | None = None, denylist: d
             sel = sel.find_ancestor(exp.Select)
         return False
 
+    def _on_physical_table(node) -> bool:
+        """这个聚合是不是直接作用在物理表上（而不是作用在子查询的派生列上）。
+
+        为什么必须区分：可加性是**物理列**的属性。子查询里 `sum(show_uv) as dau` 之后，
+        外层的 `avg(dau)` / `sum(dau)` 处理的是单日值，不再受不可加约束。
+        阶段 4 扩题时实测到两次误判，都是这一条没区分：
+          · s40 模型写 `avg(dau)`（内层已按 dt,渠道 汇总）被 R9 拦；
+          · 只看列名就分不清「物理 show_uv」与「别名 show_uv」。
+        """
+        sel = node.find_ancestor(exp.Select)
+        if sel is None:
+            return False
+        frm = sel.args.get("from") or sel.args.get("from_")
+        src = frm.this if frm is not None else None
+        return isinstance(src, exp.Table)
+
     for agg in tree.find_all(exp.Sum):
+        if not _on_physical_table(agg):
+            continue
         names = {c.name for c in agg.find_all(exp.Column)}
         hit = names & additive_false
-        if hit and not _grouped_by_dt(agg):
+        if hit and not (_grouped_by_dt(agg) or _single_day(sql)):
             out.violations.append(
                 Violation(
                     "R7_ADDITIVE",
@@ -178,7 +214,7 @@ def check_sql(sql: str, schema: dict, whitelist: dict | None = None, denylist: d
     # 根因不是模型乱写，是**提示本身给错了方向**：avg(原始列) 不等于「日均」，
     # 它把广告位×游戏一起平均掉了。日均必须是「先把每天按维度 sum 成单日值，再对天取 avg」。
     for node in tree.walk():
-        if not isinstance(node, (exp.Avg, exp.Max, exp.Min)):
+        if not isinstance(node, (exp.Avg, exp.Max, exp.Min)) or not _on_physical_table(node):
             continue
         names = {c.name for c in node.find_all(exp.Column)}
         hit = names & additive_false
@@ -190,6 +226,32 @@ def check_sql(sql: str, schema: dict, whitelist: dict | None = None, denylist: d
                     f"该指标按 dt×维度 存行，须先 group by dt 汇总成单日值，外层再取日均/极值",
                 )
             )
+
+    # R10 跨天累计去重列：`sum(daily_uv)` —— 先按 dt 汇总、外层再 sum。
+    # 来由（阶段 4 扩题）：问「最近7天新增用户累计」，模型写
+    #   select sum(daily_new_uv) from (select dt, sum(new_uv) daily_new_uv ... group by dt) t
+    # 它能过 R7（内层按 dt 分组）、能跑通，但把 7 天的去重用户相加 = 重复计数，
+    # 与「跨天直接 sum」是同一个错的两种写法。7 天累计去重需要用户明细，本层没有 → 只能拒答。
+    derived_from_dedup: set[str] = set()
+    for a in tree.find_all(exp.Alias):
+        inner = a.this
+        if isinstance(inner, exp.Sum) and ({c.name for c in inner.find_all(exp.Column)} & additive_false):
+            derived_from_dedup.add(a.alias)
+    if derived_from_dedup:
+        for agg in tree.find_all(exp.Sum):
+            # 跳过「定义这个别名的那个 sum」本身，否则 sum(show_uv) as show_uv 会自己命中自己
+            if isinstance(agg.parent, exp.Alias) and agg.parent.alias in derived_from_dedup:
+                continue
+            names = {c.name for c in agg.find_all(exp.Column)}
+            hit = names & derived_from_dedup
+            if hit:
+                out.violations.append(
+                    Violation(
+                        "R10_DEDUP_ACCUM",
+                        f"{sorted(hit)} 是去重列的按天汇总，跨天再 sum 会重复计数；"
+                        f"累计去重需要用户明细，本层没有 → 改问日均，或拒答说明缺明细",
+                    )
+                )
 
     # 去重：同一字段在 select 与 group by 里各出现一次，报两遍是噪音
     seen: set[tuple[str, str]] = set()

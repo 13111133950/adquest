@@ -24,7 +24,7 @@ sys.path.insert(0, str(ROOT / "eval"))
 
 from run_stage3 import _flat, _match  # noqa: E402
 
-# (名称, 答案行, gold 行, 期望是否一致)
+# (名称, 答案行, gold 行, 期望是否一致[, 答案列名, gold 列名])
 CASES = [
     (
         "Decimal 与 float 同值（金额列的真实形态）",
@@ -92,13 +92,48 @@ CASES = [
         [[Decimal("5.00")]],
         True,
     ),
+    # ---- 维度键列不参与评分（阶段 4 扩题实测：s14 正确答案被判错）----
+    (
+        "答案多带 industry_id、gold 只给度量 → 仍算对（维度键列剔除）",
+        [[1, Decimal("585756.38")]],
+        [[Decimal("585756.38")]],
+        True,
+        ["industry_id", "industry_cost"],
+        ["c"],
+    ),
+    (
+        "两侧都带 id（同 id 同值）→ 算对",
+        [[1, Decimal("585756.38")]],
+        [[1, Decimal("585756.38")]],
+        True,
+        ["industry_id", "c"],
+        ["industry_id", "c"],
+    ),
+    (
+        "剔除维度键后度量仍不符 → 判错（剔列不许把错答案放过）",
+        [[1, Decimal("777777.00")]],
+        [[Decimal("585756.38")]],
+        False,
+        ["industry_id", "industry_cost"],
+        ["c"],
+    ),
+    (
+        "gold 只有维度键、没有度量 → 判错并说明（不许静默判过）",
+        [[1]],
+        [[1]],
+        False,
+        ["industry_id"],
+        ["industry_id"],
+    ),
 ]
 
 
 def main() -> int:
     ok = 0
-    for name, ans_rows, gold_rows, want in CASES:
-        got, note = _match(ans_rows, gold_rows)
+    for case in CASES:
+        name, ans_rows, gold_rows, want = case[:4]
+        acols, gcols = (case[4], case[5]) if len(case) > 4 else (None, None)
+        got, note = _match(ans_rows, gold_rows, acols, gcols)
         good = got == want
         ok += good
         print(f"{'OK ' if good else 'FAIL'} {name}")
