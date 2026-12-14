@@ -14,6 +14,9 @@
   4. 一个别名挂两个指标（检索会同时召回，谁也说不清该用哪个）
   5. 指标缺 grains（不知道能按什么维度算）
   6. grains 多写了表里没有的维度（会生成跑不通的 SQL）
+  7. 第二时间轴不表态（LTV 同时按 dt 与 attrib_window 切分，不声明就把多窗口相加）
+  8. 默认过滤写了表里没有的列（照样是「声明与物理不符」）
+  9. 默认过滤去钉分组维度（该用 grains，不是默认值）
 
 用法：python scripts/test_loader.py
 """
@@ -45,6 +48,11 @@ METRIC_CASES = [
     ("指标缺 grains", lambda s: s.replace("    grains: [ad, group, principle]\n", "", 1)),
     ("grains 多写维度", lambda s: s.replace(
         "    grains: [ad, group, principle]", "    grains: [ad, group, principle, game]", 1)),
+    ("多时间轴未表态", lambda s: s.replace("    default_filters: {attrib_window: '7d'}\n", "", 1)),
+    ("默认过滤列不存在", lambda s: s.replace(
+        "default_filters: {attrib_window: '7d'}", "default_filters: {attrib_win: '7d'}", 1)),
+    ("默认过滤钉分组维度", lambda s: s.replace(
+        "default_filters: {attrib_window: '7d'}", "default_filters: {game_id: 'G0001'}", 1)),
 ]
 
 

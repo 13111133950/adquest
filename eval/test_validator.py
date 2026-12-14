@@ -27,7 +27,7 @@ def main() -> int:
     good_n = bad_n = 0
 
     for e in spec["entries"]:
-        res = check_sql(str(e["sql"]), schema)
+        res = check_sql(str(e["sql"]), schema, required_filters=e.get("require"))
         codes = {v.code for v in res.violations}
         if e["id"].startswith("good"):
             good_n += 1

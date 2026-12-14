@@ -146,6 +146,47 @@ def main():
         else:
             n_grains += 1
 
+    # ---- 4c. 默认过滤：第二时间轴必须有人负责 ----
+    # 一张表若同时按 dt 与另一个窗口列（如 attrib_window）切分，问「最近7天」时
+    # 两个轴都能被指，语义层不声明就只能让模型猜。s06 就是这么错的：
+    # 不钉 attrib_window，sum 把 1d/24h/3d/7d/30d/90d/180d 七行全加起来，得 6.9 倍。
+    # 所以规则是：**凡来源表有第二时间轴，指标必须表态**——给默认值，或显式 `none`（待业务确认）。
+    second_axis = {
+        t["name"]: [c["n"] for c in t["columns"] if str(c["n"]).endswith("_window")]
+        for t in tables_doc["tables"]
+    }
+    n_defaults = 0
+    for m in metrics:
+        tname = m["table"]
+        axes = second_axis.get(tname) or []
+        df = m.get("default_filters", None)
+        declared = "default_filters" in m
+        if axes and not declared:
+            errors.append(
+                f"指标 {m['name']} 的来源表 {tname} 有第二时间轴 {axes}，"
+                f"必须声明 default_filters（给默认值，或显式写 none 表示待业务确认）")
+            continue
+        if df is None or (isinstance(df, str) and df == "none"):
+            if axes:
+                n_defaults += 1  # 显式 none：已表态，不算漏
+            continue
+        if not isinstance(df, dict) or not df:
+            errors.append(f"指标 {m['name']} 的 default_filters 必须是非空映射 {{列: 值}} 或 none")
+            continue
+        cols = {c["n"] for c in tbls.get(tname, {}).get("columns", [])}
+        for k, v in df.items():
+            # grains 用的是维度键（game / principle），列名是 game_id —— 比对前先去掉 _id
+            dim_key = k[:-3] if str(k).endswith("_id") else k
+            if k == "dt":
+                errors.append(f"指标 {m['name']} 的 default_filters 不能含 dt（分区由时间窗代码算）")
+            elif k not in cols:
+                errors.append(f"指标 {m['name']} 的 default_filters 列 {k} 不在表 {tname}")
+            elif dim_key in (m.get("grains") or []):
+                errors.append(f"指标 {m['name']} 的 default_filters 钉了分组维度 {k}，应改用 grains")
+            elif str(v).strip() == "":
+                errors.append(f"指标 {m['name']} 的 default_filters.{k} 值为空")
+        n_defaults += 1
+
     own: dict[str, list[str]] = {}
     for m in metrics:
         for label in [m.get("cn", "")] + [str(a) for a in (m.get("aliases") or [])]:
@@ -252,6 +293,7 @@ def main():
     print(f"指标    : {len(metrics)} 个（可校验 {m_ok}，跨表 {m_cross}，待形式化 {m_formal}，"
           f"商业敏感 {m_restricted}）")
     print(f"粒度    : {n_grains}/{len(metrics)} 个指标的 grains 与表列一致")
+    print(f"默认过滤: {n_defaults} 个指标的第二时间轴已表态（默认值或显式 none）")
     print(f"词表    : {n_terms} 个中文名/别名词条，一义一名")
 
     if notes:

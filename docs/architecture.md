@@ -33,7 +33,7 @@
 |---|---|---|---|---|
 | **① 交互层** | 该不该答、怎么把数交出去 | 歧义必须先问；答不了要拒答并给最近候选 | `generation/pipeline.py: Answer.card()` | 🔶 答案卡已有雏形，反问与口径结构化 ⬜ 阶段 5 |
 | **② 智能层** | 一句口语 → 受控 SQL | 全链路唯一依赖模型处；pii 与未暴露表连索引都不进 | `retrieval/`（检索 20 条）、`generation/prompt.py`、`generation/llm.py` | 🟢 阶段 2–3（2026-12-14） |
-| **③ 治理层** | 拦住模型不该写的东西 | 白名单是地板；时间边界不交给模型口算 | `generation/select.py`（槽位 + 粒度可达）、`generation/validate.py`（R1–R7）、`generation/timewin.py` | 🔶 静态闸已完成，自修复 ⬜ 阶段 4 |
+| **③ 治理层** | 拦住模型不该写的东西 | 白名单是地板；时间边界不交给模型口算 | `generation/select.py`（槽位 + 粒度可达）、`generation/validate.py`（R1–R8）、`generation/timewin.py` | 🔶 静态闸已完成，自修复 ⬜ 阶段 4 |
 | **④ 执行层** | 真跑、真比对 | Hive 是第一方言；DuckDB 是落地引擎 | `generation/pipeline.py`（sqlglot 转 + 真执行） | 🟢 阶段 3（2026-12-14） |
 | **⑤ 存储层** | 数据与产物 | 一切派生品可 `build/` 重建，绝不入库 | `adadm.duckdb`、`data/*.csv`、`build/*` | 🟢 已就绪 |
 | **横切·知识库** | 口径、索引、基线、模型 | 单一来源派生，四处对齐 | `semantic/`、`eval/`、`config/models.yaml` | 🟢 语义层与题库就绪 |

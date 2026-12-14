@@ -26,6 +26,7 @@ from ..retrieval import build_units, corpus_text, load_schema
 from ..retrieval.hybrid import HybridSearcher
 from . import llm, prompt, timewin
 from .select import blocked_advice, blocked_reasons, select
+from .select import required_filters as _req_filters
 from .validate import check_sql
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -80,16 +81,47 @@ class Answer:
         return "\n".join(lines)
 
 
+_JSON_FIX = {"fence": 0, "trailing": 0}
+
+
+def json_recovery_stats() -> dict:
+    """容错回收计数。为 0 说明模型一直是干净 JSON；不为 0 要进报表，不许悄悄兜着。"""
+    return dict(_JSON_FIX)
+
+
 def _extract_json(text: str) -> dict:
-    """模型偶尔包代码围栏或加前后缀，容错但不猜测语义。"""
+    """取**第一个完整 JSON 对象**，其后的杂质忽略。
+
+    模型偶尔吐两个对象（正文一个、末尾又补一个 `{"error": ...}`）。
+    旧实现取「第一个 `{` 到最后一个 `}`」的区间，两个对象被拼进同一个字符串，
+    于是 JSON 解析失败、被记成「输出不是合法 JSON」——正文其实是对的，
+    错的是我们切的区间两端（docs/pitfalls.md 第 7 条）。
+    这里用 raw_decode 从第一个 `{` 起解析，解完即停：只取第一个对象，不猜语义。
+    """
     t = text.strip()
     m = re.search(r"```(?:json)?\s*(.*?)```", t, re.S)
     if m:
         t = m.group(1).strip()
-    i, j = t.find("{"), t.rfind("}")
-    if i >= 0 and j > i:
-        t = t[i : j + 1]
-    return json.loads(t)
+        _JSON_FIX["fence"] += 1
+    i = t.find("{")
+    j = t.find("[")
+    if j >= 0 and (i < 0 or j < i):
+        # 正文里出现 `[` 有两种可能：真数组（形状违约，必须报）
+        # 或只是说明文字里带了方括号（无害，继续按 `{` 找）。用「能否解成 JSON 数组」区分。
+        try:
+            arr, _ = json.JSONDecoder().raw_decode(t, j)
+        except ValueError:
+            arr = None
+        if isinstance(arr, list):
+            raise ValueError(f"输出是 JSON 数组（{len(arr)} 个元素），约定是单个对象")
+    if i < 0:
+        raise ValueError(f"输出里没有 JSON 对象：{text[:120]!r}")
+    obj, end = json.JSONDecoder().raw_decode(t, i)
+    if t[end:].strip():
+        _JSON_FIX["trailing"] += 1
+    if not isinstance(obj, dict):
+        raise ValueError(f"首个 JSON 不是对象：{type(obj).__name__}")
+    return obj
 
 
 def _load_searcher(schema: dict):
@@ -156,8 +188,8 @@ def ask(
 
     try:
         obj = _extract_json(reply.text)
-    except Exception:  # noqa: BLE001
-        ans.reason = f"输出不是合法 JSON：{reply.text[:200]}"
+    except Exception as e:  # noqa: BLE001
+        ans.reason = f"输出不是合法 JSON：{e}｜原文 {reply.text[:180]}"
         ans.latency_ms = int((time.perf_counter() - t0) * 1000)
         if own:
             con.close()
@@ -176,7 +208,7 @@ def ask(
         return ans
 
     ans.sql = str(obj["sql"]).strip().rstrip(";")
-    chk = check_sql(ans.sql, schema)
+    chk = check_sql(ans.sql, schema, required_filters=_req_filters(sel, schema))
     if not chk.ok:
         ans.decision = "invalid"
         ans.violations = chk.errors()

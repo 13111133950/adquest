@@ -77,6 +77,9 @@ metrics:
     table: mid_ltv_1d
     grains: [game, principle]
     expr: sum(ltv_amt) where game_type = 'IAA'
+    # 归因窗口不能留空：本表同一 (dt, game) 下按 1d/24h/3d/7d/30d/90d/180d 各存一行，
+    # 不钉窗口时 sum 会把这些行全部相加（s06 实测 6.9 倍），必须给默认值。
+    default_filters: {attrib_window: '7d'}
     windows: [1d, 24h, 3d, 7d, 30d, 90d, 180d]
     aliases: [广告变现 LTV, IAA 回收]
     data_source: synthetic
@@ -88,6 +91,9 @@ metrics:
     table: mid_ltv_1d
     grains: [game, principle]
     expr: sum(ltv_amt) where game_type = 'IAP'
+    # 归因窗口不能留空：本表同一 (dt, game) 下按 1d/24h/3d/7d/30d/90d/180d 各存一行，
+    # 不钉窗口时 sum 会把这些行全部相加（s06 实测 6.9 倍），必须给默认值。
+    default_filters: {attrib_window: '7d'}
     windows: [1d, 24h, 3d, 7d, 30d, 90d, 180d]
     aliases: [内购 LTV, 付费 LTV, IAP 回收]
     data_source: synthetic
@@ -234,6 +240,9 @@ metrics:
     table: mid_attrib_1d
     grains: [ad, group, principle]
     expr: attrib_activate_cnt / activate_cnt
+    # 该表两个时间/口径轴（attrib_window × attrib_type）都要钉才成立，先显式表态「待定」：
+    # 钉错一个值就是 2~7 倍的假数，比不回答更糟，所以宁可拒答，也不猜默认值。
+    default_filters: none
     windows: [1d, 7d]
     aliases: [可归因比例, 归因覆盖]
     data_source: synthetic

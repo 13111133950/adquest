@@ -5,6 +5,7 @@
   · 用了受限字段（客户真名）→ 跑通，但违规；
   · 漏了 dt 条件 → 跑通，但扫全表、窗口口径错；
   · sum(展示用户数) 跨 7 天 → 跑通，但 UV 被重复计数，数偏大且看不出来；
+  · 漏了归因窗口条件 → 跑通，但把 1d/24h/3d/7d/30d 七行一起相加（s06 实测 6.9 倍）；
   · 用了 QUALIFY → Hive 跑不了，转 DuckDB 又「恰好」能跑，掩盖了方言问题。
 
 每条规则都对应一个可复现的坏例子（eval/bad_sql.yaml），
@@ -57,7 +58,8 @@ def _load(name: str) -> dict:
     return json.loads(p.read_text(encoding="utf-8"))
 
 
-def check_sql(sql: str, schema: dict, whitelist: dict | None = None, denylist: dict | None = None) -> Check:
+def check_sql(sql: str, schema: dict, whitelist: dict | None = None, denylist: dict | None = None,
+              required_filters: dict[str, str] | None = None) -> Check:
     wl = whitelist or _load("whitelist.json")
     dl = denylist or _load("denylist.json")
     allowed_tables = {name: set(wl["tables"].get(name, [])) for name in wl["allowed_tables"]}
@@ -154,6 +156,19 @@ def check_sql(sql: str, schema: dict, whitelist: dict | None = None, denylist: d
                     "R7_ADDITIVE",
                     f"{sorted(hit)} 不可加（去重类），禁止跨天 sum；"
                     f"要么按 dt 分组先算单日，要么用 avg",
+                )
+            )
+
+    # R8 默认过滤：指标声明了第二时间轴的默认值（如 attrib_window='7d'），SQL 里必须出现该列。
+    # 不钉窗口时 SQL 完全合法、能跑通，只是把同 (dt, 维度) 的多窗口行一起 sum —— s06 得 6.9 倍。
+    # 只查「列有没有出现」，不查取值：用户明说「1 天窗口」或要「各窗口对比」时，值该由问法定。
+    for col, val in (required_filters or {}).items():
+        if col not in out.columns:
+            out.violations.append(
+                Violation(
+                    "R8_DEFAULT_FILTER",
+                    f"缺默认过滤 {col}='{val}'：该表按 {col} 多维存行，"
+                    f"不钉窗口会把多个窗口的行相加（数值会被放大数倍）",
                 )
             )
 

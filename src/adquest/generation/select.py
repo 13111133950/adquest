@@ -191,6 +191,25 @@ def select(
     return sel
 
 
+def required_filters(sel: Selection, schema: dict) -> dict[str, str]:
+    """这批选中指标要求 SQL 必须钉住的默认过滤（列 → 值）。
+
+    为什么由代码算、不由模型记：多时间轴的表（`mid_ltv_1d` 同时按 `dt` 与 `attrib_window`
+    切分）不钉窗口就是把 1d/24h/3d/7d/30d/90d/180d 七行一起 sum——s06 实测 6.9 倍，
+    能跑通、不报错、看不出来。声明写在 `metrics.yaml`，这里只做合并，校验器据此拦（R8）。
+    """
+    names = {u.name for u in sel.units if u.kind == "metric"}
+    out: dict[str, str] = {}
+    for m in schema["metrics"]:
+        if m["name"] not in names:
+            continue
+        df = m.get("default_filters")
+        if isinstance(df, dict):
+            for k, v in df.items():
+                out.setdefault(str(k), str(v))
+    return out
+
+
 def reachable_metrics(slot: Slot, schema: dict) -> list[dict]:
     """在 slot 这个粒度上**确实存在**的指标（按指标声明表判断），用于拒答时给替代。"""
     tabs = {t["name"]: {c["n"] for c in t["columns"]} for t in schema["tables"]}

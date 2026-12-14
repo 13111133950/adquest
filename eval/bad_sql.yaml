@@ -64,3 +64,25 @@ entries:
   - id: bad_syntax
     sql: select from where group by
     expect: [R1_PARSE]
+
+  # ---------- R8 默认过滤：多时间轴的表必须钉窗口 ----------
+  # 这类 SQL 全部合法、能跑通，错在「同一 (dt, 维度) 下多窗口的行被一起 sum」。
+  # s06 实测：不钉 attrib_window 得 2078916，钉了得 300779（6.9 倍）。
+  - id: good_ltv_pinned
+    require: {attrib_window: "7d"}
+    sql: >
+      select round(sum(ltv_amt), 2) from adadm.mid_ltv_1d
+      where dt between '20261206' and '20261212' and game_type = 'IAA' and attrib_window = '7d'
+  - id: good_ltv_window_compare
+    # 要「各窗口对比」时按 attrib_window 分组是正确的，规则只查列有没有出现，不查取值
+    require: {attrib_window: "7d"}
+    sql: >
+      select attrib_window, round(sum(ltv_amt), 2) as v from adadm.mid_ltv_1d
+      where dt between '20261206' and '20261212' and game_type = 'IAA'
+      group by attrib_window order by attrib_window
+  - id: bad_ltv_no_window
+    require: {attrib_window: "7d"}
+    sql: >
+      select round(sum(ltv_amt), 2) from adadm.mid_ltv_1d
+      where dt between '20261206' and '20261212' and game_type = 'IAA'
+    expect: [R8_DEFAULT_FILTER]

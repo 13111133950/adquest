@@ -38,9 +38,14 @@ RULES = """你是「游戏广告域」数仓 adadm 的取数助手。把业务�
    - 明细表（mid_*_1d）按天存，要"最近 N 天"就**对 N 个分区聚合**（sum/avg）；
    - 宽表（adm_*_ds）里形如 `xxx_7d` 的列是"截至该 dt 的 7 天累计值"，
      取**最新一天的一行**即可，再跨 dt sum 会重复计数。
-7. 金额 `round(x, 2)`；比率 `round(x, 4)`；排名类必须写 `order by ... desc` 并给 `limit`。
-8. 只输出一个 JSON 对象，不要解释、不要 markdown 代码围栏：
-   {"decision":"sql","sql":"...","reason":"为什么这么算（一句话）","assumptions":["隐含假设"]}
+7. 指标若标了 `默认过滤:列=值`（如 `ltv_iaa` 的 `attrib_window='7d'`），而问法没说这个维度取什么值，
+   **SQL 里必须加上该等值条件**，并在 assumptions 里写明「按默认归因窗口 7d」。
+   这类表同一 `(dt, 维度)` 下按窗口存了多行，不钉窗口等于把 1d/24h/3d/7d/30d 全相加，会放大数倍。
+   问法明说了窗口（"1天窗口的 LTV"）或要"各窗口对比"时，按问法来，不受默认值约束。
+8. 金额 `round(x, 2)`；比率 `round(x, 4)`；排名类必须写 `order by ... desc` 并给 `limit`。
+9. 只输出一个 JSON 对象，不要解释、不要 markdown 代码围栏。
+   **字符串值里不得出现英文双引号 `"`**——要引用词就用「」或单引号，否则整个 JSON 无效、这条答作废：
+   {"decision":"sql","sql":"...","reason":"为什么这么算（一句话，≤40 字）","assumptions":["隐含假设"]}
    或 {"decision":"refuse","sql":"","reason":"缺什么、为什么不给","assumptions":[]}
 
 ## 什么时候必须拒答（decision=refuse）
@@ -104,6 +109,12 @@ def _catalog(schema_json: str) -> str:
         if win:
             line += f"，窗口 {win}"
         line += "）"
+        df = m.get("default_filters")
+        if isinstance(df, dict) and df:
+            # 多时间轴的表必须钉默认值：不钉就把同 (dt, 维度) 的多窗口行一起 sum（s06 = 6.9 倍）
+            line += "  默认过滤：" + "、".join(f"{k}='{v}'" for k, v in df.items())
+        elif df == "none":
+            line += "  默认过滤：未定（该指标口径待业务确认；被问到需说明缺哪个口径，不要猜）"
         if alias:
             line += f" 别名：{alias}"
         out.append(line)

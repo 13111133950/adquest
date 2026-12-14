@@ -9,12 +9,14 @@
 | 阶段 | 评测物 | 落盘位置 | 条数 | 来源 | 入库 |
 |---|---|---|---|---|---|
 | 0.5 分区与方言 | 跨引擎一致性回归 | `scripts/check_dialect.py` | **7**（6 正例 + 1 静默失败反例） | 手写，每条对应一个真实坑 | ✅ |
-| 1 语义层 | 语义层强一致自测 | `semantic/loader.py` + `scripts/test_loader.py` | **8**（6 类破坏 + 2 份原始） | 手写 | ✅ |
+| 1 语义层 | 语义层强一致自测 | `semantic/loader.py` + `scripts/test_loader.py` | **11**（9 类破坏 + 2 份原始） | 手写 | ✅ |
 | 1 模型配置 | 四角色配置断言 | `scripts/check_models.py --selftest` | **6**（5 类破坏 + 原始） | 手写 | ✅ |
 | 2 Schema 检索 | 召回题库 | `eval/queries.yaml` | **111**（template 99 + hard 12） | **脚本从 30 指标反推**（synthetic） | ✅ |
 | 2 Schema 检索 | L2 组合可达（不是独立文件） | `eval/schema_recall.py` 默认输出 | 参与判定 **32** 条（multi 30 + single 2） | 由 gold + `metrics.yaml` 的 `grains` 推导 | ✅ |
 | 3 受控生成 | 端到端冒烟集（带 gold SQL） | `eval/gold_sql.yaml` + `eval/run_stage3.py` | **10**（8 SQL + 2 该拒） | 手写，synthetic | ✅ |
-| 3/4 静态校验 | 校验器反例集 | `eval/bad_sql.yaml` + `eval/test_validator.py` | **16**（4 good + 12 bad，覆盖 R1–R7） | 手写，每条对应一类真实错法 | ✅ |
+| 3/4 静态校验 | 校验器反例集 | `eval/bad_sql.yaml` + `eval/test_validator.py` | **19**（6 good + 13 bad，覆盖 R1–R8） | 手写，每条对应一类真实错法 | ✅ |
+| 3 结果比对 | 比对器反向自测 | `eval/test_compare.py` | **12**（Decimal 当数值 / 舍入容差 / 计数严格 / 形态宽松 / gold 无数值判错） | 手写，每条对应一类「尺子会错的方向」 | ✅ |
+| 3 输出容错 | JSON 提取反向自测 | `eval/test_json.py` | **9**（围栏 / 前缀 / 双对象 / 数组 / 截断） | 手写 | ✅ |
 | 5 自证与拒答 | 拒答集 | `eval/refusal.yaml` | 待建 | pii / 未暴露表 / 粒度不可达 三类 | ⬜ |
 | 6 评测体系 | 真实问法 | `eval/real_queries.yaml` | 待建，**real ≥60%** | **用户口述业务原话** | ⬜ |
 
@@ -53,7 +55,7 @@ type = single 80 / multi 30 / ambiguous 1；gold_mode = all 99 / any 12。
 |---|---|---|---|
 | L1 检索 | 该召回的单元进没进 Top-K | 找对了能不能算 | Recall@5 0.991 / 全覆盖@5 0.982 |
 | L2 组合 | 「指标 × 维度」在语义层声明上成不成立 | SQL 写得对不对 | 可达率 = **0.406**（32 条参与） |
-| L3 端到端 | 真跑出数、结果对、该拒的拒了 | 分母够不够大 | 0.900（10 条冒烟；3 次重复一致，仅 s08 单题翻转） |
+| L3 端到端 | 真跑出数、结果对、该拒的拒了 | 分母够不够大 | 0.900（10 条冒烟 × 3 次取多数；执行/准确 0.875，唯一失败 s08；稳定率 1.000） |
 
 三条规矩：
 
@@ -62,3 +64,7 @@ type = single 80 / multi 30 / ambiguous 1；gold_mode = all 99 / any 12。
    它是数据建模指标，换算法不会变，只有补键或缺省口径能变。
 3. **别拿 L1 题库当 L3 题集**。111 条里有 19 条 gold 组合在物理上不可达，跑端到端会出现 19 条
    「链路失败」，而系统行为是对的（拒答正确）。那是评测口径制造的假失败。
+
+**L3 的分数必须带采样口径**（2026-12-14 起）：`--repeat 3` 取多数，并报稳定率。
+原因见 [`docs/pitfalls.md`](../docs/pitfalls.md) 第 3 条——`temperature=0` 不保证可复现，
+单次跑分是抽样不是结论。
