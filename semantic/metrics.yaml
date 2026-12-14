@@ -287,6 +287,21 @@ metrics:
     formal: false
     todo: 需明确 D+1 活跃口径是否含自然量
 
+  - name: new_uv
+    cn: 新增用户数
+    level: P0
+    family: observation
+    table: mid_traffic_1d
+    grains: [game]
+    # 2026-12-14 登记（真实问法 r31「昨天新增用户多少」：原来只有列、没有指标，
+    # 模型只能靠列名猜口径）。单日按 game/channel 求和合法；**跨天不可加**——
+    # 同一用户在多天各算一次新增，sum(7 天) 不是「7 天新增用户数」。
+    expr: sum(new_uv)
+    windows: [1d, 7d, 30d]
+    aliases: [新增用户, 新增人数, 拉新数, 新客数]
+    data_source: synthetic
+    additive: false
+
   - name: base_amt
     cn: 分成基数
     level: P1

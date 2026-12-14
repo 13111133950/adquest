@@ -134,28 +134,48 @@ for p in AD_POS:
 write("mid_media_monetize_1d",
       ["dt", "game_id", "ad_pos_id", "media_expo_cnt", "ad_show_cnt", "show_uv", "media_revenue"], mon_rows)
 
-# ---------------- LTV（principle × game_type × 归因窗口） ----------------
+# ---------------- LTV（principle × game × 变现类型 × 归因窗口） ----------------
+# 2026-12-14 修：原来 game_id 写死空串（28000 行全 NULL），而语义层 grains 声明含 game，
+# 于是「按游戏看 LTV」恒 0 行（r14 实测），排查时先怀疑模型、再怀疑 SQL，最后才发现是造数。
+# 现在把委托人的 LTV 按它的游戏数**均分**，每款游戏都产出 IAA / IAP 两份
+# （混合变现：一款游戏可以同时有广告和内购收入，所以 game_type 是变现类型，不是 dim_game 的类型副本）。
+# 保和：Σ_games (base / n) = base → 按委托人聚合的数值与改前一致，只多了 game 这一层。
+GAMES_BY_P = {p["principle_id"]: [g["game_id"] for g in GAMES
+                                  if g["principle_id"] == p["principle_id"]] for p in PRINCIPLES}
 ltv_rows = []
 for p in PRINCIPLES:
+    games = GAMES_BY_P[p["principle_id"]]
     for gt, k in (("IAA", 0.25), ("IAP", 0.45)):
         for dt in DATES:
             base = cost_by_principle[p["principle_id"]][dt] * k * p["q"]
             for w in ATTR_WINDOWS:
-                ltv_rows.append([dt, p["principle_id"], "", gt, w, fmt(base * CURVE[w]),
-                                 int(base * CURVE[w] / rng.uniform(60, 300))])
+                amt = base * CURVE[w]
+                uv = int(amt / rng.uniform(60, 300))
+                for gid in games:
+                    ltv_rows.append([dt, p["principle_id"], gid, gt, w,
+                                     fmt(amt / len(games)), uv // len(games)])
 write("mid_ltv_1d",
       ["dt", "principle_id", "game_id", "game_type", "attrib_window", "ltv_amt", "pay_uv"], ltv_rows)
 
-# ---------------- 归因（group × 类型 × 窗口，只留近 60 天） ----------------
+# ---------------- 归因（group × 创意 × 类型 × 窗口，只留近 60 天） ----------------
+# 2026-12-14 修：ad_id 原来写死空串（36000 行全 NULL），语义层 grain 说按创意、真键只能落在
+# group 上——「按创意看归因率」join dim_ad_df 恒 0 行。现在把每组归因量按它的 3 个创意均分，保和。
 att_rows = []
 recent = DATES[-60:]
+ADS_BY_GROUP = {}
+for a in ADS:
+    ADS_BY_GROUP.setdefault(a["group_id"], []).append(a["ad_id"])
 for g in GROUPS:
+    ads = ADS_BY_GROUP[g["group_id"]]
+    n_ad = len(ads)
     for at in ("点击", "曝光", "自然"):
         for w in ("1d", "24h", "3d", "7d", "30d"):
             for dt in recent:
                 base = cost_by_principle[g["principle_id"]][dt] / 60 * rng.uniform(0.02, 0.05)
-                att_rows.append([dt, g["principle_id"], g["group_id"], "", at, w,
-                                 int(base * 10 * CURVE[w]), int(base * 2), fmt(base * CURVE[w])])
+                act, pay, amt = int(base * 10 * CURVE[w]), int(base * 2), base * CURVE[w]
+                for ad in ads:
+                    att_rows.append([dt, g["principle_id"], g["group_id"], ad, at, w,
+                                     act // n_ad, pay // n_ad, fmt(amt / n_ad)])
 write("mid_attrib_1d",
       ["dt", "principle_id", "group_id", "ad_id", "attrib_type", "attrib_window",
        "attrib_activate_cnt", "attrib_pay_cnt", "attrib_pay_amt"], att_rows)
@@ -192,7 +212,7 @@ for pol in POLICIES:
 write("mid_policy_base_1d",
       ["dt", "policy_id", "policy_object_id", "principle_id", "base_cost", "base_revenue", "base_share_amt"], base_rows)
 
-set_rows, settle_summary = [], []
+set_rows, settle_acc = [], {}
 for pol in POLICIES:
     for p in PRINCIPLES:
         if p["industry_id"] != pol["industry_id"]:
@@ -203,9 +223,24 @@ for pol in POLICIES:
             settle = round(expect * rng.uniform(0.96, 1.0), 2)
             set_rows.append([DATES[-1], pol["policy_id"], sid, p["principle_id"], fmt(settle), fmt(expect),
                              fmt(expect - settle)])
-            settle_summary.append([DATES[-1], pol["policy_id"], pol["industry_id"], "2026Q4", fmt(settle),
-                                   fmt(expect), pol["ratio"],
-                                   round(rng.uniform(0.6, 1.15), 4), int(rng.uniform(1, 30))])
+            acc = settle_acc.setdefault(pol["policy_id"], dict(
+                industry_id=pol["industry_id"], ratio=pol["ratio"],
+                settle=0.0, expect=0.0, payout=0))
+            acc["settle"] += settle
+            acc["expect"] += expect
+            acc["payout"] += int(rng.uniform(1, 30))
+
+# 2026-12-14 修：原来每个 (政策, 委托人) 追加一行，40 行却只对应 4 个 (policy, industry, cycle, dt) 键，
+# 而语义层声明的 grain 就是后者——「一行一结」是假的，join 到它会被放大 10 倍。
+# 汇总表按声明的 grain 聚合；委托人分层的明细留在 mid_settle_detail_1d（那张表本来就有 principle_id）。
+settle_summary = []
+for pol in POLICIES:
+    acc = settle_acc.get(pol["policy_id"])
+    if not acc or not acc["expect"]:
+        continue  # 该行业没有委托人 → 没有结算行（不是 0 行数据，是本来就不该有）
+    settle_summary.append([DATES[-1], pol["policy_id"], acc["industry_id"], "2026Q4",
+                           fmt(acc["settle"]), fmt(acc["expect"]), acc["ratio"],
+                           round(acc["settle"] / acc["expect"], 4), acc["payout"]])
 write("mid_settle_detail_1d",
       ["dt", "policy_id", "settle_id", "principle_id", "settle_amt", "expect_amt", "diff_amt"], set_rows)
 write("adm_policy_settle_ds",
@@ -325,4 +360,17 @@ with (OUT / "mid_settle_detail_1d.csv").open(encoding="utf-8") as fh:
     srows = list(csv.DictReader(fh))
 bad_settle = sum(1 for r in srows if float(r["settle_amt"]) > float(r["expect_amt"]) + 1e-6)
 print(f"结算金额 > 基数 的异常行数: {bad_settle}")
+print("\n=== 可用性自检（2026-12-14 加：列有值才叫「能按它分组」）===")
+for tbl, col in (("mid_ltv_1d", "game_id"), ("mid_attrib_1d", "ad_id")):
+    with (OUT / f"{tbl}.csv").open(encoding="utf-8") as fh:
+        rs = list(csv.DictReader(fh))
+    empty = sum(1 for r in rs if not r[col])
+    print(f"{tbl}.{col}: {len(rs)} 行，空值 {empty} "
+          f"{'OK' if not empty else 'FAIL：全 NULL 会让按该维度分组恒 0 行'}")
+with (OUT / "adm_policy_settle_ds.csv").open(encoding="utf-8") as fh:
+    ps = list(csv.DictReader(fh))
+pkeys = {(r["policy_id"], r["industry_id"], r["settle_cycle"], r["dt"]) for r in ps}
+print(f"adm_policy_settle_ds: {len(ps)} 行 / {len(pkeys)} 键 "
+      f"{'OK' if len(ps) == len(pkeys) else 'FAIL：声明的 grain 在数据上不唯一'}")
+
 print("\n完成。下一步：pip install duckdb，然后见 README。")

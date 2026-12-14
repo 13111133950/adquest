@@ -18,9 +18,19 @@
   8. 默认过滤写了表里没有的列（照样是「声明与物理不符」）
   9. 默认过滤去钉分组维度（该用 grains，不是默认值）
 
+  tables.yaml（可用性声明，2026-12-14 新增）：
+ 10. 唯一键在真库不唯一（join 守卫的前提若为假，守卫只是给猜测背书）
+ 11. 唯一键写了不存在的列
+ 12. join 的 on_cols 列不存在（键写错时 join 会静默返回 0 行）
+ 13. known_gaps 登记了已经有值的列（过期守卫会掩盖新缺陷）
+ 14. known_gaps 登记项缺 since/why/fix（缺口没有修法就会一直挂着）
+
+ 注：原来第 14 类是「全 NULL 列未登记」，2026-12-14 修完造数后库里已无全 NULL 列，
+ 造不出这个反例，所以换成「登记项缺字段」。`loader.py` 4e 的「未登记 → fail」分支仍在，
+ 等下一次真出现全 NULL 列时靠它接住（那时应把这两条反例补回来）。
+
 用法：python scripts/test_loader.py
 """
-import re
 import subprocess
 import sys
 import tempfile
@@ -29,6 +39,25 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 SRC_T = ROOT / "semantic" / "tables.yaml"
 SRC_M = ROOT / "semantic" / "metrics.yaml"
+
+def _add_stale_gap(s: str) -> str:
+    """登记一条指向**有值**列的缺口 → 过期守卫应拦下（修好了就必须删条目）。"""
+    return s.replace("known_gaps: []", """known_gaps:
+  - table: mid_ltv_1d
+    column: dt
+    since: "2026-12-14"
+    why: 故意登记一个已经有值的列
+    fix: 删掉这条""", 1)
+
+
+def _add_gap_missing_fields(s: str) -> str:
+    """登记项缺 fix → 应拦下（缺口必须带修法，否则条目会一直挂着没人处理）。"""
+    return s.replace("known_gaps: []", """known_gaps:
+  - table: mid_ltv_1d
+    column: dt
+    since: "2026-12-14"
+    why: 故意缺 fix 字段""", 1)
+
 
 TABLE_CASES = [
     ("字段名拼错", lambda s: s.replace("{n: ad_clk_cnt, cn: 点击量", "{n: ad_click_cnt, cn: 点击量", 1)),
@@ -40,6 +69,16 @@ TABLE_CASES = [
                  "cn: 点击量, type: bigint}\n      - {n: ad_expo_cnt, cn: 曝光量, type: bigint}\n      - {n: ad_cost, cn: 投放消耗", 1)),
     ("类型写错", lambda s: s.replace(
         "{n: ad_expo_cnt, cn: 曝光量, type: bigint}", "{n: ad_expo_cnt, cn: 曝光量, type: int}", 1)),
+    ("唯一键真库不唯一", lambda s: s.replace(
+        "grain: game_id\n    unique_keys: [[game_id]]",
+        "grain: game_id\n    unique_keys: [[principle_id]]", 1)),
+    ("唯一键列不存在", lambda s: s.replace(
+        "grain: game_id\n    unique_keys: [[game_id]]",
+        "grain: game_id\n    unique_keys: [[gameId]]", 1)),
+    ("join 键列不存在", lambda s: s.replace(
+        "on_cols: [[industry_id, industry_id]]", "on_cols: [[industryId, industry_id]]", 1)),
+    ("缺口登记已过期", _add_stale_gap),
+    ("缺口登记缺字段", _add_gap_missing_fields),
 ]
 
 METRIC_CASES = [

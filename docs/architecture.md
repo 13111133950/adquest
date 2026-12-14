@@ -4,7 +4,7 @@
 > 与 README 的分工：README 讲「为什么这么做」（定位与取舍），本文讲「实际长什么样」。
 > 状态标记带日期，`⬜` 表示尚未实现——不要读到一段文档就当成既成事实。
 
-最后核对：**2026-12-13**。
+最后核对：**2026-12-14**。
 
 ---
 
@@ -33,7 +33,7 @@
 |---|---|---|---|---|
 | **① 交互层** | 该不该答、怎么把数交出去 | 歧义必须先问；答不了要拒答并给最近候选 | `generation/pipeline.py: Answer.card()` | 🔶 答案卡已有雏形，反问与口径结构化 ⬜ 阶段 5 |
 | **② 智能层** | 一句口语 → 受控 SQL | 全链路唯一依赖模型处；pii 与未暴露表连索引都不进 | `retrieval/`（检索 20 条）、`generation/prompt.py`、`generation/llm.py` | 🟢 阶段 2–3（2026-12-14） |
-| **③ 治理层** | 拦住模型不该写的东西 | 白名单是地板；时间边界不交给模型口算 | `generation/select.py`（槽位 + 粒度可达）、`generation/validate.py`（R1–R10）、`generation/repair.py`（修复回填）、`generation/timewin.py` | 🟢 静态闸 + 受控自修复（阶段 3–4，2026-12-14） |
+| **③ 治理层** | 拦住模型不该写的东西 | 白名单是地板；时间边界不交给模型口算 | `generation/select.py`（槽位 + 粒度可达）、`generation/validate.py`（R1–R17）、`generation/repair.py`（修复回填）、`generation/refuse.py`（拒答话术）、`generation/clarify.py`（反问出口）、`generation/caveat.py`（数是上限就说）、`generation/timewin.py` | 🟢 静态闸 + 受控自修复（阶段 3–4，2026-12-14） |
 | **④ 执行层** | 真跑、真比对 | Hive 是第一方言；DuckDB 是落地引擎 | `generation/pipeline.py`（sqlglot 转 + 真执行） | 🟢 阶段 3（2026-12-14） |
 | **⑤ 存储层** | 数据与产物 | 一切派生品可 `build/` 重建，绝不入库 | `adadm.duckdb`、`data/*.csv`、`build/*` | 🟢 已就绪 |
 | **横切·知识库** | 口径、索引、基线、模型 | 单一来源派生，四处对齐 | `semantic/`、`eval/`、`config/models.yaml` | 🟢 语义层与题库就绪 |
@@ -52,6 +52,17 @@
 
 **为什么三路都从 `schema.json` 出发**：如果检索直接读 yaml、DDL 直接读 yaml、白名单再读一遍，就会出现「检索用的文本没经过校验」的漏洞——语义层里写错一个字段名，索引照建、检索照召回，错误一路流到 SQL。所以 `build_units()` 只认 `schema.json`，它是校验后的产物。
 
+**语义层现在有三种「非字段」声明**（2026-12-14）：字段清单只回答「有哪些列」，这三条回答「能不能用」。
+
+| 声明 | 位置 | 回答什么问题 | 不写会怎样 | 守卫 |
+|---|---|---|---|---|
+| `unique_keys` | 表级 | 这张表一行一值靠哪几列 | join 的右端是不是「一」端无从判断 | `loader.py` 4d：**真库 `count(distinct)` 验过**，19 条 |
+| `joins` | 文件顶层 | 哪些表能连、往哪个方向连 | 错键静默 0 行；共享键扇出放大 | `loader.py` 4f 断言 1:N 不得覆盖唯一键；`validate.py` R11/R12 |
+| `time_semantics` | 列级 | `_7d` 是滚动累计还是归因窗口 | 跨天求和重复计数（或把对的写法教错） | `validate.py` R13；prompt 逐列打 `·滚动` / `·归因窗口` |
+
+外加一份 `known_gaps`：**全 NULL 列必须登记**（带 `since`/`why`/`fix`）。理由是同一条
+「存在性 ≠ 可用性」——`mid_ltv_1d.game_id` 与 `mid_attrib_1d.ad_id` 都在 DDL 里、都过白名单，值全空。
+
 **DDL 是产物不是源**：`sql/schema_hive.sql` 由 `gen_hive_ddl.py` 从 `build/schema.json` 生成，反向由 `check_dialect.py` 在两种引擎上各跑一遍同一份语义断言。手改 Hive DDL 会被回归打回。
 
 ---
@@ -66,6 +77,10 @@
 
 - **① 语义检索**：已实现，`0.991 / 0.938`（Recall@5 / MRR，2026-12-14 重建索引后）。
 - **④ 静态校验**：`build/whitelist.json`（163 可查字段）与 `denylist.json` 是**生成侧的地板**，宁可拒答不可瞎写。
+  规则 R1–R17：**R5 方言 / R6 分区 / R7 不可加 / R8 默认窗口 / R9 粒度垮塌 / R10 跨天累计 / R11 连接键 / R12 扇出 / R13 滚动列跨天聚合 / R14 单值问题被按维度分组 / R15 累计答成日均 / R16 默认窗口被缩成单日 / R17 要分组却只给第一名**。
+  每条规则都配可复现反例（`eval/bad_sql.yaml` 22 good + 28 bad），**规则改了先跑反例再谈分数**。
+  R14 是唯一一条**需要问法**才判的规则（其余只看 SQL）：它的判据是「用户要一个数还是要多条」，
+  所以 `check_sql(..., question=...)` 把原话传进来；没有问法时不判（离线反例不该被猜出来的意图误伤）。
 - **⑥ 双引擎**：对外是 Hive GPS，落地是 DuckDB。`sqlglot` 负责翻译，`QUALIFY` / `LATERAL VIEW` / `::` / `nvl` 在生成侧就禁掉——翻译不可靠的错误，不如一开始不写。
 - **⑦ 自证**：这是把「准确率」换成「敢不敢用」的地方——业务要的不是 70 分，是「这个数怎么来的」。
 - **升级档不在流程里**：③ 失败两次后**不是自动切 Qwen4-Max**，而是停下来问人（见第八节红线）。
@@ -135,7 +150,7 @@ uv run python eval/schema_recall.py --backend hybrid
 adquest/
 ├── semantic/               # 【源】语义层：表 / 字段 / 指标 / 权限 / 枚举
 │   ├── tables.yaml         #   22 表 184 字段，含 granularity、exposure、enum
-│   ├── metrics.yaml        #   30 指标，含 expr、family、windows、aliases、formal
+│   ├── metrics.yaml        #   31 指标，含 expr、family、windows、aliases、formal
 │   └── loader.py           #   强一致校验 + 产出 build/schema.json
 ├── sql/                    # 【源 + 产物】DDL 与方言纪律
 │   ├── schema.sql          #   DuckDB DDL（手写源）
@@ -177,19 +192,23 @@ adquest/
 |---|---|---|
 | ~~自修复循环（错误信息回填，≤2 轮）~~ | 运行期 ⑤→③ | 🟢 阶段 4（2026-12-14）：只修 `invalid`/`error`、每轮全量复校、无进展即停 |
 | 结果卡结构化（口径版本 + 扫描行数 + 是否估算，不靠模型自述） | 运行期 ⑦ | ⬜ 阶段 5 |
-| 歧义反问（该不该问，而非硬猜一条 SQL） | 运行期 ① | ⬜ 阶段 5 |
-| 拒答话术（pii / 未暴露表 / 粒度不可达 / 无对应指标四类） | 运行期 ⑦ | 🔶 粒度不可达已是确定性拒答，其余 ⬜ 阶段 5 |
+| ~~单值问题被按维度分组（答 1 行变 50 行）~~ → **已加 R14**（判据是「问法要不要多条」，不是「SQL 有没有 group by」） | 生成期 | 🟢 2026-12-14 |
+| ~~歧义反问（该不该问，而非硬猜一条 SQL）~~ | 运行期 ① | 🟢 阶段 5 第二块（2026-12-14）：`generation/clarify.py`，**三个出口**（答 / 反问 / 拒答）；判据是确定性词表 + 槽位缺失，排在闸 0 之后（问清也答不了的先拒）；反问必带默认口径；零模型调用，`eval/test_clarify.py` **136/136**（题库护栏 91 条防误反问）。**七个槽位**：`window`（边界不明）/ `followup`（承接上文的追问）/ `jargon`（行话）/ `referent`（纯指代）/ `metric`（「量」指哪个）/ `entity`（「包」两种粒度）/ `measure`（「亏」两种口径）。`followup` 排在最前——「跟上周比呢」连指标都没有，先判「量指哪个」没有意义 |
+| 拒答话术（pii / 未暴露表 / 粒度不可达 / 无对应指标四类） | 运行期 ⑦ | 🔶 粒度不可达已是确定性拒答；**「拦下但答不了」→ 拒答 + 替代口径已加**（`generation/refuse.py`，2026-12-14，`eval/test_refuse.py` 18/18），结果卡模板仍 ⬜ |
 | 服务化界面（只露业务视角，不露 SQL） | 最外层 | ⬜ 阶段 7 |
 
 已落地（原列在本节，2026-12-14 移出）：槽位约束 + 可达性路由（`generation/select.py`）、
-受控自修复（`generation/repair.py` + `pipeline.ask` 的受控循环，`eval/test_repair.py` 24/24）、R9 粒度垮塌与 R10 跨天累计规则、
+受控自修复（`generation/repair.py` + `pipeline.ask` 的受控循环，`eval/test_repair.py` 25/25）、R9 粒度垮塌与 R10 跨天累计规则、
+拒答话术（`generation/refuse.py`：只转「数仓给不了」，写错仍报 `invalid`）、
+反问出口（`generation/clarify.py`：口径不明先问一句 + 一个默认口径，`eval/test_clarify.py` **136/136**）、
+「数据没到就拒 + 数是上限就说」（`timewin.stale_today` + `caveat.approx_notes`，`eval/test_caveat.py` 26/26）、
 提示词前缀缓存（实测命中 5376/5.6K ≈ 95%）、升级审批（`llm.request_escalation` 只抛不换档）。
 
 ---
 
 ## 八、四条贯穿全链的硬约束
 
-1. **时间边界由代码算**。`dt` 是 8 位字符串，多天同表，靠字典序定序。「最近 7 天」在代码里算成 `yyyyMMdd` 再拼进 SQL，绝不交给模型口算——模型算日期会错，而且错得很像对的。
+1. **时间边界由代码算**。`dt` 是 8 位字符串，多天同表，靠字典序定序。「最近 7 天」在代码里算成 `yyyyMMdd` 再拼进 SQL，绝不交给模型口算——模型算日期会错，而且错得很像对的。**「今天」另有一条硬边界**：数据最新分区（快照日）落后于系统当天时，不把「今天」安到快照日上，直接拒答并说出最新数据日（`timewin.stale_today`）——偷换日期比拒答危险，因为数是真的、日期是错的。
 2. **单一来源派生**。DDL、索引、白名单全从 `build/schema.json` 出。任何「这里也有一份」都是未来的不一致。
 3. **不确定的就不给**。`pii` 字段不进索引、不进 prompt；未暴露表连「存在」都不让模型知道；算不出来就拒答并给出最接近的两个候选。**能算数、不点名。**
 4. **升级档必须问人**（用户 2026-12-13 定的红线）。调 Qwen4-Max **不得静默、不得自动兜底**，必须先拿到明确确认；未获确认时的行为是**拒答并说明「该问题需要更强模型，待确认」**，而不是换个模型硬答。

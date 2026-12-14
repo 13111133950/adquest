@@ -5,11 +5,17 @@
   · 评测：要可比对的结果集与失败原因（阶段 6）
   · 简历/面试：要一条条可复现的 trace（为什么拒答、拦在哪一闸）
 
-四种结局必须区分，混成「失败」就没法归因：
+五种结局必须区分，混成「失败」就没法归因：
   sql      生成且通过校验、执行成功
+  clarify  口径不明，**先反问一句**（歧义词命中且缺关键槽位，见 clarify.py）
   refuse   确定性拒答（粒度不可达 / 受限字段 / 模型自己判定不答）
   invalid  生成了但没过静态校验（阶段 4 的自修复入口）
   error    调用或执行异常（网络、超时、SQL 运行时错误）
+
+`clarify` 是 2026-12-14 加的第三个出口。原来只有「答 / 拒」：模糊问法要么硬答
+（r20/r21/r24 全部硬答，r21 三次三个答案），要么拒答。**拒答是承认不知道，
+硬答是假装知道**，而后者更危险——业务方拿到一个「看着精确的数」会直接用。
+它排在闸 0 之后：问清也答不了的（粒度不可达）由闸 0 先拒，反问只留给「问清就能答」的。
 """
 
 from __future__ import annotations
@@ -24,7 +30,7 @@ import duckdb
 
 from ..retrieval import build_units, corpus_text, load_schema
 from ..retrieval.hybrid import HybridSearcher
-from . import llm, prompt, repair, timewin
+from . import caveat, clarify, llm, prompt, refuse, repair, timewin
 from .select import blocked_advice, blocked_reasons, select
 from .select import required_filters as _req_filters
 from .validate import check_sql
@@ -54,6 +60,9 @@ class Answer:
     repairs: int = 0
     attempts: list[dict] = field(default_factory=list)
     refused_after_repair: bool = False
+    clarify: list[dict] = field(default_factory=list)
+    # 答得出、但数只是上限（如按维度加总的 UV）。由语义层推出来，不靠模型自觉说明。
+    caveats: list[str] = field(default_factory=list)
 
     @property
     def first_violation(self) -> str:
@@ -83,6 +92,12 @@ class Answer:
                 lines.append(self.repair_note())
             if self.suggest:
                 lines += ["可以这样问：", *[f"  · {s}" for s in self.suggest]]
+        elif self.decision == "clarify":
+            # 反问卡只做两件事：问清一句、给一个默认。不给默认等于把问题原样退回。
+            lines += [f"结论：先确认口径再出数 —— {self.reason}"]
+            if self.assumptions:
+                lines.append("默认口径（回「就按默认」，我直接按这个出数）：" + "；".join(self.assumptions))
+            lines.append("为什么问：这几个词在本层对应两个以上能算的口径，替你挑一个就是把口径风险留给你")
         elif self.decision == "invalid":
             lines += ["结论：生成的 SQL 没过静态校验，已拦下（未执行）", *self.violations]
             lines.append(self.repair_note())
@@ -97,6 +112,8 @@ class Answer:
             if self.n_rows > len(self.rows[:10]):
                 lines.append(f"  ……共 {self.n_rows} 行")
             lines.append(f"口径：{self.reason}")
+            if self.caveats:
+                lines += [f"注意：{c}" for c in self.caveats]
             if self.assumptions:
                 lines.append("假设：" + "；".join(self.assumptions))
             if self.repairs:
@@ -177,12 +194,16 @@ def ask(
     verbose: bool = False,
     max_repairs: int | None = None,
     w_vec: float = 0.3,
+    today: str | None = None,
 ) -> Answer:
     """一条问题走完，带受控自修复。
 
     修复的入口只有两个：静态校验不过（`invalid`）与执行失败（`error`）。
     **拒答不是入口**——模型已经判定答不了，重试等于逼它硬凑，会诱发编造；
     这条是硬边界，`eval/test_repair.py` 用 stub 直接断言它。
+
+    `today` 只给评测/回放用：默认读系统时钟（`timewin.system_today()`），
+    传进来就能复现「数据到齐那天」和「数据没到那天」两种行为。
     """
     t0 = time.perf_counter()
     own = con is None
@@ -193,9 +214,32 @@ def ask(
     budget = repair.MAX_REPAIRS if max_repairs is None else max(0, int(max_repairs))
 
     as_of = timewin.data_as_of(con)
-    days, note = timewin.parse_window_days(question)
-    start, end = timewin.window(as_of, days)
+    start, end, days, note = timewin.resolve_window(question, as_of)
     window = {"as_of": as_of, "days": days, "start": start, "end": end, "note": note}
+
+    # 闸 -1：数据还没到。排在最前面的理由有两个，都不是「快」：
+    #   ① 结论是确定的（库里没有这一天的分区），调模型只可能得到一段绕远的解释；
+    #   ② 这是**唯一**一种「模型无论怎么写都只能在错的日期上出数」的情况——
+    #      写 dt='20261212' 等于把「今天」偷换成两天前，业务方看不出来。
+    # 2026-12-14 业务方拍板：拒绝，别偷换。判据在 timewin.stale_today（代码看时钟，模型不看）。
+    stale = timewin.stale_today(question, as_of, today)
+    if stale:
+        ans = Answer(
+            question=question,
+            decision="refuse",
+            reason=stale,
+            suggest=[
+                f"换成「最近 7 天」看趋势（数据到 {as_of}）",
+                f"或直接写日期，例如「{int(as_of[4:6])}月{int(as_of[6:8])}号」——显式日期不受快照日影响",
+            ],
+            window=window,
+            trace={"gate": "stale_today"},
+            latency_ms=int((time.perf_counter() - t0) * 1000),
+            usage="未调用模型（数据未到）",
+        )
+        if own:
+            con.close()
+        return ans
 
     ranked = searcher.search(question, 20, w_vec=w_vec)
     sel = select(question, ranked, units, schema)
@@ -213,6 +257,27 @@ def ask(
             trace=trace,
             latency_ms=int((time.perf_counter() - t0) * 1000),
             usage="未调用模型（粒度校验拦截）",
+        )
+        if own:
+            con.close()
+        return ans
+
+    # 闸 0.5：口径不明就先反问。**排在闸 0 之后**是有意的：
+    # 粒度不可达是「问清也答不了」，那种情况拒答更省事（r30 实测：问清「量=激活量」
+    # 之后按游戏仍然扇出）。反问只留给「问清就能答」的话。
+    cl = clarify.detect(question, sel, schema, window)
+    if cl.need:
+        trace["clarify"] = cl.slots()
+        ans = Answer(
+            question=question,
+            decision="clarify",
+            reason=cl.reason(),
+            assumptions=cl.assume(),
+            window=window,
+            trace=trace,
+            clarify=cl.slots(),
+            latency_ms=int((time.perf_counter() - t0) * 1000),
+            usage="未调用模型（口径不明，先反问）",
         )
         if own:
             con.close()
@@ -270,7 +335,7 @@ def ask(
 
         sql = str(obj["sql"]).strip().rstrip(";")
         ans.sql = sql
-        chk = check_sql(sql, schema, required_filters=_req_filters(sel, schema))
+        chk = check_sql(sql, schema, required_filters=_req_filters(sel, schema), question=question)
 
         if not chk.ok:
             bad = chk.errors()
@@ -283,6 +348,18 @@ def ask(
                     {"role": "user", "content": repair.note(bad, rd + 1, budget)},
                 ]
                 continue
+            # 修到无路可走：如果是「数仓给不了」，就直接把结论交给业务方（拒答 + 替代口径），
+            # 不要停在 invalid——对业务方来说 invalid 等于「系统出错」，而真相是「这个问题不可答」。
+            # 判据在 refuse.py：只有 R11/R12（结构不可达）与 R7/R10/R13（口径不可得）才转；
+            # 模型写错的（R1–R6/R8/R9/R14）仍报 invalid，绝不伪装成「数据没有」。
+            conv = refuse.from_violations(chk.violations, sel, schema)
+            if conv is not None:
+                ans.decision = "refuse"
+                ans.reason, ans.suggest = conv
+                ans.violations = bad
+                ans.refused_after_repair = rd > 0
+                trace["refused_from"] = [v.code for v in chk.violations]
+                break
             ans.decision = "invalid"
             ans.violations = bad
             break
@@ -311,6 +388,11 @@ def ask(
             ans.rows = [list(r) for r in cur.fetchmany(MAX_ROWS)]
             ans.n_rows = con.execute(f"select count(*) from ({ans.sql_duckdb}) _q").fetchone()[0]
             ans.decision = "sql"
+            # 数的限制要在同一次回答里说清：事后再补一句「这其实是上限」，
+            # 那个数多半已经被写进报表了。
+            ans.caveats = caveat.approx_notes(sql, schema)
+            if ans.caveats:
+                trace["caveats"] = len(ans.caveats)
             break
         except Exception as e:  # noqa: BLE001
             err = str(e)[:300]

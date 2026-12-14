@@ -10,6 +10,14 @@
 #      粒度；principle_name 属 restricted —— 即「能算数，不能点名」。
 # 数据全部为合成数据，不含真实业务数据。
 # 校验：python semantic/loader.py（字段必须与 DDL 逐一对上，否则 CI fail）
+#
+# —— 三条「可用性」声明（v2 新增，2026-12-14）——
+# unique_keys : 每行唯一的列组合，**必须拿真库 count 验过**（loader 会跑 count distinct）。
+#               它是 join 守卫的唯一依据：连到本表时 ON 必须覆盖其中一个键，否则就是扇出。
+#               「列存在」不等于「能当键」——存量里就有两列全 NULL，所以另有 known_gaps。
+# joins       : 允许/禁止的连接对，方向写「多 → 一」。只有 N:1 能参与聚合；
+#               1:N 显式声明出来是为了拦住它并给出可读的理由，不是允许它。
+# known_gaps  : 已登记的数据缺陷（全 NULL 列）。登记了才允许继续跑，新出现未登记的直接 fail。
 
 meta:
   domain: 游戏广告
@@ -28,6 +36,7 @@ tables:
     layer: dim
     expose: true
     grain: industry_id
+    unique_keys: [[industry_id]]
     refresh: 日更（缓慢变化）
     columns:
       - {n: industry_id, cn: 行业 ID, type: int}
@@ -38,6 +47,7 @@ tables:
     layer: dim
     expose: true
     grain: principle_id
+    unique_keys: [[principle_id]]
     refresh: 日更（缓慢变化）
     columns:
       - {n: principle_id, cn: 委托人 ID, type: string}
@@ -52,6 +62,7 @@ tables:
     layer: dim
     expose: true
     grain: game_id
+    unique_keys: [[game_id]]
     refresh: 日更（缓慢变化）
     columns:
       - {n: game_id, cn: 游戏 ID, type: string}
@@ -64,6 +75,7 @@ tables:
     layer: dim
     expose: true
     grain: ad_pos_id
+    unique_keys: [[ad_pos_id]]
     refresh: 日更（缓慢变化）
     columns:
       - {n: ad_pos_id, cn: 广告位 ID, type: string}
@@ -76,6 +88,7 @@ tables:
     layer: dim
     expose: true
     grain: group_id
+    unique_keys: [[group_id]]
     refresh: 日更（缓慢变化）
     columns:
       - {n: group_id, cn: 投放单元 ID, type: string}
@@ -89,6 +102,7 @@ tables:
     layer: dim
     expose: true
     grain: ad_id
+    unique_keys: [[ad_id]]
     refresh: 日更（缓慢变化）
     columns:
       - {n: ad_id, cn: 创意 ID, type: string}
@@ -103,6 +117,7 @@ tables:
     layer: dim
     expose: true
     grain: policy_id
+    unique_keys: [[policy_id]]
     refresh: 日更（缓慢变化）
     columns:
       - {n: policy_id, cn: 政策 ID, type: string}
@@ -119,6 +134,7 @@ tables:
     layer: mid
     expose: true
     grain: industry_id × principle_id × dt
+    unique_keys: [[industry_id, principle_id, dt]]
     refresh: 日更（T+1）
     columns:
       - {n: dt, cn: 分区日期, type: string}
@@ -138,6 +154,7 @@ tables:
     layer: mid
     expose: true
     grain: ad_id × dt（含 group 父子字段）
+    unique_keys: [[principle_id, group_id, ad_id, dt]]
     refresh: 日更（T+1）
     columns:
       - {n: dt, cn: 分区日期, type: string}
@@ -158,6 +175,7 @@ tables:
     layer: mid
     expose: true
     grain: game_id × ad_pos_id × dt
+    unique_keys: [[game_id, ad_pos_id, dt]]
     refresh: 日更（T+1）
     columns:
       - {n: dt, cn: 分区日期, type: string}
@@ -173,6 +191,8 @@ tables:
     layer: mid
     expose: true
     grain: ad_id × attrib_type × attrib_window × dt
+    # 2026-12-14 造数已按创意拆（原来 ad_id 全 NULL，按创意看恒 0 行）：键含 ad_id。
+    unique_keys: [[principle_id, group_id, ad_id, attrib_type, attrib_window, dt]]
     refresh: 日更（T+1，窗口回刷）
     columns:
       - {n: dt, cn: 分区日期, type: string}
@@ -190,6 +210,11 @@ tables:
     layer: mid
     expose: true
     grain: principle_id × game_id × game_type × attrib_window × dt
+    # 2026-12-14 造数已按游戏拆（原来 game_id 全 NULL，按游戏看 LTV 恒 0 行）：键含 game_id。
+    unique_keys: [[principle_id, game_id, game_type, attrib_window, dt]]
+    # game_type 是**变现类型**（一款游戏可以 IAA / IAP 两类收入都有），不是 dim_game_df.game_type 的副本：
+    # 拿 dim_game 的类型来过滤本表会少一半数。按游戏看类型分布用本表的 game_type。
+    note: 一款游戏同时有 IAA 与 IAP 两份 LTV（混合变现）；game 可通过 game_id 连 dim_game_df 取名称/行业
     refresh: 日更（T+1，窗口回刷）
     columns:
       - {n: dt, cn: 分区日期, type: string}
@@ -205,6 +230,7 @@ tables:
     layer: mid
     expose: true
     grain: game_id × revisit_src × dt
+    unique_keys: [[game_id, revisit_src, dt]]
     refresh: 日更（T+1）
     columns:
       - {n: dt, cn: 分区日期, type: string}
@@ -218,6 +244,9 @@ tables:
     layer: mid
     expose: true
     grain: game_id × channel × dt
+    # 键里含 channel：所以「只按 game_id + dt 连这张表」一定扇出（渠道数倍）。
+    # 要它的日活必须先 group by game_id, dt 汇总成子查询再 join。
+    unique_keys: [[game_id, channel, dt]]
     refresh: 日更（T+1）
     columns:
       - {n: dt, cn: 分区日期, type: string}
@@ -233,6 +262,7 @@ tables:
     layer: mid
     expose: true
     grain: policy_id × policy_object_id × principle_id × dt
+    unique_keys: [[policy_id, policy_object_id, principle_id, dt]]
     refresh: 日更（T+1）
     columns:
       - {n: dt, cn: 分区日期, type: string}
@@ -248,6 +278,7 @@ tables:
     layer: mid
     expose: true
     grain: policy_id × settle_id × dt
+    unique_keys: [[policy_id, settle_id, dt]]
     refresh: 日更（T+1）
     columns:
       - {n: dt, cn: 分区日期, type: string}
@@ -277,53 +308,59 @@ tables:
     layer: adm
     expose: true
     grain: principle_id × dt
+    unique_keys: [[principle_id, dt]]
     refresh: 日更（T+1）
     note: 金额可查、客户真名不可查（principle_name 在维表为 restricted）
+    # 本表同一个 `_7d` 后缀装了两套时间语义，混用就是静默算错：
+    #   [滚动] ad_cost_7d = 截至该 dt 的近 7 天累计 → 只能取最新一天，跨天必重复计数
+    #   [归因窗口] ltv_iaa_7d = 当日 cohort 在 7 天窗口内的值 → 跨天可求和
+    # 阶段 4 真实问法 r18 两条写法数值「巧合相等」，正好把口径差藏住——所以标在列上，别靠后缀猜。
     columns:
       - {n: dt, cn: 分区日期, type: string}
       - {n: principle_id, cn: 委托人 ID, type: string}
       - {n: industry_id, cn: 行业 ID, type: int}
       - {n: ad_cost_1d, cn: 当日消耗, type: "decimal(18,2)"}
-      - {n: ad_cost_7d, cn: 近 7 日消耗（聚合）, type: "decimal(18,2)"}
-      - {n: ad_cost_30d, cn: 近 30 日消耗（聚合）, type: "decimal(18,2)"}
-      - {n: ad_cost_90d, cn: 近 90 日消耗（聚合）, type: "decimal(18,2)"}
-      - {n: ad_cost_180d, cn: 近 180 日消耗（聚合）, type: "decimal(18,2)"}
-      - {n: ad_cost_7d_avg, cn: 近 7 日日均消耗, type: "decimal(18,2)"}
-      - {n: ad_cost_30d_avg, cn: 近 30 日日均消耗, type: "decimal(18,2)"}
-      - {n: ltv_iaa_1d, cn: IAA LTV（1d 窗口）, type: "decimal(18,2)"}
-      - {n: ltv_iaa_24h, cn: IAA LTV（24h 窗口）, type: "decimal(18,2)"}
-      - {n: ltv_iaa_3d, cn: IAA LTV（3d 窗口）, type: "decimal(18,2)"}
-      - {n: ltv_iaa_7d, cn: IAA LTV（7d 窗口）, type: "decimal(18,2)"}
-      - {n: ltv_iaa_30d, cn: IAA LTV（30d 窗口）, type: "decimal(18,2)"}
-      - {n: ltv_iaa_90d, cn: IAA LTV（90d 窗口）, type: "decimal(18,2)"}
-      - {n: ltv_iaa_180d, cn: IAA LTV（180d 窗口）, type: "decimal(18,2)"}
-      - {n: ltv_iap_1d, cn: IAP LTV（1d 窗口）, type: "decimal(18,2)"}
-      - {n: ltv_iap_24h, cn: IAP LTV（24h 窗口）, type: "decimal(18,2)"}
-      - {n: ltv_iap_3d, cn: IAP LTV（3d 窗口）, type: "decimal(18,2)"}
-      - {n: ltv_iap_7d, cn: IAP LTV（7d 窗口）, type: "decimal(18,2)"}
-      - {n: ltv_iap_30d, cn: IAP LTV（30d 窗口）, type: "decimal(18,2)"}
-      - {n: ltv_iap_90d, cn: IAP LTV（90d 窗口）, type: "decimal(18,2)"}
-      - {n: ltv_iap_180d, cn: IAP LTV（180d 窗口）, type: "decimal(18,2)"}
-      - {n: ltv_total_1d, cn: 合计 LTV（1d 窗口）, type: "decimal(18,2)"}
-      - {n: ltv_total_24h, cn: 合计 LTV（24h 窗口）, type: "decimal(18,2)"}
-      - {n: ltv_total_3d, cn: 合计 LTV（3d 窗口）, type: "decimal(18,2)"}
-      - {n: ltv_total_7d, cn: 合计 LTV（7d 窗口）, type: "decimal(18,2)"}
-      - {n: ltv_total_30d, cn: 合计 LTV（30d 窗口）, type: "decimal(18,2)"}
-      - {n: ltv_total_90d, cn: 合计 LTV（90d 窗口）, type: "decimal(18,2)"}
-      - {n: ltv_total_180d, cn: 合计 LTV（180d 窗口）, type: "decimal(18,2)"}
-      - {n: roi_1d, cn: ROI（1d 归因窗口）, type: "decimal(18,4)"}
-      - {n: roi_24h, cn: ROI（24h 归因窗口）, type: "decimal(18,4)"}
-      - {n: roi_3d, cn: ROI（3d 归因窗口）, type: "decimal(18,4)"}
-      - {n: roi_7d, cn: ROI（7d 归因窗口）, type: "decimal(18,4)"}
-      - {n: roi_30d, cn: ROI（30d 归因窗口）, type: "decimal(18,4)"}
-      - {n: roi_90d, cn: ROI（90d 归因窗口）, type: "decimal(18,4)"}
-      - {n: roi_180d, cn: ROI（180d 归因窗口）, type: "decimal(18,4)"}
+      - {n: ad_cost_7d, cn: 近 7 日消耗（聚合）, type: "decimal(18,2)", time_semantics: rolling}
+      - {n: ad_cost_30d, cn: 近 30 日消耗（聚合）, type: "decimal(18,2)", time_semantics: rolling}
+      - {n: ad_cost_90d, cn: 近 90 日消耗（聚合）, type: "decimal(18,2)", time_semantics: rolling}
+      - {n: ad_cost_180d, cn: 近 180 日消耗（聚合）, type: "decimal(18,2)", time_semantics: rolling}
+      - {n: ad_cost_7d_avg, cn: 近 7 日日均消耗, type: "decimal(18,2)", time_semantics: rolling}
+      - {n: ad_cost_30d_avg, cn: 近 30 日日均消耗, type: "decimal(18,2)", time_semantics: rolling}
+      - {n: ltv_iaa_1d, cn: IAA LTV（1d 窗口）, type: "decimal(18,2)", time_semantics: cohort}
+      - {n: ltv_iaa_24h, cn: IAA LTV（24h 窗口）, type: "decimal(18,2)", time_semantics: cohort}
+      - {n: ltv_iaa_3d, cn: IAA LTV（3d 窗口）, type: "decimal(18,2)", time_semantics: cohort}
+      - {n: ltv_iaa_7d, cn: IAA LTV（7d 窗口）, type: "decimal(18,2)", time_semantics: cohort}
+      - {n: ltv_iaa_30d, cn: IAA LTV（30d 窗口）, type: "decimal(18,2)", time_semantics: cohort}
+      - {n: ltv_iaa_90d, cn: IAA LTV（90d 窗口）, type: "decimal(18,2)", time_semantics: cohort}
+      - {n: ltv_iaa_180d, cn: IAA LTV（180d 窗口）, type: "decimal(18,2)", time_semantics: cohort}
+      - {n: ltv_iap_1d, cn: IAP LTV（1d 窗口）, type: "decimal(18,2)", time_semantics: cohort}
+      - {n: ltv_iap_24h, cn: IAP LTV（24h 窗口）, type: "decimal(18,2)", time_semantics: cohort}
+      - {n: ltv_iap_3d, cn: IAP LTV（3d 窗口）, type: "decimal(18,2)", time_semantics: cohort}
+      - {n: ltv_iap_7d, cn: IAP LTV（7d 窗口）, type: "decimal(18,2)", time_semantics: cohort}
+      - {n: ltv_iap_30d, cn: IAP LTV（30d 窗口）, type: "decimal(18,2)", time_semantics: cohort}
+      - {n: ltv_iap_90d, cn: IAP LTV（90d 窗口）, type: "decimal(18,2)", time_semantics: cohort}
+      - {n: ltv_iap_180d, cn: IAP LTV（180d 窗口）, type: "decimal(18,2)", time_semantics: cohort}
+      - {n: ltv_total_1d, cn: 合计 LTV（1d 窗口）, type: "decimal(18,2)", time_semantics: cohort}
+      - {n: ltv_total_24h, cn: 合计 LTV（24h 窗口）, type: "decimal(18,2)", time_semantics: cohort}
+      - {n: ltv_total_3d, cn: 合计 LTV（3d 窗口）, type: "decimal(18,2)", time_semantics: cohort}
+      - {n: ltv_total_7d, cn: 合计 LTV（7d 窗口）, type: "decimal(18,2)", time_semantics: cohort}
+      - {n: ltv_total_30d, cn: 合计 LTV（30d 窗口）, type: "decimal(18,2)", time_semantics: cohort}
+      - {n: ltv_total_90d, cn: 合计 LTV（90d 窗口）, type: "decimal(18,2)", time_semantics: cohort}
+      - {n: ltv_total_180d, cn: 合计 LTV（180d 窗口）, type: "decimal(18,2)", time_semantics: cohort}
+      - {n: roi_1d, cn: ROI（1d 归因窗口）, type: "decimal(18,4)", time_semantics: cohort}
+      - {n: roi_24h, cn: ROI（24h 归因窗口）, type: "decimal(18,4)", time_semantics: cohort}
+      - {n: roi_3d, cn: ROI（3d 归因窗口）, type: "decimal(18,4)", time_semantics: cohort}
+      - {n: roi_7d, cn: ROI（7d 归因窗口）, type: "decimal(18,4)", time_semantics: cohort}
+      - {n: roi_30d, cn: ROI（30d 归因窗口）, type: "decimal(18,4)", time_semantics: cohort}
+      - {n: roi_90d, cn: ROI（90d 归因窗口）, type: "decimal(18,4)", time_semantics: cohort}
+      - {n: roi_180d, cn: ROI（180d 归因窗口）, type: "decimal(18,4)", time_semantics: cohort}
 
   - name: adm_buy_attrib_summary_ds
     cn: 买量归因汇总宽表（行业 × 广告位 × 委托人）
     layer: adm
     expose: true
     grain: industry_id × ad_pos_id × principle_id × dt
+    unique_keys: [[industry_id, ad_pos_id, principle_id, dt]]
     refresh: 日更（T+1）
     columns:
       - {n: dt, cn: 分区日期, type: string}
@@ -331,18 +368,21 @@ tables:
       - {n: ad_pos_id, cn: 广告位 ID, type: string}
       - {n: principle_id, cn: 委托人 ID, type: string}
       - {n: ad_cost_1d, cn: 当日消耗, type: "decimal(18,2)"}
-      - {n: ad_cost_7d, cn: 近 7 日消耗（聚合）, type: "decimal(18,2)"}
-      - {n: ad_cost_30d, cn: 近 30 日消耗（聚合）, type: "decimal(18,2)"}
+      - {n: ad_cost_7d, cn: 近 7 日消耗（聚合）, type: "decimal(18,2)", time_semantics: rolling}
+      - {n: ad_cost_30d, cn: 近 30 日消耗（聚合）, type: "decimal(18,2)", time_semantics: rolling}
       - {n: activate_cnt_1d, cn: 当日激活量, type: bigint}
-      - {n: activate_cnt_7d, cn: 近 7 日激活量（聚合）, type: bigint}
+      - {n: activate_cnt_7d, cn: 近 7 日激活量（聚合）, type: bigint, time_semantics: rolling}
       - {n: attrib_rate_1d, cn: 当日归因率, type: "decimal(18,4)"}
-      - {n: attrib_rate_7d, cn: 近 7 日归因率, type: "decimal(18,4)"}
+      - {n: attrib_rate_7d, cn: 近 7 日归因率, type: "decimal(18,4)", time_semantics: rolling}
 
   - name: adm_policy_settle_ds
     cn: 政策结算汇总（政策 × 行业 × 结算周期）
     layer: adm
     expose: true
     grain: policy_id × industry_id × settle_cycle × dt
+    # 2026-12-14 修造数：原来每个 (policy, principle) 追加一行、40 行只 4 个键（join 会放大 10 倍）。
+    # 现在按声明的 grain 聚合（委托人分层留在 mid_settle_detail_1d），键在真库唯一，可以 join。
+    unique_keys: [[policy_id, industry_id, settle_cycle, dt]]
     refresh: 月更 / 季更（按结算周期）
     columns:
       - {n: dt, cn: 分区日期, type: string}
@@ -360,6 +400,7 @@ tables:
     layer: adm
     expose: true
     grain: policy_id × factor_code × version × dt
+    unique_keys: [[policy_id, factor_code, version, dt]]
     refresh: 政策变更时新增版本
     columns:
       - {n: dt, cn: 分区日期, type: string}
@@ -385,3 +426,101 @@ tables:
       - {n: feat_expo_7d, cn: 近 7 日曝光特征, type: bigint}
       - {n: feat_clk_7d, cn: 近 7 日点击特征, type: bigint}
       - {n: label_activate, cn: 激活标签, type: int, exposure: restricted}
+
+# ============================================================================
+# 允许的连接（方向 = 多 → 一；右侧的 on 列必须覆盖其 unique_keys 之一）
+# ----------------------------------------------------------------------------
+# 为什么把这件事写死在语义层而不是让模型自由 join：
+#   阶段 4 真实问法里，两条稳定答错的题（3/3）都不是语法错，是**连接错**：
+#     r29 `mid_buy_convert_1d c join dim_ad_pos_df p on c.group_id = p.game_id`
+#         —— 键写错，执行成功、返回 0 行，看起来像「没有数据」；
+#     r30 `mid_game_1d g join dim_game_df d on g.principle_id = d.principle_id`
+#         —— 一个委托人有多款游戏，消耗被复制到每款游戏上，真库放大 1.2 倍。
+#   两条都跑得通、都有理由，只有把连接图写下来才能机械判定。
+# 判定规则：右侧 ON 列覆盖某个 unique_key → N:1 安全；否则就是 1:N 扇出，必须拦。
+# ============================================================================
+joins:
+  # ---- 明细 → 维表（维表主键唯一，安全）----
+  - {left: mid_game_1d, right: dim_industry_df, on_cols: [[industry_id, industry_id]]}
+  - {left: mid_game_1d, right: dim_principle_df, on_cols: [[principle_id, principle_id]]}
+  - {left: mid_buy_convert_1d, right: dim_group_df, on_cols: [[group_id, group_id]]}
+  - {left: mid_buy_convert_1d, right: dim_group_df, on_cols: [[child_unit_id, group_id]], note: 子单元 → 单元}
+  - {left: mid_buy_convert_1d, right: dim_ad_df, on_cols: [[ad_id, ad_id]]}
+  - {left: mid_buy_convert_1d, right: dim_principle_df, on_cols: [[principle_id, principle_id]]}
+  - {left: mid_media_monetize_1d, right: dim_game_df, on_cols: [[game_id, game_id]]}
+  - {left: mid_media_monetize_1d, right: dim_ad_pos_df, on_cols: [[ad_pos_id, ad_pos_id]]}
+  - {left: mid_attrib_1d, right: dim_group_df, on_cols: [[group_id, group_id]]}
+  - {left: mid_attrib_1d, right: dim_principle_df, on_cols: [[principle_id, principle_id]]}
+  - {left: mid_ltv_1d, right: dim_game_df, on_cols: [[game_id, game_id]], note: 2026-12-14 起 game_id 有值，可正常连}
+  - {left: mid_ltv_1d, right: dim_principle_df, on_cols: [[principle_id, principle_id]]}
+  - {left: mid_revisit_1d, right: dim_game_df, on_cols: [[game_id, game_id]]}
+  - {left: mid_traffic_1d, right: dim_game_df, on_cols: [[game_id, game_id]]}
+  - {left: mid_policy_base_1d, right: dim_policy_df, on_cols: [[policy_id, policy_id]]}
+  - {left: mid_policy_base_1d, right: dim_principle_df, on_cols: [[principle_id, principle_id]]}
+  - {left: mid_settle_detail_1d, right: dim_policy_df, on_cols: [[policy_id, policy_id]]}
+  - {left: mid_settle_detail_1d, right: dim_principle_df, on_cols: [[principle_id, principle_id]]}
+  - {left: adm_custom_disclose_ds, right: dim_principle_df, on_cols: [[principle_id, principle_id]]}
+  - {left: adm_custom_disclose_ds, right: dim_industry_df, on_cols: [[industry_id, industry_id]]}
+  - {left: adm_buy_attrib_summary_ds, right: dim_industry_df, on_cols: [[industry_id, industry_id]]}
+  - {left: adm_buy_attrib_summary_ds, right: dim_ad_pos_df, on_cols: [[ad_pos_id, ad_pos_id]]}
+  - {left: adm_buy_attrib_summary_ds, right: dim_principle_df, on_cols: [[principle_id, principle_id]]}
+  - {left: adm_policy_factor_ds, right: dim_policy_df, on_cols: [[policy_id, policy_id]]}
+  - {left: mid_attrib_1d, right: dim_ad_df, on_cols: [[ad_id, ad_id]], note: 2026-12-14 起 ad_id 有值，可按创意看归因}
+  - {left: adm_policy_settle_ds, right: dim_policy_df, on_cols: [[policy_id, policy_id]], note: 2026-12-14 聚合后键唯一}
+  - {left: adm_policy_settle_ds, right: dim_industry_df, on_cols: [[industry_id, industry_id]]}
+
+  # ---- 维表 → 维表（沿层级向上，仍是 N:1）----
+  - {left: dim_game_df, right: dim_principle_df, on_cols: [[principle_id, principle_id]]}
+  - {left: dim_ad_pos_df, right: dim_game_df, on_cols: [[game_id, game_id]]}
+  - {left: dim_group_df, right: dim_principle_df, on_cols: [[principle_id, principle_id]]}
+  - {left: dim_group_df, right: dim_group_df, on_cols: [[parent_unit_id, group_id]], note: 父子单元自连}
+  - {left: dim_ad_df, right: dim_group_df, on_cols: [[group_id, group_id]]}
+  - {left: dim_ad_df, right: dim_principle_df, on_cols: [[principle_id, principle_id]]}
+  - {left: dim_policy_df, right: dim_industry_df, on_cols: [[industry_id, industry_id]]}
+
+  # ---- 明细 → 明细（唯一允许的一对：归因率要拿消耗做分母，必须四键齐全）----
+  - {left: mid_attrib_1d, right: mid_buy_convert_1d,
+     on_cols: [[principle_id, principle_id], [group_id, group_id], [ad_id, ad_id], [dt, dt]]}
+
+  # ---- 显式禁止（1:N）：声明出来是为了给出可读理由，不是为了放行 ----
+  - left: mid_game_1d
+    right: dim_game_df
+    on_cols: [[principle_id, principle_id]]
+    card: "1:N"
+    why: |
+      一个委托人有多款游戏：按 principle_id 连 dim_game 会把委托人层消耗复制到每款游戏上，
+      再按游戏分组就是假数（r30 真库实测放大 1.2 倍）。激活量同理（r01/r25）。
+      这一粒度上能算的是「按行业 / 按委托人」。
+  - left: mid_buy_convert_1d
+    right: dim_game_df
+    on_cols: [[principle_id, principle_id]]
+    card: "1:N"
+    why: |
+      同上：买量明细没有 game_id，只能借 principle_id 连维表 → 一对多扇出。
+      问「按游戏看激活量」应拒答 + 给替代口径（按行业/按委托人）。
+  - left: mid_revisit_1d
+    right: mid_traffic_1d
+    on_cols: [[game_id, game_id], [dt, dt]]
+    card: "1:N"
+    why: |
+      traffic 是 game×channel×dt 粒度：一个游戏一天有多个渠道行，直接 join 会把复访数
+      按渠道数放大（约 3 倍）。要算复访率必须先把 traffic 聚合到 (game_id, dt) 的子查询再连。
+  - left: mid_ltv_1d
+    right: mid_buy_convert_1d
+    on_cols: [[principle_id, principle_id]]
+    card: "1:N"
+    why: |
+      ltv 是 principle×game×type×window×dt，买量明细是 principle×group×ad×dt：
+      两边都没有能对齐对方唯一键的键，连上必然乘行。LTV/ROI 已在宽表里算好，别在这里拼。
+
+# ============================================================================
+# 已登记的数据缺口（全 NULL 列）——登记了才允许继续跑
+# ----------------------------------------------------------------------------
+# 「列存在」不等于「能分组」。守卫逻辑：新出现的全 NULL 列 → fail（不登记就别想跑）；
+# 登记了但列已有值（修好了）→ 也 fail，提醒删条目。
+# 现状（2026-12-14 修造数后）：**0 条**。原来登记的两条已修进 gen_data.py
+# （mid_ltv_1d.game_id / mid_attrib_1d.ad_id 按维度拆行并保和），条目按守卫要求删除。
+# 留着这张空表和三条注释，是因为下一次「造数漏列」不会打招呼——
+# 而这次是靠 grammar 之外的一条人肉排查才发现的（r14 三次 0 行，先怀疑模型、再怀疑 SQL）。
+# ============================================================================
+known_gaps: []

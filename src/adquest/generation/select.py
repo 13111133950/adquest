@@ -27,6 +27,10 @@ from ..retrieval.units import Unit
 
 _CN_SUFFIX = (" ID", " 编号", "名称", "id")
 _PAREN = re.compile(r"[（(][^）)]*[）)]")
+# 维表主键中文名常带动作前缀：「投放单元」→ 口语只会说「单元」。
+# 不剥的话「哪个单元花得最多」探不到槽位，模型按 group_id 分组就被记成维度漂移（r07 实测）。
+# 只剥明确的两字前缀，不做泛化的「取后两字」——那样「广告位」会被剥成「告位」。
+_CN_PREFIX = ("投放", "展示", "所属")
 
 
 def _dim_token(col_cn: str) -> list[str]:
@@ -39,7 +43,10 @@ def _dim_token(col_cn: str) -> list[str]:
             break
     if base and base not in outs:
         outs.append(base)
-    outs += [o.replace("所属", "").strip() for o in list(outs)]
+    for o in list(outs):
+        for pfx in _CN_PREFIX:
+            if o.startswith(pfx) and len(o) - len(pfx) >= 2:
+                outs.append(o[len(pfx):].strip())
     return [o for o in dict.fromkeys(outs) if len(o) >= 2]
 
 
@@ -87,6 +94,10 @@ def _strip_declared_names(question: str, schema: dict) -> str:
     names: set[str] = {m.get("cn", "") for m in schema["metrics"]}
     for m in schema["metrics"]:
         names |= {a for a in (m.get("aliases") or []) if isinstance(a, str)}
+    # 「买变比 / ROI」这类复合名要拆开也能认：用户嘴里只说其中一半（「ROI 多少」），
+    # 整串匹配不上，于是「ROI」既没被抹掉、也不在别名里——2026-12-14 实测，
+    # 「打不正的话 ROI 多少」因此被反问（指标其实已经说清了）。
+    names |= {p.strip() for n in list(names) if "/" in n for p in n.split("/")}
     for t in schema["tables"]:
         for c in t["columns"]:
             # 有 additive 标记的才算度量列；维度列（*_id + 名称列）不抹
@@ -223,6 +234,110 @@ def select(
 
     sel.units = sel.units[:k]
     return sel
+
+
+def mentioned_dims(question: str, schema: dict) -> set[str]:
+    """问法里**明说了**的维度列名（含事实表里的非 id 维度列，如 `channel`）。
+
+    为什么单靠槽位不够：`detect_slots` 只认维表的 `*_id`，而 `channel` / `game_type` /
+    `revisit_src` 这些维度是**事实表里的普通列**，槽位永远看不见。
+    实测：「几个主要渠道的量分别是多少」明明要求按渠道，却被判成「维度漂移」——
+    这类假警报多了，真警报就没人看了。
+    只在**抹掉度量名之后**的问法里找，保证「政策结算金额」里的「政策」不算（它属于指标名）。
+    """
+    q = _strip_declared_names(question or "", schema)
+    out: set[str] = set()
+    for t in schema["tables"]:
+        for c in t["columns"]:
+            if c.get("additive") is not None:  # 有 additive 标记 = 度量，不是维度
+                continue
+            cn = str(c.get("cn") or "")
+            if (len(cn) >= 2 and cn in q) or (c["n"] in q):
+                out.add(c["n"])
+    return out
+
+
+# 分组意图词：出现这些词，说明用户要的是多条/分维度的结果。
+# 单值守卫必须让路——否则正常的分组问题会被判成「答非所问」，
+# 而「拦住正确的事」比「放过错的事」更贵：它会训练用户关掉守卫。
+_BREAKDOWN_WORDS = (
+    "每", "各", "分别", "按", "拆分", "对比", "分布", "趋势", "占比", "比例",
+    "排名", "排行", "排序", "哪些", "哪个", "最高", "最低", "最多", "最少", "分层",
+)
+_BREAKDOWN_RE = re.compile(r"(前|top|TOP)\s*\d+|前十|前五|前三", re.I)
+
+
+def dim_display_cols(schema: dict) -> dict[str, str]:
+    """维表的「展示列 → 主键列」映射（principle_name → principle_id 这类）。
+
+    为什么要单独一张表：`detect_slots` 只认 `*_id`，问法里说「按行业看」命中的是 `industry_id`；
+    而模型分组时更愿意用 `industry_name`（人能读）。判「有没有多分组」时若只比 ID，
+    就会把「按行业看 → group by industry_name」判成维度漂移——**这是假警报**，
+    而假警报多了之后真警报就没人看（r15/r19 实测各 1 条）。
+    """
+    out: dict[str, str] = {}
+    for t in schema["tables"]:
+        if t.get("layer") != "dim":
+            continue
+        ids = {c["n"] for c in t["columns"] if c["n"].endswith("_id")}
+        for c in t["columns"]:
+            if c["n"].endswith("_name") and c["n"][:-5] + "_id" in ids:
+                out[f"{t['name']}.{c['n']}"] = c["n"][:-5] + "_id"
+    return out
+
+
+def wants_breakdown(question: str, schema: dict) -> bool:
+    """这个问题是不是**要分维度**（多条结果）。
+
+    三个来源任一命中即算要分组：槽位（维表主键被点名）、维度列名被点名、分组意图词。
+    三个都不命中 → 用户要的是一个数。这时候 SQL 若按维度分组，
+    得到的就是「答 1 行变 50 行」——数值全对、粒度错、不报错，业务方最容易当真。
+    没有问法（离线跑反例）时返回 True，即**不判**：不知道用户要什么就不要猜。
+    """
+    q = (question or "").strip()
+    if not q:
+        return True
+    if detect_slots(q, schema) or mentioned_dims(q, schema):
+        return True
+    if any(w in q for w in _BREAKDOWN_WORDS):
+        return True
+    return bool(_BREAKDOWN_RE.search(q))
+
+
+# 单值最值：「哪个 / 谁 / 最 X」要的是**第一名**，不是榜单。
+# 为什么要单独一条判据：`_BREAKDOWN_WORDS` 里收了「哪个 / 最高 / 最多」，本意是「要分组」，
+# 结果把「哪个单元花得最多」也判成了「要一份榜单」→ 模型给 Top10（r07 / r08 / r14 实测）。
+# 「要不要分组」与「要几行」是两件事：单值最值仍要按维度 group by，但必须 limit 1。
+_SINGLE_HINT_RE = re.compile(r"哪个|哪一个|哪家|哪位|谁")
+_SUPERLATIVE_RE = re.compile(r"最[高低多少贵便宜好差强弱赚亏快慢早晚近远大小长短老新]|第一名|排第一|榜首")
+# 「最近 / 最新 / 最后」里的「最」是**时间副词**，不是最值。
+# 2026-12-14 扩题 r45 抓到：`wants_single('按政策看最近一周的结算金额')` 返回 True，
+# 于是 R14 把「按政策拆 4 行」判成「该给第一名却没 limit 1」——**正确写法被规则拦**。
+# 而且方向反了之后两条路都错：给 4 行被拦，给 1 行少 3 个政策（模型恰好选了后者）。
+_TIME_ADV_RE = re.compile(r"最近|最新|最后|最末|最前|最上|最下")
+
+# 明确要多条的标记：前 N / top N / 十个 / 前十 / 哪些 / 每 / 各 / 分别 / 趋势 / 拆开 …
+_MULTI_MARK_RE = re.compile(
+    r"(?:前|top|Top|TOP|第)\s*\d+|前[一二三四五六七八九十]|哪些|哪几个|每|各|分别|几个"
+    r"|趋势|逐[日天周月]|拆开|对比|分布|占比|排名|排行|\d+\s*(?:个|名|条|家)")
+
+
+def wants_single(question: str, schema: dict) -> bool:
+    """问法是不是要**一个最值**（第一名），而不是一份榜单／一组分组。
+
+    判据：出现「哪个 / 谁」或「最 X / 第一名」，且**没有**「前 N / top N / 十个 / 哪些 / 每 / 各 / 分别」这类多值标记。
+
+    它不取代 `wants_breakdown`：单值最值仍然要按维度 group by，只是必须 `limit 1`。
+    「最贵的 10 个」不算单值（有「10 个」），「前十」也不算——这两类是榜单，本来就该多行。
+    """
+    q = (question or "").strip()
+    if not q:
+        return False
+    # 先掩掉时间副词再判：「最近一周」「最新的数」不是「要第一名」。
+    q = _TIME_ADV_RE.sub("", q)
+    if _MULTI_MARK_RE.search(q):
+        return False
+    return bool(_SINGLE_HINT_RE.search(q) or _SUPERLATIVE_RE.search(q))
 
 
 def required_filters(sel: Selection, schema: dict) -> dict[str, str]:

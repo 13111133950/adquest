@@ -40,16 +40,30 @@ RULES = """你是「游戏广告域」数仓 adadm 的取数助手。把业务�
    问「哪个游戏 / 哪个广告位」时，按可查的 ID 分组排序出榜（ID 可展示），
    在 assumptions 里写明「名称受限，仅展示 ID」——照常出数。
    只有用户**明确索取受限字段本身**（客户真名、合同日期、分成条款、付费金额）才拒答。
-6. 两种窗口取法不能混：
-   - 明细表（mid_*_1d）按天存，要"最近 N 天"就**对 N 个分区聚合**（sum/avg）；
-   - 宽表（adm_*_ds）里形如 `xxx_7d` 的列是"截至该 dt 的 7 天累计值"，
-     取**最新一天的一行**即可，再跨 dt sum 会重复计数。
+6. 宽表里带窗口后缀的列，时间语义**看列标注、不看后缀**（同一个 `_7d` 在库里有两套意思）：
+   - 标 `[滚动]`（如 ad_cost_7d、activate_cnt_7d）：截至该 dt 的近 N 天累计。
+     只能先钉到一天（`dt='<快照日>'`）再求和，或 `group by dt` 看每天的值；
+     跨 dt 再 sum/avg/max 会把重叠的窗口反复相加。要「最近 N 天合计」请改用 `_1d` 列对 N 个分区求和。
+   - 标 `[归因窗口]`（如 ltv_iaa_7d、roi_7d）：当日 cohort 在 N 天窗口内的值，跨天可求和，
+     但**不同窗口的两列不能相加**，也不能和 `[滚动]` 列混算。
 7. 指标若标了 `默认过滤:列=值`（如 `ltv_iaa` 的 `attrib_window='7d'`），而问法没说这个维度取什么值，
    **SQL 里必须加上该等值条件**，并在 assumptions 里写明「按默认归因窗口 7d」。
    这类表同一 `(dt, 维度)` 下按窗口存了多行，不钉窗口等于把 1d/24h/3d/7d/30d 全相加，会放大数倍。
    问法明说了窗口（"1天窗口的 LTV"）或要"各窗口对比"时，按问法来，不受默认值约束。
 8. 金额 `round(x, 2)`；比率 `round(x, 4)`；排名类必须写 `order by ... desc` 并给 `limit`。
-9. 只输出一个 JSON 对象，不要解释、不要 markdown 代码围栏。
+   **累计 ≠ 日均**：问法说「累计 / 一共 / 总共 / 合计 / 加起来」时要 `sum`，不要返回 `avg`——那是另一个数（差一个天数），业务方看不出却会直接用。
+   本层算不出累计（去重列跨天会重复计数）时**拒答并说明**，不要自己换成日均。
+   **没写时间就用「数据窗口」**：user 消息里给了起止 `yyyyMMdd` 与天数，问法没有更具体的时间时，`dt` 必须覆盖这个区间；只取一天等于把「最近 N 天」答成「今天」。
+9. 跨表连接只能用「可用的跨表连接」里列出的键，方向一律「多 → 一」（右端那个键唯一）。
+   要连的右端是一张明细表（一个键有多行）时，先把右端 `group by` 到唯一键做成子查询再连。
+   直接按共享维度键连明细表跑得通，但左边的每个值会被复制到右边每行上——数是假的。
+10. **问法要一个数就给一个数**：问法里没有「每 / 各 / 分别 / 哪些 / 排名 / 前 N / 按某维度 / 分布 / 趋势 / 占比 / 对比 / 拆开」
+    这类词、也没有点名维度时，**不要 `group by` 维度列**——那会把 1 行答案变成几十行：
+    数都对、粒度错、不报错，业务方最容易把它当真。只有问法明确要「按某维度看」时才分组。
+    **两种例外要分清**：
+    · 问「哪个 / 谁 / 最 X / 第一名」= 要**第一名**：按该维度 `group by` 后 `order by 度量 desc limit 1`，只给 1 行。给 Top10 是答非所问。
+    · 问「前 10 / 最贵的 10 个 / 排名前十」= 要榜单：`order by 度量 desc limit N`，给 N 行。
+11. 只输出一个 JSON 对象，不要解释、不要 markdown 代码围栏。
    **字符串值里不得出现英文双引号 `"`**——要引用词就用「」或单引号，否则整个 JSON 无效、这条答作废：
    {"decision":"sql","sql":"...","reason":"为什么这么算（一句话，≤40 字）","assumptions":["隐含假设"]}
    或 {"decision":"refuse","sql":"","reason":"缺什么、为什么不给","assumptions":[]}
@@ -92,12 +106,43 @@ def _digest(schema_json: str) -> str:
                 bits.append("·受限")
             if c.get("additive") is False:
                 bits.append("·不可加")
+            # 时间语义标在列上，不靠后缀猜：ad_cost_7d 是滚动累计，ltv_iaa_7d 是归因窗口
+            ts = c.get("time_semantics")
+            if ts == "rolling":
+                bits.append("·滚动")
+            elif ts == "cohort":
+                bits.append("·归因窗口")
             enum = c.get("enum") or {}
             if enum and len(enum) <= 6:
                 bits.append("={" + "/".join(enum.keys()) + "}")
             cols.append("".join(bits) + ")")
         out.append("  " + ", ".join(cols))
         out.append("")
+    return "\n".join(out)
+
+
+@lru_cache(maxsize=1)
+def _joins(schema_json: str) -> str:
+    """可连的边（只列 N:1）：模型最容易犯的错不是写不出聚合，是**连错键**。
+
+    为什么写进前缀而不是让它自由 join：连接图的判断需要知道「右端那个键唯不唯一」，
+    这件事模型看不出来（列在不在它看得见，一列里是不是一行一个值它看不见）。
+    阶段 4 的 r29/r30 就是靠这一点静默出错的——执行成功、有理由、数是假的。
+    """
+    import json
+
+    schema = json.loads(schema_json)
+    ok = [j for j in (schema.get("joins") or []) if str(j.get("card", "N:1")) != "1:N"]
+    out = ["## 可用的跨表连接（只有这些键；方向一律 多 → 一，右端键唯一，可安全聚合）", ""]
+    for j in ok:
+        pairs = " and ".join(f"{j['left']}.{p[0]} = {j['right']}.{p[1]}"
+                             for p in (j.get("on_cols") or []))
+        out.append(f"- {pairs}")
+    out += [
+        "",
+        "不在上表里的组合一律按扇出处理：右端是明细表时，先把它 `group by` 到唯一键做成子查询再连。",
+        "维表里「名称受限」的列（restricted）不得进 SQL；按 ID 分组即可。",
+    ]
     return "\n".join(out)
 
 
@@ -132,7 +177,7 @@ def build_system(schema: dict) -> str:
     import json
 
     key = json.dumps(schema, ensure_ascii=False, sort_keys=True)
-    return "\n\n".join([RULES, _digest(key), _catalog(key), FEW_SHOT])
+    return "\n\n".join([RULES, _digest(key), _joins(key), _catalog(key), FEW_SHOT])
 
 
 def build_user(question: str, sel: Selection, as_of: str, start: str, end: str, days: int,
