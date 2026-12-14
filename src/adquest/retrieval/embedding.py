@@ -47,7 +47,15 @@ def api_key() -> str | None:
     return os.environ.get("DASHSCOPE_API_KEY") or os.environ.get("BAILIAN_API_KEY")
 
 
-def _post(url: str, payload: dict, headers: dict | None = None, timeout: int = 60) -> dict:
+def _post(url: str, payload: dict, headers: dict | None = None, timeout: int = 60,
+          direct: bool = False) -> dict:
+    """`direct=True` 绕过 HTTP_PROXY，只用于本地服务。
+
+    这条不是洁癖：机器上一旦有 `HTTP_PROXY=http://127.0.0.1:xxxx`（IDE / 网关工具常设），
+    urllib 会把 `127.0.0.1:11434` 也送去代理，代理回一句 **502 Bad Gateway**——
+    报错看起来像「ollama 挂了」，实际服务健康、`curl` 也可能被同样劫持。
+    本地地址永远不该走代理，所以这里显式直连。
+    """
     data = json.dumps(payload).encode("utf-8")
     req = urllib.request.Request(
         url,
@@ -55,7 +63,11 @@ def _post(url: str, payload: dict, headers: dict | None = None, timeout: int = 6
         headers={"Content-Type": "application/json", **(headers or {})},
         method="POST",
     )
-    with urllib.request.urlopen(req, timeout=timeout) as resp:
+    if direct:
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({})).open
+    else:
+        opener = urllib.request.urlopen
+    with opener(req, timeout=timeout) as resp:
         return json.loads(resp.read().decode("utf-8"))
 
 
@@ -65,6 +77,7 @@ def ollama_embed(texts: list[str], model: str = EMBED_MODEL) -> list[list[float]
             f"{OLLAMA_BASE}/api/embed",
             {"model": model, "input": texts},
             timeout=180,
+            direct=True,  # 本地服务，绕过 HTTP_PROXY（见 _post 注释）
         )
     except urllib.error.URLError as e:
         raise SystemExit(

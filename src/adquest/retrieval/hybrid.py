@@ -92,13 +92,15 @@ class HybridSearcher:
     ):
         bm_scores = self.bm.scores(query)
         bm_rank = sorted(range(len(self.units)), key=lambda i: (-bm_scores[i], i))
-        vec_rank = self._vec_rank(query)
 
         fused: dict[int, float] = {}
         for rank, idx in enumerate(bm_rank):
             fused[idx] = fused.get(idx, 0.0) + w_bm / (rrf_k + rank + 1)
-        for rank, idx in enumerate(vec_rank):
-            fused[idx] = fused.get(idx, 0.0) + w_vec / (rrf_k + rank + 1)
+        # w_vec=0 时完全不碰向量：这样才能在没有 ollama 的环境里跑纯 BM25
+        # （离线自测、CI、别人的机器）。否则「跑个守卫」会先要求起一个 embedding 服务。
+        if w_vec > 0:
+            for rank, idx in enumerate(self._vec_rank(query)):
+                fused[idx] = fused.get(idx, 0.0) + w_vec / (rrf_k + rank + 1)
 
         ranked = sorted(fused.items(), key=lambda kv: (-kv[1], kv[0]))[:n]
 

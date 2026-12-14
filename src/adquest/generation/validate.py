@@ -155,7 +155,7 @@ def check_sql(sql: str, schema: dict, whitelist: dict | None = None, denylist: d
                 Violation(
                     "R7_ADDITIVE",
                     f"{sorted(hit)} 不可加（去重类），禁止跨天 sum；"
-                    f"要么按 dt 分组先算单日，要么用 avg",
+                    f"须按 dt 分组先算单日值，外层再对多天取 avg",
                 )
             )
 
@@ -169,6 +169,25 @@ def check_sql(sql: str, schema: dict, whitelist: dict | None = None, denylist: d
                     "R8_DEFAULT_FILTER",
                     f"缺默认过滤 {col}='{val}'：该表按 {col} 多维存行，"
                     f"不钉窗口会把多个窗口的行相加（数值会被放大数倍）",
+                )
+            )
+
+    # R9 粒度垮塌：去重类列在**未按 dt 分组**的查询里被 avg / max / min 直接碾平。
+    # 来由（阶段 4 实测）：R7 的修复提示里写了「或改用 avg」，模型照抄成 `avg(show_uv)`；
+    # 校验放行、执行成功、结果 45511 —— gold 1092269，正好差 24 倍（该表每天 24 行维度）。
+    # 根因不是模型乱写，是**提示本身给错了方向**：avg(原始列) 不等于「日均」，
+    # 它把广告位×游戏一起平均掉了。日均必须是「先把每天按维度 sum 成单日值，再对天取 avg」。
+    for node in tree.walk():
+        if not isinstance(node, (exp.Avg, exp.Max, exp.Min)):
+            continue
+        names = {c.name for c in node.find_all(exp.Column)}
+        hit = names & additive_false
+        if hit and not _grouped_by_dt(node):
+            out.violations.append(
+                Violation(
+                    "R9_AGG_GRAIN",
+                    f"{sorted(hit)} 在原始行上取 {type(node).__name__.upper()}，会把维度（广告位/游戏）碾平；"
+                    f"该指标按 dt×维度 存行，须先 group by dt 汇总成单日值，外层再取日均/极值",
                 )
             )
 

@@ -65,6 +65,18 @@ entries:
     sql: select from where group by
     expect: [R1_PARSE]
 
+  # ---------- R9 粒度垮塌：对去重列直接 avg ----------
+  # 阶段 4 实测：这类 SQL 校验能过、执行能跑，结果正好小 24 倍（该表每天 24 行维度）。
+  # 它是被 R7 的旧提示「或改用 avg」教出来的——提示词也是规格的一部分。
+  - id: good_uv_per_day_grouped_avg
+    # 按天分组后对行取均值是合法诊断口径（R9 只拦「不分组就碾平」）
+    sql: >
+      select dt, round(avg(show_uv), 0) as v from adadm.mid_media_monetize_1d
+      where dt between '20261206' and '20261212' group by dt order by dt
+  - id: bad_uv_avg_grain
+    sql: select round(avg(show_uv), 2) from adadm.mid_media_monetize_1d where dt between '20261206' and '20261212'
+    expect: [R9_AGG_GRAIN]
+
   # ---------- R8 默认过滤：多时间轴的表必须钉窗口 ----------
   # 这类 SQL 全部合法、能跑通，错在「同一 (dt, 维度) 下多窗口的行被一起 sum」。
   # s06 实测：不钉 attrib_window 得 2078916，钉了得 300779（6.9 倍）。

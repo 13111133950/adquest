@@ -24,7 +24,7 @@ import duckdb
 
 from ..retrieval import build_units, corpus_text, load_schema
 from ..retrieval.hybrid import HybridSearcher
-from . import llm, prompt, timewin
+from . import llm, prompt, repair, timewin
 from .select import blocked_advice, blocked_reasons, select
 from .select import required_filters as _req_filters
 from .validate import check_sql
@@ -51,6 +51,26 @@ class Answer:
     usage: str = ""
     latency_ms: int = 0
     trace: dict = field(default_factory=dict)
+    repairs: int = 0
+    attempts: list[dict] = field(default_factory=list)
+    refused_after_repair: bool = False
+
+    @property
+    def first_violation(self) -> str:
+        """首版被拦的那条违规。答案卡要显示它——「修好了」和「一开始就对」不是一回事。"""
+        for a in self.attempts:
+            if a.get("violations"):
+                return str(a["violations"][0])
+        return ""
+
+    def repair_note(self) -> str:
+        if not self.repairs:
+            return ""
+        if self.decision == "sql":
+            return f"自修复：第 {self.repairs} 轮通过（首版被拦：{self.first_violation}）"
+        if self.refused_after_repair:
+            return f"自修复：{self.repairs} 轮改不动，转为拒答"
+        return f"自修复：{self.repairs} 轮后仍未通过"
 
     def card(self) -> str:
         """给业务方看的答案卡：数字 + 口径 + 边界，不露 SQL 细节。"""
@@ -59,10 +79,13 @@ class Answer:
         lines = [head, f"问题：{self.question}"]
         if self.decision == "refuse":
             lines += [f"结论：答不了 —— {self.reason}"]
+            if self.repairs:
+                lines.append(self.repair_note())
             if self.suggest:
                 lines += ["可以这样问：", *[f"  · {s}" for s in self.suggest]]
         elif self.decision == "invalid":
             lines += ["结论：生成的 SQL 没过静态校验，已拦下（未执行）", *self.violations]
+            lines.append(self.repair_note())
         elif self.decision == "error":
             lines += [f"结论：执行失败 —— {self.reason}"]
         else:
@@ -76,6 +99,8 @@ class Answer:
             lines.append(f"口径：{self.reason}")
             if self.assumptions:
                 lines.append("假设：" + "；".join(self.assumptions))
+            if self.repairs:
+                lines.append(self.repair_note())
             lines.append("可复现：SQL 与校验结果都在 trace 里")
         lines.append(f"[{self.usage} · {self.latency_ms} ms]")
         return "\n".join(lines)
@@ -129,6 +154,19 @@ def _load_searcher(schema: dict):
     return units, HybridSearcher(units, corpus_text(units))
 
 
+def _usage_line(replies: list) -> str:
+    """多轮调用的用量要合起来报。只报末轮会把修复成本藏掉。"""
+    last = replies[-1]
+    if len(replies) == 1:
+        return last.usage_line
+    tin = sum(r.prompt_tokens for r in replies)
+    tout = sum(r.completion_tokens for r in replies)
+    return (
+        f"{last.model} · {len(replies)} 次调用 · 输入 {tin} / 输出 {tout} tokens"
+        f"（末轮缓存命中 {last.cached_tokens}）· 末轮 {last.latency_ms} ms"
+    )
+
+
 def ask(
     question: str,
     con=None,
@@ -137,20 +175,29 @@ def ask(
     units=None,
     model: str = llm.PRIMARY_MODEL,
     verbose: bool = False,
+    max_repairs: int | None = None,
+    w_vec: float = 0.3,
 ) -> Answer:
+    """一条问题走完，带受控自修复。
+
+    修复的入口只有两个：静态校验不过（`invalid`）与执行失败（`error`）。
+    **拒答不是入口**——模型已经判定答不了，重试等于逼它硬凑，会诱发编造；
+    这条是硬边界，`eval/test_repair.py` 用 stub 直接断言它。
+    """
     t0 = time.perf_counter()
     own = con is None
     con = con or duckdb.connect(str(DB), read_only=True)
     schema = schema or load_schema()
     if searcher is None or units is None:
         units, searcher = _load_searcher(schema)
+    budget = repair.MAX_REPAIRS if max_repairs is None else max(0, int(max_repairs))
 
     as_of = timewin.data_as_of(con)
     days, note = timewin.parse_window_days(question)
     start, end = timewin.window(as_of, days)
     window = {"as_of": as_of, "days": days, "start": start, "end": end, "note": note}
 
-    ranked = searcher.search(question, 20, w_vec=0.3)
+    ranked = searcher.search(question, 20, w_vec=w_vec)
     sel = select(question, ranked, units, schema)
     trace = {"candidates": [u.id for u in sel.units], "slots": [s.token for s in sel.slots]}
 
@@ -171,76 +218,119 @@ def ask(
             con.close()
         return ans
 
-    user = prompt.build_user(question, sel, as_of, start, end, days, note)
-    try:
-        reply = llm.chat(
-            [{"role": "system", "content": prompt.build_system(schema)}, {"role": "user", "content": user}],
-            model=model,
-        )
-    except Exception as e:  # noqa: BLE001
-        ans = Answer(question=question, decision="error", reason=f"模型调用失败：{e}",
-                     window=window, trace=trace, latency_ms=int((time.perf_counter() - t0) * 1000))
-        if own:
-            con.close()
-        return ans
+    messages = [
+        {"role": "system", "content": prompt.build_system(schema)},
+        {"role": "user", "content": prompt.build_user(question, sel, as_of, start, end, days, note)},
+    ]
+    ans = Answer(question=question, decision="error", window=window, trace=trace)
+    replies: list = []
+    prev_v: list[str] | None = None  # 上一轮违规集合，用于「一条没消掉就停」
+    used = 0
 
-    ans = Answer(question=question, decision="error", window=window, trace=trace, usage=reply.usage_line)
+    for rd in range(budget + 1):
+        try:
+            reply = llm.chat(messages, model=model)
+        except llm.NeedsApproval:
+            raise
+        except Exception as e:  # noqa: BLE001
+            ans.decision = "error"
+            ans.reason = f"模型调用失败：{e}"
+            break
+        replies.append(reply)
 
-    try:
-        obj = _extract_json(reply.text)
-    except Exception as e:  # noqa: BLE001
-        ans.reason = f"输出不是合法 JSON：{e}｜原文 {reply.text[:180]}"
-        ans.latency_ms = int((time.perf_counter() - t0) * 1000)
-        if own:
-            con.close()
-        return ans
+        try:
+            obj = _extract_json(reply.text)
+        except Exception as e:  # noqa: BLE001
+            ans.attempts.append({"round": rd + 1, "kind": "format", "sql": "",
+                                 "violations": [str(e)[:200]]})
+            if rd < budget:
+                used = rd + 1
+                messages += [
+                    {"role": "assistant", "content": reply.text[:4000]},
+                    {"role": "user", "content": repair.format_note(reply.text, rd + 1, budget)},
+                ]
+                continue
+            ans.decision = "error"
+            ans.reason = f"输出不是合法 JSON：{e}｜原文 {reply.text[:180]}"
+            break
 
-    ans.reason = str(obj.get("reason", "")).strip()
-    ans.assumptions = [str(a) for a in (obj.get("assumptions") or [])]
+        ans.reason = str(obj.get("reason", "")).strip()
+        ans.assumptions = [str(a) for a in (obj.get("assumptions") or [])]
 
-    if obj.get("decision") != "sql" or not obj.get("sql"):
-        ans.decision = "refuse"
-        if not ans.reason:
-            ans.reason = "模型判定无法回答"
-        ans.latency_ms = int((time.perf_counter() - t0) * 1000)
-        if own:
-            con.close()
-        return ans
+        if obj.get("decision") != "sql" or not obj.get("sql"):
+            # 拒绝是合法结局，且**修复轮里的拒绝是修复的结论**（改不动就说答不了），
+            # 不是失败——所以照收，但要标出它是第几轮转的，否则「1.000 拒答正确」看不出过程。
+            ans.decision = "refuse"
+            if not ans.reason:
+                ans.reason = "模型判定无法回答"
+            if rd > 0:
+                ans.refused_after_repair = True
+                ans.reason = f"[修复 {rd} 轮后转拒答] {ans.reason}"
+            break
 
-    ans.sql = str(obj["sql"]).strip().rstrip(";")
-    chk = check_sql(ans.sql, schema, required_filters=_req_filters(sel, schema))
-    if not chk.ok:
-        ans.decision = "invalid"
-        ans.violations = chk.errors()
-        ans.latency_ms = int((time.perf_counter() - t0) * 1000)
-        if own:
-            con.close()
-        return ans
+        sql = str(obj["sql"]).strip().rstrip(";")
+        ans.sql = sql
+        chk = check_sql(sql, schema, required_filters=_req_filters(sel, schema))
 
-    import sqlglot
+        if not chk.ok:
+            bad = chk.errors()
+            ans.attempts.append({"round": rd + 1, "kind": "invalid", "sql": sql, "violations": bad})
+            if rd < budget and repair.repairable(bad, prev_v):
+                prev_v = bad
+                used = rd + 1
+                messages += [
+                    {"role": "assistant", "content": reply.text},
+                    {"role": "user", "content": repair.note(bad, rd + 1, budget)},
+                ]
+                continue
+            ans.decision = "invalid"
+            ans.violations = bad
+            break
 
-    try:
-        ans.sql_duckdb = sqlglot.transpile(ans.sql, read="hive", write="duckdb")[0]
-    except Exception as e:  # noqa: BLE001
-        ans.decision = "error"
-        ans.reason = f"方言转换失败：{e}"
-        ans.latency_ms = int((time.perf_counter() - t0) * 1000)
-        if own:
-            con.close()
-        return ans
+        import sqlglot
 
-    try:
-        cur = con.execute(ans.sql_duckdb)
-        ans.columns = [d[0] for d in (cur.description or [])]
-        rows = cur.fetchmany(MAX_ROWS)
-        ans.rows = [list(r) for r in rows]
-        ans.n_rows = con.execute(f"select count(*) from ({ans.sql_duckdb}) _q").fetchone()[0]
-        ans.decision = "sql"
-    except Exception as e:  # noqa: BLE001
-        ans.decision = "error"
-        ans.reason = f"执行失败：{str(e)[:300]}"
+        try:
+            ans.sql_duckdb = sqlglot.transpile(sql, read="hive", write="duckdb")[0]
+        except Exception as e:  # noqa: BLE001
+            ans.attempts.append({"round": rd + 1, "kind": "exec", "sql": sql,
+                                 "violations": [f"方言转换失败：{str(e)[:200]}"]})
+            if rd < budget:
+                used = rd + 1
+                messages += [
+                    {"role": "assistant", "content": reply.text},
+                    {"role": "user", "content": repair.exec_note(f"转 DuckDB 失败：{str(e)[:200]}", rd + 1, budget)},
+                ]
+                continue
+            ans.decision = "error"
+            ans.reason = f"方言转换失败：{e}"
+            break
 
+        try:
+            cur = con.execute(ans.sql_duckdb)
+            ans.columns = [d[0] for d in (cur.description or [])]
+            ans.rows = [list(r) for r in cur.fetchmany(MAX_ROWS)]
+            ans.n_rows = con.execute(f"select count(*) from ({ans.sql_duckdb}) _q").fetchone()[0]
+            ans.decision = "sql"
+            break
+        except Exception as e:  # noqa: BLE001
+            err = str(e)[:300]
+            ans.attempts.append({"round": rd + 1, "kind": "exec", "sql": sql, "violations": [err]})
+            # 执行错误只给一次机会：一半是数据缺口，重试修不了，而每次都烧一次调用
+            if rd == 0 and budget > 0:
+                used = 1
+                messages += [
+                    {"role": "assistant", "content": reply.text},
+                    {"role": "user", "content": repair.exec_note(err, 1, budget)},
+                ]
+                continue
+            ans.decision = "error"
+            ans.reason = f"执行失败：{err}"
+            break
+
+    ans.repairs = used
     ans.latency_ms = int((time.perf_counter() - t0) * 1000)
+    ans.usage = _usage_line(replies) if replies else "未调用模型"
+    ans.trace = {**trace, "repairs": used, "attempts": ans.attempts}
     if own:
         con.close()
     return ans

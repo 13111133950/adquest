@@ -82,13 +82,18 @@ def _match(ans_rows, gold_rows) -> tuple[bool, str]:
     return True, ""
 
 
-def _run_entry(con, schema, e: dict, model: str) -> dict:
-    """跑一条题一次。返回该次的结果快照。"""
+def _run_entry(con, schema, e: dict, model: str, repairs: int = 2) -> dict:
+    """跑一条题一次。返回该次的结果快照。
+
+    `repairs=0` 是**对照档**：同样题库、同样尺子，只是不许回填重试。
+    阶段 4 的收益只能用这一档做基线，不能拿「阶段 3 的历史数字」比——
+    那批数字一半没被真比过（见 _match 的注释）。
+    """
     gold_rows = []
     if e.get("gold"):
         gold_rows = [list(r) for r in con.execute(e["gold"]).fetchall()]
 
-    ans = ask(str(e["q"]), con=con, schema=schema, model=model)
+    ans = ask(str(e["q"]), con=con, schema=schema, model=model, max_repairs=repairs)
 
     note = ""
     if e["type"] == "refuse":
@@ -117,6 +122,10 @@ def _run_entry(con, schema, e: dict, model: str) -> dict:
         "n_rows": ans.n_rows,
         "latency_ms": ans.latency_ms,
         "usage": ans.usage,
+        "repairs": ans.repairs,
+        "refused_after_repair": ans.refused_after_repair,
+        "attempts": [{"round": a["round"], "kind": a["kind"],
+                      "violations": a["violations"][:3]} for a in ans.attempts],
         "gold_rows": gold_rows[:5],
         "ans_rows": ans.rows[:5],
     }
@@ -127,13 +136,13 @@ def _majority(runs: list[dict]) -> bool:
     return sum(1 for r in runs if r["ok"]) * 2 > len(runs)
 
 
-def evaluate(path: Path, model: str, repeat: int = 3) -> dict:
+def evaluate(path: Path, model: str, repeat: int = 3, repairs: int = 2) -> dict:
     spec = yaml.safe_load(path.read_text(encoding="utf-8"))
     schema = load_schema()
     con = duckdb.connect(str(ROOT / "adquest.duckdb"), read_only=True)
     rows = []
     for e in spec["entries"]:
-        runs = [_run_entry(con, schema, e, model) for _ in range(repeat)]
+        runs = [_run_entry(con, schema, e, model, repairs) for _ in range(repeat)]
         ok = _majority(runs)
         stable = len({r["ok"] for r in runs}) == 1
         first = dict(runs[0])
@@ -148,6 +157,8 @@ def evaluate(path: Path, model: str, repeat: int = 3) -> dict:
                 "sql": cited["sql"],
                 "runs": [{"decision": r["decision"], "accuracy": r["accuracy"], "ok": r["ok"]} for r in runs],
                 "votes": f"{sum(1 for r in runs if r['ok'])}/{repeat}",
+                "repairs": cited["repairs"],
+                "refused_after_repair": any(r["refused_after_repair"] for r in runs),
                 "stable": stable,
                 "latency_ms": sorted(r["latency_ms"] for r in runs)[len(runs) // 2],
             }
@@ -162,6 +173,10 @@ def evaluate(path: Path, model: str, repeat: int = 3) -> dict:
         "n_sql": len(sql_rows),
         "n_refuse": len(ref_rows),
         "repeat": repeat,
+        "repairs_budget": repairs,
+        "repaired": sum(1 for r in rows if r["repairs"] > 0),
+        "repaired_ok": sum(1 for r in rows if r["repairs"] > 0 and r["ok"]),
+        "repair_turns": sum(r["repairs"] for r in rows),
         "exec_pass_rate": round(sum(1 for r in sql_rows if r["decision"] == "sql") / max(1, len(sql_rows)), 3),
         "result_accuracy": round(sum(1 for r in sql_rows if r["accuracy"]) / max(1, len(sql_rows)), 3),
         "end_to_end": round(sum(1 for r in rows if r["ok"]) / max(1, len(rows)), 3),
@@ -181,17 +196,22 @@ def main() -> None:
     ap.add_argument("--model", default=llm.PRIMARY_MODEL)
     ap.add_argument("--repeat", type=int, default=3, help="同题跑几次取多数（默认 3；1=单次抽样）")
     ap.add_argument("--json", default=str(ROOT / "build" / "eval_stage3.json"))
+    ap.add_argument("--repairs", type=int, default=2, help="自修复轮数上限（0=关闭，做对照基线）")
     ap.add_argument("--show", type=int, default=0, help="逐条打印前 N 条的明细")
     args = ap.parse_args()
 
-    rep = evaluate(Path(args.spec), args.model, repeat=args.repeat)
+    rep = evaluate(Path(args.spec), args.model, repeat=args.repeat, repairs=args.repairs)
     s = rep["stats"]
-    print(f"=== 阶段 3 端到端 · {rep['model']} · {s['n']} 条 × {s['repeat']} 次取多数 ===")
+    print(f"=== 阶段 3 端到端 · {rep['model']} · {s['n']} 条 × {s['repeat']} 次取多数 · "
+          f"自修复 ≤{s['repairs_budget']} 轮 ===")
     print(f"执行通过率 {s['exec_pass_rate']:.3f}（{s['n_sql']} 条 SQL 题）")
     print(f"结果准确率 {s['result_accuracy']:.3f}")
     print(f"拒答正确率 {s['refuse_correct']:.3f}（{s['n_refuse']} 条该拒的）")
     print(f"端到端     {s['end_to_end']:.3f}   延迟 p50 {s['p50_latency_ms']} ms / max {s['max_latency_ms']} ms")
     print(f"稳定率     {s['stability']:.3f}（{s['n']} 条里 {round(s['stability'] * s['n'])} 条多次结果一致）")
+    if s["repairs_budget"]:
+        print(f"自修复     {s['repaired']} 条被拦过，其中 {s['repaired_ok']} 条靠回填修好"
+              f"（合计 {s['repair_turns']} 轮）")
     print()
     print(f"{'id':<5}{'决策':<9}{'准':<4}{'票':>5}{'行':>5}  {'问题'}")
     print("-" * 78)
@@ -199,7 +219,8 @@ def main() -> None:
         acc = "-" if r["accuracy"] is None else ("✓" if r["accuracy"] else "✗")
         mark = " " if r["ok"] else "!"
         flag = "" if r["stable"] else " ⇄"
-        print(f"{mark}{r['id']:<4}{r['decision']:<9}{acc:<4}{r['votes']:>5}{r['n_rows']:>5}  {r['q'][:30]}{flag}")
+        fix = f" R{r['repairs']}" if r.get("repairs") else ""
+        print(f"{mark}{r['id']:<4}{r['decision']:<9}{acc:<4}{r['votes']:>5}{r['n_rows']:>5}{fix:<4} {r['q'][:30]}{flag}")
 
     bad = [r for r in rep["rows"] if not r["ok"]]
     if bad:
