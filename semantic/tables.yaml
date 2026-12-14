@@ -163,7 +163,7 @@ tables:
       - {n: dt, cn: 分区日期, type: string}
       - {n: game_id, cn: 游戏 ID, type: string}
       - {n: ad_pos_id, cn: 广告位 ID, type: string}
-      - {n: ad_expo_cnt, cn: 曝光量, type: bigint}
+      - {n: media_expo_cnt, cn: 广告位曝光量, type: bigint}
       - {n: ad_show_cnt, cn: 展示量, type: bigint}
       - {n: show_uv, cn: 展示用户数, type: bigint, additive: false}
       - {n: media_revenue, cn: 变现收入, type: "decimal(18,2)"}

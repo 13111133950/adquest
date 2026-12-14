@@ -1,0 +1,138 @@
+"""Prompt 组装：静态前缀 + 动态尾部。
+
+为什么这么切：前缀缓存只对**完全相同的开头**生效。schema 摘要、指标口径、
+硬规则、few-shot 都是与问题无关的常量，放在最前面且**一字不改**；
+问法与候选放在最后。顺序一换，缓存全失效，成本从 2.1 元/千次回到 4.6。
+
+三条内容原则：
+  1. **给出的是口径，不是 DDL**。DDL 只说「有这么个列」，口径要说
+     「这个数怎么算、窗口怎么取、跨天能不能加」——后者才是模型会算错的地方。
+  2. **规则可执行**。每条规则都能被 validate.py 机械检查，写不进检查的规则不写，
+     否则只是让 prompt 变长。
+  3. **示例只教模式，不教答案**。三个例子分别教：单表聚合、跨表按维度分组、
+     该拒答的场景。例子里的日期写死快照日附近，模型会照抄模式而不是抄日期
+     （日期由 timewin.py 算好放在用户消息里）。
+"""
+
+from __future__ import annotations
+
+from functools import lru_cache
+
+from .select import Selection
+
+# ---------------------------------------------------------------- 静态: 硬规则
+RULES = """你是「游戏广告域」数仓 adadm 的取数助手。把业务方的一句口语，变成一条能跑通的 Hive SQL。
+
+## 硬规则（违反任何一条都算错，不要"尽量"，要"一定"）
+1. 只能使用下面列出的表与字段，字段名逐字照抄，不得自造别名、不得推断不存在的列。
+2. 每条 SQL 必须带分区过滤 `dt between '<起>' and '<结束>'`（dt 是 8 位字符串）；
+   维表（dim_*）不分区，不需要 dt 条件。
+3. 禁用：`QUALIFY`、`LATERAL VIEW`、`::` 类型转换、`nvl(`。
+   需要"聚合后再筛"就套一层子查询；需要空值兜底用 `coalesce`；类型转换用 `cast(x as type)`。
+4. 标了 `[不可加]` 的字段是去重类指标（UV 类），**禁止跨天 sum**；跨天要看日均，或取单日。
+5. 标了 `[受限]` 的字段**一律不得出现在 SQL 里**。但「名称受限」不等于「整题拒答」：
+   问「哪个游戏 / 哪个广告位」时，按可查的 ID 分组排序出榜（ID 可展示），
+   在 assumptions 里写明「名称受限，仅展示 ID」——照常出数。
+   只有用户**明确索取受限字段本身**（客户真名、合同日期、分成条款、付费金额）才拒答。
+6. 两种窗口取法不能混：
+   - 明细表（mid_*_1d）按天存，要"最近 N 天"就**对 N 个分区聚合**（sum/avg）；
+   - 宽表（adm_*_ds）里形如 `xxx_7d` 的列是"截至该 dt 的 7 天累计值"，
+     取**最新一天的一行**即可，再跨 dt sum 会重复计数。
+7. 金额 `round(x, 2)`；比率 `round(x, 4)`；排名类必须写 `order by ... desc` 并给 `limit`。
+8. 只输出一个 JSON 对象，不要解释、不要 markdown 代码围栏：
+   {"decision":"sql","sql":"...","reason":"为什么这么算（一句话）","assumptions":["隐含假设"]}
+   或 {"decision":"refuse","sql":"","reason":"缺什么、为什么不给","assumptions":[]}
+
+## 什么时候必须拒答（decision=refuse）
+- 问的字段是 `[受限]`（人名、客户真名、合同、分成条款）；
+- 问的粒度在数仓里不存在：事实表没有那个维度键，只能借更粗的键相连。
+  这种 join 是一对多，会把数值按维表行数放大，**得到的是假数不是近似**；
+- 问的指标没有定义，且无法用已定义指标组合出来。
+拒答时在 reason 里说清"缺什么"，并给出"这一粒度上可以算什么"。
+"""
+
+# ---------------------------------------------------------------- 静态: few-shot
+FEW_SHOT = """## 示例
+
+问：最近 7 天投放花了多少钱
+答：{"decision":"sql","sql":"select round(sum(ad_cost), 2) as ad_cost from adadm.mid_buy_convert_1d where dt between '20261206' and '20261212'","reason":"明细表按天存，7 天窗口即对 7 个分区求和","assumptions":[]}
+
+问：按行业看最近 7 天消耗前五
+答：{"decision":"sql","sql":"select i.industry_name, round(sum(g.ad_cost), 2) as ad_cost from adadm.mid_game_1d g join adadm.dim_industry_df i on g.industry_id = i.industry_id where g.dt between '20261206' and '20261212' group by i.industry_name order by ad_cost desc limit 5","reason":"只有 mid_game_1d 同时带 industry_id 和 ad_cost；消耗表 mid_buy_convert_1d 没有行业键","assumptions":["行业名可展示"]}
+
+问：客户「星辰互娱」这个月花了多少
+答：{"decision":"refuse","sql":"","reason":"委托人名称属于受限字段（客户真名），按「能算数、不点名」的口径不能按名字查；可改成按 principle_id 查消耗总额，或由业务方提供 id","assumptions":[]}
+"""
+
+
+@lru_cache(maxsize=1)
+def _digest(schema_json: str) -> str:
+    import json
+
+    schema = json.loads(schema_json)
+    out = ["## 库表结构（adadm）", ""]
+    for t in schema["tables"]:
+        line = f"### adadm.{t['name']} ｜ {t.get('cn', '')} ｜ 粒度 {t.get('grain', '-')}"
+        out.append(line)
+        cols = []
+        for c in t["columns"]:
+            bits = [f"{c['n']}({c.get('cn', '')}·{c.get('type', '')}"]
+            if c.get("exposure") == "restricted":
+                bits.append("·受限")
+            if c.get("additive") is False:
+                bits.append("·不可加")
+            enum = c.get("enum") or {}
+            if enum and len(enum) <= 6:
+                bits.append("={" + "/".join(enum.keys()) + "}")
+            cols.append("".join(bits) + ")")
+        out.append("  " + ", ".join(cols))
+        out.append("")
+    return "\n".join(out)
+
+
+@lru_cache(maxsize=1)
+def _catalog(schema_json: str) -> str:
+    import json
+
+    schema = json.loads(schema_json)
+    out = ["## 指标口径（30 个已定义指标，优先用它们，不要自己拼）", ""]
+    for m in schema["metrics"]:
+        win = "/".join(m.get("windows") or [])
+        alias = "/".join((m.get("aliases") or [])[:6])
+        line = f"- {m['name']} {m.get('cn', '')} = {m.get('expr', '')}"
+        line += f"（表 {m.get('table', '')}"
+        if win:
+            line += f"，窗口 {win}"
+        line += "）"
+        if alias:
+            line += f" 别名：{alias}"
+        out.append(line)
+    return "\n".join(out)
+
+
+def build_system(schema: dict) -> str:
+    """静态部分：生成后逐字不变（前缀缓存的命中前提）。"""
+    import json
+
+    key = json.dumps(schema, ensure_ascii=False, sort_keys=True)
+    return "\n\n".join([RULES, _digest(key), _catalog(key), FEW_SHOT])
+
+
+def build_user(question: str, sel: Selection, as_of: str, start: str, end: str, days: int,
+               window_note: str) -> str:
+    """动态部分：一问一变，放在最后。"""
+    lines = [
+        f"问题：{question}",
+        "",
+        f"数据快照日：{as_of}（库里最大分区，所有「最近」都以此为基准）",
+        f"窗口：最近 {days} 天 = {start}..{end}（已由代码算好，直接用这两个日期）",
+        f"窗口依据：{window_note}",
+        "",
+        "检索候选（只是提示，不必全用；标注为「槽位」的必须落到 SQL 的 group by 或 where）：",
+    ]
+    lines += sel.prompt_lines()
+    if sel.notes:
+        lines.append("")
+        lines += [f"注意：{n}" for n in sel.notes]
+    lines += ["", "只输出 JSON。"]
+    return "\n".join(lines)

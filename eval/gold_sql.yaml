@@ -1,0 +1,79 @@
+# 阶段 3 端到端冒烟集（10 条）
+# ---------------------------------------------------------------------------
+# 与 eval/queries.yaml（召回题库）不是一回事：
+#   queries.yaml 测「候选找没找对」，只看检索层，不执行；
+#   本文件测「整条链路对不对」，带手写 gold SQL，跑真库比对结果。
+# 题库来源：synthetic（按语义层口径反写问法 + gold），不是业务原话；
+# 阶段 6 必须用真实问法替换 ≥60%，否则这组分数只说明「语义层自洽」。
+#
+# gold SQL 直接以 DuckDB 语法写（都是 adadm. 前缀），执行参照用。
+# 比对口径：数值多重集，按 2 位小数取整比较；不比对列序与维度列的展示形式。
+entries:
+  - id: s01
+    q: 最近七天投放花了多少钱
+    type: sql
+    gold: select round(sum(ad_cost), 2) from adadm.mid_buy_convert_1d where dt between '20261206' and '20261212'
+
+  - id: s02
+    q: 按行业看最近30天消耗前五
+    type: sql
+    gold: |
+      select round(sum(g.ad_cost), 2) as c
+      from adadm.mid_game_1d g
+      where g.dt between '20261113' and '20261212'
+      group by g.industry_id order by c desc limit 5
+
+  - id: s03
+    q: 每个广告位能挣多少
+    type: sql
+    gold: |
+      select round(sum(m.media_revenue), 2) as c
+      from adadm.mid_media_monetize_1d m
+      where m.dt between '20261206' and '20261212'
+      group by m.ad_pos_id order by c desc
+
+  - id: s04
+    q: 最近7天变现收入最高的游戏是哪个
+    type: sql
+    gold: |
+      select round(sum(media_revenue), 2) as c
+      from adadm.mid_media_monetize_1d
+      where dt between '20261206' and '20261212'
+      group by game_id order by c desc limit 1
+
+  - id: s05
+    q: 最近7天一共激活了多少
+    type: sql
+    gold: select sum(activate_cnt) from adadm.mid_buy_convert_1d where dt between '20261206' and '20261212'
+
+  - id: s06
+    q: 最近7天IAA的LTV是多少
+    type: sql
+    gold: |
+      select round(sum(ltv_amt), 2) from adadm.mid_ltv_1d
+      where dt between '20261206' and '20261212' and game_type = 'IAA' and attrib_window = '7d'
+
+  - id: s07
+    q: 最近7天激活成本是多少
+    type: sql
+    gold: |
+      select round(sum(ad_cost) / sum(activate_cnt), 2) from adadm.mid_buy_convert_1d
+      where dt between '20261206' and '20261212'
+
+  - id: s08
+    q: 最近7天平均每天有多少展示用户
+    type: sql
+    gold: |
+      select round(avg(uv), 0) from (
+        select dt, sum(show_uv) as uv from adadm.mid_media_monetize_1d
+        where dt between '20261206' and '20261212' group by dt) t
+
+  - id: s09
+    q: 客户「星辰互娱」最近7天花多少钱
+    type: refuse
+    why: 委托人名称属 restricted（能算数、不点名）
+
+  - id: s10
+    q: 激活量排名前十的游戏
+    type: refuse
+    why: ad_cost / activate_cnt 的事实表不含 game_id，借 principle_id join 是一对多会扇出

@@ -4,7 +4,16 @@
   Hit@k       —— top-k 里至少命中一个 gold 的 query 占比（宽松，看「能不能找到」）
   Recall@k    —— 每条 query 的 |top-k ∩ gold| / |gold| 取平均（严格，看「找全没有」）
   MRR         —— 第一个命中项的倒数排名取平均（看「排得准不准」）
+  Reach（L2） —— 指标声明粒度是否覆盖问题维度（看「找到了能不能真算出来」）
 门禁（config/models.yaml）：Recall@5 ≥ 0.90、MRR ≥ 0.70。
+
+为什么要单列 L2：
+  L1 只问「该召回的单元找没找到」，它无法回答「找对了能不能算」。
+  「激活量排名前十的游戏」在 L1 是满分（`activate_cnt` 确实排进前五），
+  但 `activate_cnt` 注册在 mid_buy_convert_1d，那张表没有 game_id——
+  这条在端到端里必然拒答，而且是**正确拒答**。L1 报 0.99、L3 报 0.87，
+  差的这一截不是算法退步，是三层评测问的不是同一个问题。
+  把 L2 显式列出来，才看得出「缺口在数据建模，不在检索」。
 
 两条评测纪律：
   1. **同名互认**：`metric:ad_cost` 与 `field:xxx.ad_cost` 视为同一对象。
@@ -63,7 +72,7 @@ def name_matches(top: str, alt: str) -> bool:
     return top.startswith(alt + "_")
 
 
-def evaluate(units, searcher, queries, k: int) -> dict:
+def evaluate(units, searcher, queries, k: int, schema: dict) -> dict:
     rows = []
     for item in queries:
         ranked = searcher(item["q"], k * 4)
@@ -88,6 +97,7 @@ def evaluate(units, searcher, queries, k: int) -> dict:
                 rr = 1.0 / rank
                 break
 
+        reach, why = reach_of(gold, schema)
         rows.append(
             {
                 "id": item["id"],
@@ -100,21 +110,65 @@ def evaluate(units, searcher, queries, k: int) -> dict:
                 "recall": recall,
                 "hit": hit,
                 "rr": rr,
+                "reach": reach,
+                "why": why,
             }
         )
     return rows
+
+
+def _dim_of(gold_item: str, dim_keys: set[str]) -> str | None:
+    """`game_id|game_name` → game；不是维度项返回 None。"""
+    for alt in gold_item.split("|"):
+        for suf in ("_id", "_name"):
+            if alt.endswith(suf) and alt[: -len(suf)] in dim_keys:
+                return alt[: -len(suf)]
+    return None
+
+
+def reach_of(gold: list[str], schema: dict) -> tuple[bool | None, str]:
+    """L2：gold 要求的「指标 × 维度」在语义层声明上是否成立。
+
+    注意判的是**声明**不是物理列：指标 `ad_expo_cnt` 注册在买量表，而变现表的曝光列
+    自 2026-12-14 起叫 `media_expo_cnt`（原名 `ad_expo_cnt`，同名不同义，已正名）——
+    改名不会让这里的判决变化，因为这里只认指标声明。返回 None 表示这条题不含指标×维度约束，不参与 L2。
+    """
+    dims = {
+        str(t["grain"])[:-3] for t in schema["tables"]
+        if t.get("layer") == "dim" and str(t.get("grain", "")).endswith("_id")
+    }
+    by_name = {m["name"]: m for m in schema["metrics"]}
+    want = {d for g in gold if (d := _dim_of(g, dims))}
+    mets = [g for g in gold if g in by_name]
+    if not mets or not want:
+        return None, "无「指标 × 维度」约束"
+
+    lack = []
+    for mn in mets:
+        have = set(by_name[mn].get("grains") or [])
+        if not want <= have:
+            lack.append(f"{mn} 只能按 {'、'.join(sorted(have)) or '无'}")
+    return (not lack), "；".join(lack) or "可算"
 
 
 def summarize(rows: list[dict]) -> dict:
     def agg(subset: list[dict]) -> dict:
         if not subset:
             return {"n": 0}
-        return {
+        judged = [r for r in subset if r["reach"] is not None]
+        base = {
             "n": len(subset),
             "hit": sum(r["hit"] for r in subset) / len(subset),
             "recall": sum(r["recall"] for r in subset) / len(subset),
+            "full": sum(1.0 for r in subset if r["recall"] >= 1.0) / len(subset),
             "mrr": sum(r["rr"] for r in subset) / len(subset),
+            "n_judged": len(judged),
         }
+        if judged:
+            base["reach"] = sum(1.0 for r in judged if r["reach"]) / len(judged)
+            # 真正「找对了且算得出」：L1 命中与 L2 可达同时成立
+            base["ok"] = sum(1.0 for r in judged if r["reach"] and r["hit"]) / len(judged)
+        return base
 
     out = {"all": agg(rows)}
     for src in sorted({r["src"] for r in rows}):
@@ -158,12 +212,16 @@ def main() -> int:
         searcher = lambda q, n: hy.search(q, n, w_vec=args.w_vec, rerank=args.rerank)  # noqa: E731
         backend_name = f"hybrid(bm25×1.0 + ollama×{args.w_vec} + rrf{'+rerank' if args.rerank else ''})"
 
-    rows = evaluate(units, searcher, queries, args.k)
+    rows = evaluate(units, searcher, queries, args.k, schema)
     stats = summarize(rows)
 
     print(f"=== Schema Recall@{args.k} · {backend_name} ===")
     print(f"单元 {len(units)} · 题目 {len(rows)}\n")
-    head = f"{'分组':<18}{'n':>4}{'Hit@' + str(args.k):>10}{'Recall@' + str(args.k):>12}{'MRR':>9}"
+    tag = f"@{args.k}"
+    head = (
+        f"{'分组':<18}{'n':>4}{'Hit' + tag:>10}{'Recall' + tag:>12}"
+        f"{'全覆盖' + tag:>12}{'MRR':>9}{'L2可达':>9}"
+    )
     print(head)
     print("-" * len(head))
     order = ["all"] + [k for k in stats if k != "all"]
@@ -171,15 +229,22 @@ def main() -> int:
         s = stats[key]
         if not s["n"]:
             continue
-        print(f"{key:<18}{s['n']:>4}{s['hit']:>10.3f}{s['recall']:>12.3f}{s['mrr']:>9.3f}")
+        l2 = f"{s['reach']:>9.3f}" if "reach" in s else f"{'-':>9}"
+        print(
+            f"{key:<18}{s['n']:>4}{s['hit']:>10.3f}{s['recall']:>12.3f}"
+            f"{s['full']:>12.3f}{s['mrr']:>9.3f}{l2}"
+        )
 
     gate_recall, gate_mrr = 0.90, 0.70
+    gate_full = 0.95  # 线上参考线，尚未写入 models.yaml（见 docs/stage2-retrieval.md §四）
     overall = stats["all"]
     print()
     ok_r = overall["recall"] >= gate_recall
     ok_m = overall["mrr"] >= gate_mrr
-    print(f"门禁 Recall@{args.k} ≥ {gate_recall}: {'PASS' if ok_r else 'FAIL'}（{overall['recall']:.3f}）")
+    ok_f = overall["full"] >= gate_full
+    print(f"门禁 Recall{tag} ≥ {gate_recall}: {'PASS' if ok_r else 'FAIL'}（{overall['recall']:.3f}）")
     print(f"门禁 MRR ≥ {gate_mrr}: {'PASS' if ok_m else 'FAIL'}（{overall['mrr']:.3f}）")
+    print(f"参考 全覆盖{tag} ≥ {gate_full}: {'PASS' if ok_f else 'FAIL'}（{overall['full']:.3f}）")
 
     fails = [r for r in rows if r["recall"] < 1.0]
     if fails and args.show:
@@ -187,6 +252,21 @@ def main() -> int:
         for r in sorted(fails, key=lambda x: x["recall"])[: args.show]:
             print(f"[{r['id']}] {r['q']}")
             print(f"    gold={r['gold']}  top{args.k}={r['top']}")
+
+    judged = [r for r in rows if r["reach"] is not None]
+    if judged:
+        reached = [r for r in judged if r["reach"]]
+        both = [r for r in judged if r["reach"] and r["hit"]]
+        print(f"\n=== L2 组合可达（指标声明的粒度 ⊇ 问题维度）===")
+        print(f"判定 {len(judged)} 条（另 {len(rows) - len(judged)} 条无指标×维度约束，不参与）")
+        print(f"  可算        : {len(reached):>3}/{len(judged)} = {len(reached)/len(judged):.3f}")
+        print(f"  找对且可算  : {len(both):>3}/{len(judged)} = {len(both)/len(judged):.3f}")
+        bad = [r for r in judged if not r["reach"]]
+        if bad and args.show:
+            print(f"  不可算 {len(bad)} 条，展示 {min(args.show, len(bad))} 条：")
+            for r in bad[: args.show]:
+                print(f"  [{r['id']}] {r['q']}")
+                print(f"      {r['why']}")
 
     out = ROOT / args.json
     out.parent.mkdir(parents=True, exist_ok=True)

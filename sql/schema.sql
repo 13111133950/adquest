@@ -102,7 +102,7 @@ CREATE OR REPLACE TABLE adadm.mid_media_monetize_1d (
     dt              VARCHAR,   -- 分区字段 yyyyMMdd
     game_id         VARCHAR,
     ad_pos_id       VARCHAR,
-    ad_expo_cnt     BIGINT,
+    media_expo_cnt  BIGINT,    -- 变现侧曝光（广告位被请求/曝光次数），与买量侧 ad_expo_cnt 不是同一个量
     ad_show_cnt     BIGINT,
     show_uv         BIGINT,
     media_revenue   DECIMAL(18,2)

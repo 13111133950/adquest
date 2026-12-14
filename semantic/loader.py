@@ -114,6 +114,49 @@ def main():
                 errors.append(
                     f"{name}.{yc['n']} 类型不一致：YAML={yc.get('type')} DB={dc['type']}")
 
+    # ---- 4b. 粒度声明 + 别名唯一性 ----
+    # grains 不是「最细粒度」而是「能按哪些维度分组」的集合：game 与 principle 不在同一根轴上。
+    # 声明必须与来源表的 *_id 列逐个对上——写多了是撒谎（会生成跑不通的 SQL），
+    # 写少了是漏能力（会拒答本可答的问题），两种都算失败。
+    dim_keys = {
+        str(t["grain"])[:-3] for t in tables_doc["tables"]
+        if t.get("layer") == "dim" and str(t.get("grain", "")).endswith("_id")
+    }
+    GRAIN_ORDER = ["ad", "group", "ad_pos", "game", "principle", "policy", "industry"]
+
+    def _ordered(xs):
+        return sorted(set(xs), key=lambda x: GRAIN_ORDER.index(x) if x in GRAIN_ORDER else 99)
+
+    n_grains = 0
+    for m in metrics:
+        tname = m["table"]
+        if tname not in tbls or not tbls[tname].get("expose", True):
+            continue  # 表级问题已在上面报过，不重复刷屏
+        expect = _ordered(
+            c["n"][:-3] for c in tbls[tname]["columns"]
+            if c["n"].endswith("_id") and c["n"][:-3] in dim_keys
+        )
+        got = [str(g) for g in (m.get("grains") or [])]
+        if not got:
+            errors.append(f"指标 {m['name']} 缺 grains（按 {tname} 的列应为 {expect}）")
+        elif set(got) != set(expect):
+            errors.append(
+                f"指标 {m['name']} 的 grains 与 {tname} 的列不符："
+                f"声明={got} 实际={expect}（多写则写不出，少写则本可答却被拒）")
+        else:
+            n_grains += 1
+
+    own: dict[str, list[str]] = {}
+    for m in metrics:
+        for label in [m.get("cn", "")] + [str(a) for a in (m.get("aliases") or [])]:
+            if label:
+                own.setdefault(label, []).append(m["name"])
+    for label, owners in own.items():
+        uniq = sorted(set(owners))
+        if len(uniq) > 1:
+            errors.append(f"一词多指标「{label}」→ {uniq}：别名必须一义一名，否则检索必然同时召回")
+    n_terms = len(own)
+
     # ---- 5/6. 指标 ----
     ident = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
     m_ok = m_cross = m_formal = m_restricted = 0
@@ -208,6 +251,8 @@ def main():
     print(f"受限    : {n_restricted} 个 restricted，{n_pii} 个 pii")
     print(f"指标    : {len(metrics)} 个（可校验 {m_ok}，跨表 {m_cross}，待形式化 {m_formal}，"
           f"商业敏感 {m_restricted}）")
+    print(f"粒度    : {n_grains}/{len(metrics)} 个指标的 grains 与表列一致")
+    print(f"词表    : {n_terms} 个中文名/别名词条，一义一名")
 
     if notes:
         print("\n提示：")

@@ -99,7 +99,15 @@ def build_units(schema: dict) -> list[Unit]:
                     cn=col.get("cn", col["n"]),
                     table=table["name"],
                     text=_field_text(table, col),
-                    extra={"exposure": exposure, "type": col.get("type", "")},
+                    # additive=False 是最容易被算错的一类：UV 类字段跨天 sum 会重复计数。
+                    # 标志随单元带走，供阶段 3 的静态校验与提示词直接使用（不进检索文本，
+                    # 因此不影响索引指纹）。
+                    extra={
+                        "exposure": exposure,
+                        "type": col.get("type", ""),
+                        "additive": col.get("additive", True),
+                        "enum": col.get("enum") or {},
+                    },
                 )
             )
 

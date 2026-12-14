@@ -3,6 +3,12 @@
 # family: observation（观察窗口，_Nd 语义） | attribution（归因窗口，_dN 语义）
 # data_source 全部为 synthetic，不含真实业务数据
 # assumption: true 表示口径为用户未最终确认、按行业通用定义暂定
+#
+# grains（粒度声明）：该指标能按哪些业务维度分组，取值 {ad, group, ad_pos, game, principle, policy, industry}
+#   不是「最细粒度」，因为 game 与 principle 不在同一根轴上——ltv 两个都到得了。
+#   声明必须与来源表的 *_id 列**逐个对上**（loader 断言），否则就是语义层在撒谎：
+#   「激活量」写在 mid_buy_convert_1d 上，那张表没有 game_id，所以它答不出「按游戏排名」。
+#   这张表是「哪些问题注定答不了」的唯一凭据，也是拒答时给替代口径的依据。
 
 meta:
   domain: 游戏广告
@@ -23,6 +29,7 @@ metrics:
     level: P0
     family: observation
     table: mid_buy_convert_1d
+    grains: [ad, group, principle]
     expr: sum(ad_cost)
     windows: [1d, 7d, 30d, 90d, 180d]
     aliases: [消耗, 花钱, 投放额, 投放成本, 买量, 买量花费, 花了多少钱, 投放花了多少]
@@ -33,9 +40,12 @@ metrics:
     level: P0
     family: observation
     table: mid_buy_convert_1d
+    grains: [ad, group, principle]
     expr: sum(ad_expo_cnt)
     windows: [1d, 7d, 30d]
-    aliases: [曝光, 展示量, 曝光数]
+    # 「展示量」不挂这里：它是 ad_show_cnt 的中文名（变现侧），挂到买量侧会造成一义两名。
+    # 这正是 loader 别名唯一性断言存在的理由——冲突会让检索同时召回两个指标。
+    aliases: [曝光, 曝光数]
     data_source: synthetic
 
   - name: ad_clk_cnt
@@ -43,6 +53,7 @@ metrics:
     level: P0
     family: observation
     table: mid_buy_convert_1d
+    grains: [ad, group, principle]
     expr: sum(ad_clk_cnt)
     windows: [1d, 7d, 30d]
     aliases: [点击, 点击数, clk]
@@ -53,6 +64,7 @@ metrics:
     level: P0
     family: observation
     table: mid_buy_convert_1d
+    grains: [ad, group, principle]
     expr: sum(activate_cnt)
     windows: [1d, 7d, 30d]
     aliases: [转化数, 装机量, 激活数]
@@ -63,6 +75,7 @@ metrics:
     level: P0
     family: attribution
     table: mid_ltv_1d
+    grains: [game, principle]
     expr: sum(ltv_amt) where game_type = 'IAA'
     windows: [1d, 24h, 3d, 7d, 30d, 90d, 180d]
     aliases: [广告变现 LTV, IAA 回收]
@@ -73,6 +86,7 @@ metrics:
     level: P0
     family: attribution
     table: mid_ltv_1d
+    grains: [game, principle]
     expr: sum(ltv_amt) where game_type = 'IAP'
     windows: [1d, 24h, 3d, 7d, 30d, 90d, 180d]
     aliases: [内购 LTV, 付费 LTV, IAP 回收]
@@ -83,9 +97,10 @@ metrics:
     level: P0
     family: attribution
     table: adm_custom_disclose_ds
+    grains: [principle, industry]
     expr: ltv_iaa_w + ltv_iap_w
     windows: [1d, 24h, 3d, 7d, 30d, 90d, 180d]
-    aliases: [总 LTV, 综合 LTV, 回收]
+    aliases: [总 LTV, 综合 LTV, 回收, 赚钱, 回本, 值不值]
     data_source: synthetic
 
   - name: roi
@@ -93,9 +108,10 @@ metrics:
     level: P0
     family: attribution
     table: adm_custom_disclose_ds
+    grains: [principle, industry]
     expr: ltv_total_w / ad_cost_1d
     windows: [1d, 24h, 3d, 7d, 30d, 90d, 180d]
-    aliases: [投产比, 回收率, 买变一体, 变现比]
+    aliases: [投产比, 回收率, 买变一体, 变现比, 划得来, 赚回来]
     data_source: synthetic
     note: 方向为变现 LTV / 买量消耗，已由用户确认
 
@@ -104,6 +120,7 @@ metrics:
     level: P0
     family: observation
     table: adm_policy_settle_ds
+    grains: [policy, industry]
     expr: sum(settle_amt)
     windows: []
     aliases: [拨款, 结算额, 结算金额]
@@ -114,6 +131,7 @@ metrics:
     level: P0
     family: observation
     table: adm_policy_settle_ds
+    grains: [policy, industry]
     expr: 实际消耗 / 政策目标消耗
     windows: []
     aliases: [完成率, 达标率]
@@ -125,6 +143,7 @@ metrics:
     level: P1
     family: ratio
     table: mid_buy_convert_1d
+    grains: [ad, group, principle]
     expr: ad_clk_cnt / ad_expo_cnt
     windows: [1d, 7d, 30d]
     aliases: [CTR, 点展比]
@@ -135,6 +154,7 @@ metrics:
     level: P1
     family: ratio
     table: mid_buy_convert_1d
+    grains: [ad, group, principle]
     expr: ad_cost / ad_clk_cnt
     windows: [1d, 7d, 30d]
     aliases: [点击单价, 点击成本]
@@ -145,6 +165,7 @@ metrics:
     level: P1
     family: ratio
     table: mid_buy_convert_1d
+    grains: [ad, group, principle]
     expr: activate_cnt / ad_clk_cnt
     windows: [1d, 7d, 30d]
     aliases: [转化率, 激活转化率]
@@ -155,6 +176,7 @@ metrics:
     level: P1
     family: ratio
     table: mid_buy_convert_1d
+    grains: [ad, group, principle]
     expr: ad_cost / activate_cnt
     windows: [1d, 7d, 30d]
     aliases: [获客成本, 买量成本, CPA]
@@ -165,9 +187,10 @@ metrics:
     level: P1
     family: observation
     table: mid_media_monetize_1d
+    grains: [ad_pos, game]
     expr: sum(media_revenue)
     windows: [1d, 7d, 30d]
-    aliases: [媒体收入, 广告收入, 变现]
+    aliases: [媒体收入, 广告收入, 变现, 挣钱, 赚多少, 收益]
     data_source: synthetic
 
   - name: ecpm
@@ -175,7 +198,8 @@ metrics:
     level: P1
     family: ratio
     table: mid_media_monetize_1d
-    expr: media_revenue / ad_expo_cnt * 1000
+    grains: [ad_pos, game]
+    expr: media_revenue / media_expo_cnt * 1000
     windows: [1d, 7d, 30d]
     aliases: [eCPM, 千次展示收益]
     data_source: synthetic
@@ -185,6 +209,7 @@ metrics:
     level: P1
     family: observation
     table: mid_media_monetize_1d
+    grains: [ad_pos, game]
     expr: sum(ad_show_cnt)
     windows: [1d, 7d]
     aliases: [展示, show]
@@ -195,6 +220,7 @@ metrics:
     level: P1
     family: observation
     table: mid_media_monetize_1d
+    grains: [ad_pos, game]
     expr: sum(show_uv)  # 仅单日可用，跨天需保留天数/去重口径
     windows: [1d, 7d]
     aliases: [曝光 UV, 展示人数]
@@ -206,6 +232,7 @@ metrics:
     level: P1
     family: ratio
     table: mid_attrib_1d
+    grains: [ad, group, principle]
     expr: attrib_activate_cnt / activate_cnt
     windows: [1d, 7d]
     aliases: [可归因比例, 归因覆盖]
@@ -218,6 +245,7 @@ metrics:
     level: P1
     family: observation
     table: mid_revisit_1d
+    grains: [game]
     expr: sum(revisit_uv)
     windows: [1d, 7d, 30d]
     aliases: [回访 UV, 复访人数]
@@ -229,6 +257,7 @@ metrics:
     level: P1
     family: ratio
     table: mid_revisit_1d
+    grains: [game]
     expr: revisit_uv / active_uv
     windows: [1d, 7d, 30d]
     aliases: [回访率]
@@ -241,6 +270,7 @@ metrics:
     level: P1
     family: ratio
     table: mid_traffic_1d
+    grains: [game]
     expr: D+1 活跃 / D 新增
     windows: [1d, 7d, 30d]
     aliases: [次留, 留存率]
@@ -253,6 +283,7 @@ metrics:
     level: P1
     family: observation
     table: mid_policy_base_1d
+    grains: [policy, principle]
     expr: sum(base_share_amt)
     windows: []
     aliases: [计提基数, 分成基数]
@@ -263,9 +294,10 @@ metrics:
     level: P2
     family: ratio
     table: mid_media_monetize_1d
+    grains: [ad_pos, game]
     expr: media_revenue / dau
     windows: [1d, 7d, 30d]
-    aliases: [ARPU]
+    aliases: [ARPU, 人均贡献]
     data_source: synthetic
     assumption: true
     cross_table: true
@@ -276,7 +308,8 @@ metrics:
     level: P2
     family: ratio
     table: mid_media_monetize_1d
-    expr: ad_expo_cnt / dau
+    grains: [ad_pos, game]
+    expr: media_expo_cnt / dau
     windows: [1d, 7d]
     aliases: [人均展示]
     data_source: synthetic
@@ -288,6 +321,7 @@ metrics:
     level: P2
     family: ratio
     table: mid_revisit_1d
+    grains: [game]
     expr: 联动复访 UV / 复访 UV
     windows: [1d, 7d]
     aliases: [联动占比]
@@ -299,6 +333,7 @@ metrics:
     level: P2
     family: observation
     table: adm_policy_factor_ds
+    grains: [policy]
     expr: 按 factor_code 阶梯取档（factor_value）
     windows: []
     aliases: [分成率, 返点]
@@ -312,6 +347,7 @@ metrics:
     level: P2
     family: observation
     table: adm_policy_settle_ds
+    grains: [policy, industry]
     expr: sum(payout_cnt)
     windows: []
     aliases: [单量, 结算笔数]
@@ -322,6 +358,7 @@ metrics:
     level: P2
     family: observation
     table: mid_settle_detail_1d
+    grains: [policy, principle]
     expr: expect_amt - settle_amt
     windows: []
     aliases: [对账差, 差额]
@@ -332,9 +369,11 @@ metrics:
     level: P2
     family: observation
     table: mid_game_1d
+    grains: [principle, industry]
     expr: sum(ad_cost)
     windows: [1d, 7d, 30d]
     aliases: [行业大盘]
     data_source: synthetic
-    dims: [industry_id]
+    # 旧字段 dims 已并入 grains：mid_game_1d 同时有 industry_id 与 principle_id，
+    # 只声明 industry 会漏掉「按委托人看行业消耗」这个合法问法。
 

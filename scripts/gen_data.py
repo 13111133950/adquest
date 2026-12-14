@@ -132,7 +132,7 @@ for p in AD_POS:
         mon_rows.append([dt, p["game_id"], p["ad_pos_id"], expo, show, uv, fmt(rev)])
         rev_by_game[p["game_id"]][dt] += rev
 write("mid_media_monetize_1d",
-      ["dt", "game_id", "ad_pos_id", "ad_expo_cnt", "ad_show_cnt", "show_uv", "media_revenue"], mon_rows)
+      ["dt", "game_id", "ad_pos_id", "media_expo_cnt", "ad_show_cnt", "show_uv", "media_revenue"], mon_rows)
 
 # ---------------- LTV（principle × game_type × 归因窗口） ----------------
 ltv_rows = []

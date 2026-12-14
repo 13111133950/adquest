@@ -100,7 +100,7 @@ TBLPROPERTIES ('parquet.compression'='snappy');
 CREATE TABLE IF NOT EXISTS adadm.mid_media_monetize_1d (
     game_id         string,
     ad_pos_id       string,
-    ad_expo_cnt     bigint,
+    media_expo_cnt  bigint,    -- 变现侧曝光（广告位被请求/曝光次数），与买量侧 ad_expo_cnt 不是同一个量
     ad_show_cnt     bigint,
     show_uv         bigint,
     media_revenue   decimal(18,2)

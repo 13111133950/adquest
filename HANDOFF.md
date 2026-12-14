@@ -13,8 +13,8 @@ uv run python scripts/gen_data.py
 uv run python scripts/load.py
 uv run python scripts/gen_hive_ddl.py
 uv run python scripts/check_dialect.py   # 应 7/7
-uv run python semantic/loader.py         # 应全绿
-uv run python scripts/test_loader.py     # 应 4/4
+uv run python semantic/loader.py         # 应全绿（含 30/30 grains + 108 词条一义一名）
+uv run python scripts/test_loader.py     # 应 8/8
 uv run python scripts/check_models.py    # 应 PASS
 uv run python scripts/check_naming.py    # 应 ✅（库 adadm + mid_/adm_/dim_ 前缀）
 ```
@@ -22,16 +22,49 @@ uv run python scripts/check_naming.py    # 应 ✅（库 adadm + mid_/adm_/dim_ 
 ## 2. 当前进度
 
 已完成：阶段 0（范围与备料）、0.5（分区与方言）、1（语义层 22 表 / 184 字段 / 30 指标）、
-阶段 2（Schema 检索：201 单元，BM25 0.982/0.939 → 混合 0.991/0.929，rerank 实测否决）。
+阶段 2（Schema 检索：201 单元；补词表后 BM25 退到 0.955/0.937，混合到 **0.991/0.938、全覆盖 0.982**；
+rerank 实测否决）、阶段 3（受控生成：端到端 10 条 ×3 次 → 执行 **0.875–1.000** / 准确 **0.875** / 拒答 **1.000**，
+静态校验 R1–R7 反例自测 **16/16**）。以上均为 2026-12-14 A1 改名重建索引后的实测值；抖动只来自 s08 单题。
+
+**阶段 3 的三条硬事实，接手前必看**（详见 `docs/stage3-generation.md`）：
+1. 「消耗/激活 按游戏」**在数仓里不存在**：`ad_cost` 的 4 张表都没 `game_id`，`dim_game_df` 只能经
+   `principle_id` 相连（一对多，会放大数值）。判据 = **维表主键必须在事实表列里**，判不过直接拒答
+   （`select.py: granularity_check`），**不花钱调模型**。
+2. `qwen4-35b-a3b` 是思考型模型：`reasoning_content` 与 `content` 分离，**推理 token 计入 max_tokens**，
+   预算被吃光时返回**空字符串且不报错**（`llm.EmptyContent`）。默认 `enable_thinking: false`；
+   要开就把 `max_tokens` 抬到 3000+。
+3. 前缀缓存实测命中 **5376/5.6K ≈ 95%**，单次成本 ≈ ¥0.0005。改 prompt 时**静态段必须一字不动**，
+   few-shot 与 schema 摘要都在静态段里。
+4. 变现表的曝光列自 **2026-12-14** 起叫 **`media_expo_cnt`（广告位曝光量）**，原名 `ad_expo_cnt` 与买量表
+   同名不同义（买量 13.98 亿成本侧 / 变现 5.74 亿收入侧）。全仓只剩买量侧两处 `ad_expo_cnt`
+   （`mid_buy_convert_1d` 与 `mid_game_1d`，同一含义不同粒度，允许）。改名链路是
+   `sql/schema.sql` → `gen_hive_ddl.py` 派生 → `gen_data.py` 列名 → `load.py` 重建 → `loader.py` 校验，
+   **只改语义层不改 DDL 会被 loader 直接拦下**（这是设计，不是麻烦）。
+
+**分层评测口径（2026-12-14 新增，报分必须带层号）**：
+- **L1 检索** Recall@5 **0.991** / 全覆盖@5 **0.982** / MRR **0.938**（找没找到单元）
+- **L2 组合可达** = **0.406**（32 条参与；找对了「指标 × 维度」算不算得出）
+- **L3 端到端** = **0.900**（10 条冒烟）
+
+L2 不是算法指标：BM25 与混合检索跑出来都是 0.406，因为 30 个指标里 **18 个的来源表不含 `game_id`**，
+题库 19 条「…排名前十的游戏」物理上不可达。**别拿 111 条 L1 题库当 L3 题集跑**——会出现 19 条假失败。
+`metrics.yaml` 的 `grains` 是这件事的唯一凭据，`loader.py` 断言它与表列逐个一致，写多写少都 fail。
 
 **阶段 2 的题库要说清来源，别当成真实问法**：111 条全部由 `eval/make_queries.py` 从
 `build/schema.json` 的 30 个指标反推（template 99 = 中文名 30 + 别名 30 + 指标维度 30 + 日均 9；
 hard 12 = 手写「只给意图」），落 `eval/queries.yaml`。**synthetic，不是业务方原话**，
-阶段 6 必须替换。另：Top-5 全覆盖率 0.964、Recall@20 1.000——线上门禁按全覆盖率定，不按单一 Recall@5。
+阶段 6 必须替换。线上门禁按全覆盖率定，不按单一 Recall@5。
 
-**下一步：阶段 3 受控生成** —— Prompt 组装（静态摘要在前保前缀缓存）→ 生成 Hive SQL →
-白名单校验 → sqlglot 转 DuckDB 真执行。先跑通 5 条 smoke 再扩到 111 条。
-门禁：执行通过率 ≥95%、结果准确率 ≥70%、升级率 <20%（且**升级需用户确认**）。
+**下一步：阶段 4 校验与自修复** —— 把 `invalid` 的结果回填错误信息，重试 ≤2 轮；
+唯一失败项 s08（模型写 `sum(show_uv)/7` 近似 UV）正是修复循环的目标样本。
+门禁：执行通过率 ≥95%（当前 0.875–1.000，抖动仅 s08）、结果准确率 ≥70%（当前 0.875）、升级率 <20%（**升级需用户确认**）。
+另：**`temperature=0.0` 不等于可复现**——s08 同一问法 4 次里 1 正确 / 2 写错 / 1 JSON 带杂质。单次跑分只能当抽样，
+报分要写「几次里的几次」。
+
+**阶段 3 的两套评测物别混**：`eval/gold_sql.yaml`（10 条，测整条链路，调模型）
+vs `eval/bad_sql.yaml`（16 条，只测 `validate.py` 规则本身，不调模型、不连库）。
+**改任何校验规则必须先跑 `eval/test_validator.py`**，否则校验器自己错了没人兜
+（s08 就抓到一次误判：R7 曾把「按 dt 分组的日内汇总」也拦了）。
 
 ## 3. 已锁定纪律（不回退）
 
@@ -43,15 +76,35 @@ hard 12 = 手写「只给意图」），落 `eval/queries.yaml`。**synthetic，
 6. 暴露三档 `query / restricted / pii`，规则是"**能算数、不点名**"。
 7. 四角色模型不混用；**裁判必须与生成侧异族**（配置在 `config/models.yaml`）。
 8. 指标三属性保留：`additive: false` / `cross_table: true` / `formal: false`。
-9. 计划类文档不写工时与全职兼职双排期。
-10. **提交即推送**：每次改动 commit 后直接 `git push origin main`，不留只在本地；远端 `git@github.com:13111133950/adquest.git`。
-11. **调升级档（Qwen4-Max）必须先得到用户确认**，不得静默升级、不得在脚本里自动兜底。
+9. **指标必须声明 `grains`，中名与别名必须一义一名**（2026-12-14 加）：`grains` 写明该指标能按哪些
+   业务维度分组，`loader.py` 断言它与来源表的 `*_id` 列**逐个对上**，写多（写不出）写少（本可答却拒）都 fail。
+   别名一次都不能挂在两个指标上——`展示量` 曾同时是 `ad_expo_cnt` 的别名和 `ad_show_cnt` 的中文名，
+   靠「维度可达性」侥幸筛对，不带维度就必然歧义。守卫在 `loader.py`，反例在 `test_loader.py`（8/8）。
+10. 计划类文档不写工时与全职兼职双排期。
+11. **不自动提交**（2026-12-13 用户改过一次，以这条为准）：改文件照常写本地，但**不要每次改完就 commit**。
+    攒到用户开口「提交」或里程碑评审时，先给 diff 摘要 + 建议的 commit message，**经用户确认**再 `git commit`，
+    提交后直接 `git push origin main`（远端 `git@github.com:13111133950/adquest.git`，不留只在本地）。
+    理由：提交是「重要版本」的标记，随手提交会把真实节点埋掉，也让用户失去对仓库节奏的控制。
+12. **调升级档（Qwen4-Max）必须先得到用户确认**，不得静默升级、不得在脚本里自动兜底。
     配置写在 `config/models.yaml` 的 `policies.escalation_requires_user_approval` 与
     `roles.sql_generation.escalate.requires_approval`，由 `check_models.py` 断言（漏了就 FAIL）。
     未获确认时的行为是**拒答并说明「该问题需要更强模型，待确认」**，不是换个模型硬答。
-12. **文档排版规矩**：单个阶段的内容超过一屏，就用三级标题（飞书里是 `h4`，因为阶段本身占 `h3`）切分；
-    需要特别关注的点用**黄色底色**标注。飞书 XML 写 `<span background-color="yellow">…</span>`，
-    服务端会归一成 `rgb(255,233,40)`，回读时按这个值校验（不是字符串 "yellow"）。
+13. **文档排版规矩**（2026-12-13 定）：
+    - 一个二级标题下**最多 5 个三级标题**。超出的内容不要继续加标题，降级成「**加粗 + 数字编号**」段落
+      （飞书 XML 里飞书不支持自定义字号，加粗就是"大号"的可用替代）。
+    - 阶段内容多时用三级标题切分（阶段本身占三级，所以子块是 `h4`；h4 同样受"≤5"约束）。
+    - 需要特别关注的点用**黄色底色**标注：`<span background-color="yellow">…</span>`，
+      服务端归一成 `rgb(255,233,40)`，回读按这个值校验（不是字符串 "yellow"）。
+    - 二级标题数量本身可以增加（如把一个 10 阶段的 h2 拆成三个 h2），但**不要靠无限加深层级**解决长度问题。
+14. **评测物必须登记**：任何题库/回归用例，先登记到 `eval/README.md`（阶段 / 落盘位置 / 条数 / 来源 / 是否入库），
+    再写进对应阶段的文档小节（各阶段小节里都有「本阶段评测物」一行）。**来源必须标 `synthetic` 还是 `real`。**
+    文档里出现的每个分数，脚本必须能算出来；算不出来的（如手算的全覆盖率）不进文档。
+15. **坑台账：踩到就记，当场记**（2026-12-14 定，`docs/pitfalls.md`）：
+    - 只记**会重复踩**的坑——换人、换模型、换数据还会重现的。字段拼错、列名漏改、某条数算错**不记**
+      （修完就没了，记了只会淹没真坑）；只有当它能**改变判断**时才升格成方法性结论。
+    - 每条三段：现象（可复现）/ 正确做法 / 证据（日期 + 命令或数字）。不写复盘抒情。
+    - 已固化成守卫的，注明守卫位置（`test_loader.py`、`bad_sql.yaml`、`check_naming.py`）——守卫比文档可靠。
+    - 交付或评审前逐条对照：「这版有没有再犯」。犯了的，分数先别报。
 
 ## 4. 还缺的输入（只有用户能给）
 

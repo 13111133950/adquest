@@ -9,3 +9,6 @@ __pycache__/
 # 本地密钥（DASHSCOPE_API_KEY 等），禁止入库
 config/.env
 .env
+
+# 架构图：SVG 与生成脚本入库，PNG 是给飞书用的中间产物
+docs/assets/*.png

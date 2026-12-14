@@ -1,0 +1,66 @@
+# 静态校验反例集（validate.py 的自测数据）
+# ---------------------------------------------------------------------------
+# 为什么需要这份文件：校验器是「保证模型不出错」的那一环，它自己错了没人兜。
+# 每条 bad_* 都对应一条真实会发生的坏 SQL——它们**全都能执行成功**，
+# 只是数不对或违规。跑 `python eval/test_validator.py` 断言每条都被拦下，
+# 且期望的错误码确实出现；good_* 必须放行（防止规则收得过紧，把正确写法也拦了）。
+entries:
+  # ---------- 应放行 ----------
+  - id: good_agg
+    sql: select round(sum(ad_cost), 2) from adadm.mid_buy_convert_1d where dt between '20261206' and '20261212'
+  - id: good_subquery_rank
+    sql: |
+      select ad_id, c from (
+        select ad_id, sum(ad_cost) as c from adadm.mid_buy_convert_1d
+        where dt between '20261206' and '20261212' group by ad_id) t
+      order by c desc limit 5
+  - id: good_uv_per_day
+    sql: |
+      select round(avg(uv), 0) from (
+        select dt, sum(show_uv) as uv from adadm.mid_media_monetize_1d
+        where dt between '20261206' and '20261212' group by dt) t
+  - id: good_join_dim
+
+    sql: |
+      select i.industry_name, round(sum(g.ad_cost), 2) as c
+      from adadm.mid_game_1d g join adadm.dim_industry_df i on g.industry_id = i.industry_id
+      where g.dt between '20261206' and '20261212'
+      group by i.industry_name order by c desc limit 5
+
+  # ---------- 必须拦下 ----------
+  - id: bad_qualify
+    sql: select ad_id from adadm.mid_buy_convert_1d where dt between '20261206' and '20261212' qualify row_number() over (partition by ad_id order by dt) = 1
+    expect: [R5_DIALECT]
+  - id: bad_cast
+    sql: select cast(ad_cost as varchar) from adadm.mid_buy_convert_1d where dt between '20261206' and '20261212' and ad_id::varchar = '1'
+    expect: [R5_DIALECT]
+  - id: bad_nvl
+    sql: select nvl(ad_cost, 0) from adadm.mid_buy_convert_1d where dt between '20261206' and '20261212'
+    expect: [R5_DIALECT]
+  - id: bad_lateral_view
+    sql: select x from adadm.mid_buy_convert_1d lateral view explode(array(1,2)) t as x where dt between '20261206' and '20261212'
+    expect: [R5_DIALECT]
+  - id: bad_restricted_name
+    sql: select principle_name, sum(ad_cost) from adadm.adm_custom_disclose_ds where dt between '20261206' and '20261212' group by principle_name
+    expect: [R4_RESTRICTED]
+  - id: bad_pii_table
+    sql: select user_id from adadm.mid_user_tag_1d where dt between '20261206' and '20261212'
+    expect: [R2_TABLE]
+  - id: bad_no_dt
+    sql: select sum(ad_cost) from adadm.mid_buy_convert_1d
+    expect: [R6_DT]
+  - id: bad_dt_reversed
+    sql: select sum(ad_cost) from adadm.mid_buy_convert_1d where dt between '20261212' and '20261206'
+    expect: [R6_DT]
+  - id: bad_no_db
+    sql: select sum(ad_cost) from mid_buy_convert_1d where dt between '20261206' and '20261212'
+    expect: [R2_TABLE]
+  - id: bad_unknown_col
+    sql: select sum(gmv) from adadm.mid_buy_convert_1d where dt between '20261206' and '20261212'
+    expect: [R3_COLUMN]
+  - id: bad_uv_across_days
+    sql: select sum(show_uv) from adadm.mid_media_monetize_1d where dt between '20261206' and '20261212'
+    expect: [R7_ADDITIVE]
+  - id: bad_syntax
+    sql: select from where group by
+    expect: [R1_PARSE]
