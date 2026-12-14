@@ -1,0 +1,303 @@
+"""阶段 7：把三个出口包成 HTTP。**这一层只做搬运，不做判断。**
+
+设计上刻意很薄——因为判断都在下面，且都是确定性判据：
+
+| 层 | 在哪 | 这一层能不能改结论 |
+|-|-|-|
+| 语义层 / 检索 / 选择 | `semantic/` + `retrieval/` | 不能，只把 `Selection` 递下去 |
+| 三条闸门（数据未到 / 粒度 / 反问） | `generation/` | **不能**。闸门在 `ask()` 里，服务层拿不到「放它过去」的开关 |
+| 模型 | `llm.chat` | 不能，服务层不传 model，也不做 fallback |
+| 出口 | `pipeline.Answer` | 只做序列化 |
+
+三个接口，分别对应三种消费者：
+  · `POST /api/ask`          —— 一次问完拿结构化结果（评测/脚本用）
+  · `POST /api/ask/stream`   —— SSE，边跑边吐**真实发生**的步骤（页面用）
+  · `GET  /api/health`       —— 数据到哪天、检索是不是只剩 BM25、用的哪个模型
+
+为什么流式不是假吐字：`ask()` 新增了 `on_event` 钩子，事件在闸门、调模型、校验、
+执行处真实触发。拿定时器每 200 ms 吐一句「正在思考」也能骗过眼睛，
+但那会让「慢在哪」这个问题永远查不出来。
+
+两条没做的取舍：
+  · **不做多轮会话**。反问卡的「点选项」是把答案补进原问句再问一次（`ask_back`），
+    不是记住上文。做多轮要改 `ask()` 入参与整套评测方式（题库全是单轮），
+    这是产品决策，不在服务层偷偷实现。
+  · **不在服务层改写拒答话术**。拒答说什么由 `refuse.py` 决定，
+    这里只把 `suggest` 原样给前端做成可点的替代问法。
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import os
+import queue
+import threading
+import time
+import urllib.request
+from collections.abc import AsyncIterable
+from decimal import Decimal
+from pathlib import Path
+from typing import Any
+
+import duckdb
+import yaml
+from fastapi import FastAPI, HTTPException
+from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
+from pydantic import BaseModel, Field
+
+from ..generation import llm, pipeline, timewin
+from ..retrieval import build_units, corpus_text, load_schema
+from ..retrieval.embedding import EMBED_MODEL, OLLAMA_BASE
+from ..retrieval.hybrid import HybridSearcher, load_or_build_vectors
+
+ROOT = Path(__file__).resolve().parents[3]
+STATIC = Path(__file__).resolve().parent / "static"
+
+app = FastAPI(title="adquest", version="0.7.0",
+              description="游戏广告域自助取数 Agent：语义层 + 混合检索 + 受控生成 + 三道闸门")
+
+# 进程级只建一次：BM25 索引 + 向量缓存。每次请求新建的只有 duckdb 只读连接（毫秒级）。
+_RT: dict[str, Any] = {}
+_STARTED = time.time()
+
+
+class AskIn(BaseModel):
+    question: str = Field(min_length=1, max_length=200)
+    # 回放用：「把今天当成 12 月 14 号」能复现「数据没到」那条闸。
+    # 默认关——线上允许任意改时钟，等于把「今天有没有数据」这条结论交给调用方。
+    today: str | None = None
+
+
+def _jsonable(v: Any) -> Any:
+    """duckdb 会吐 Decimal / date / uuid，JSON 认不全。只降级非基础类型，数字不动。
+
+    Decimal 要转 float 而不是 str：金额统一是 `round(...,2)`，
+    转成字符串会让前端把一列数当文本排（`"1200.5" < "999.0"`），
+    而演示里最容易看见的恰恰是这一列。
+    """
+    if v is None or isinstance(v, (int, float, str, bool)):
+        return v
+    if isinstance(v, Decimal):
+        return float(v)
+    return str(v)
+
+
+def _vectors_live(timeout: float = 1.5) -> bool:
+    """ollama 在不在。不在就退化纯 BM25，并在 /health 与页面上明说。
+
+    不静默退化的理由：混合检索 vs 纯 BM25 是 0.991 vs 0.955 的召回差（阶段 2），
+    一次「查不到想要的表」如果被当成模型不行，后面的判断就全错了。
+    """
+    try:
+        with urllib.request.urlopen(f"{OLLAMA_BASE}/api/tags", timeout=timeout) as r:
+            return r.status == 200
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def runtime() -> dict[str, Any]:
+    if _RT:
+        return _RT
+    schema = load_schema()
+    units = build_units(schema)
+    live = _vectors_live()
+    vectors: list = []
+    if live:
+        try:
+            vectors = load_or_build_vectors(corpus_text(units))
+        except Exception:  # noqa: BLE001  缓存缺失 + 建索引失败 = 退回 BM25
+            live = False
+    raw = yaml.safe_load((ROOT / "semantic" / "tables.yaml").read_text(encoding="utf-8"))
+    _RT.update({
+        "schema": schema,
+        "units": units,
+        "searcher": HybridSearcher(units, corpus_text(units), vectors=vectors or []),
+        "w_vec": 0.3 if live else 0.0,
+        "vectors_live": live,
+        # 对外只报**能查的**：22 张物理表里有 2 张整表不暴露（个人标签 / 算法特征），
+        # 报 22 会让业务方以为「按用户标签也能问」。
+        "tables": len(schema["tables"]),
+        "tables_total": len(raw["tables"]),
+        "metrics": len(schema["metrics"]),
+        "t0": time.time(),
+    })
+    return _RT
+
+
+def _allow_replay() -> bool:
+    return os.environ.get("ADQUEST_ALLOW_REPLAY", "") in ("1", "true", "yes")
+
+
+def payload(a: pipeline.Answer) -> dict[str, Any]:
+    """`Answer` → JSON。**只做搬运**：没有哪个字段在这层被改写或补全。
+
+    `clarify` 额外带 `ask_back`：把选项补进原问句的**完整问法**。
+    前端「点选项」就是这个字符串再发一次（不是多轮，见模块头）。
+    `accept_ask_back` 是「就按默认」按钮的问法——答案卡上写了「回就按默认我就按这个出数」，
+    那就得真有一个按得下去的按钮，而不是让业务方自己把默认口径抄一遍。
+    """
+    clarifies = []
+    for c in a.clarify or []:
+        dead = set(c.get("dead") or [])
+        opts = []
+        for o in c.get("options") or []:
+            short = str(o).split("（")[0].strip()  # 界面上的按钮文字
+            opts.append({"label": o, "short": short,
+                         "ask_back": f"{a.question}；{short}",
+                         "dead": o in dead})
+        accept = str(c.get("accept") or "")
+        clarifies.append({"slot": c.get("slot", ""), "word": c.get("word", ""),
+                          "options": opts,
+                          "accept": accept,
+                          "accept_ask_back": f"{a.question}；{accept}" if accept else ""})
+    return {
+        "question": a.question,
+        "decision": a.decision,
+        "sql": a.sql,
+        "reason": a.reason,
+        "suggest": a.suggest,
+        "assumptions": a.assumptions,
+        "columns": a.columns,
+        "rows": [[_jsonable(v) for v in r] for r in a.rows],
+        "n_rows": a.n_rows,
+        "window": a.window,
+        "caveats": a.caveats,
+        "clarify": clarifies,
+        "violations": a.violations,
+        "repairs": a.repairs,
+        "latency_ms": a.latency_ms,
+        "usage": a.usage,
+        "card": a.card(),
+    }
+
+
+def _run(question: str, today: str | None, on_event=None) -> pipeline.Answer:
+    rt = runtime()
+    return pipeline.ask(question, schema=rt["schema"], searcher=rt["searcher"],
+                        units=rt["units"], w_vec=rt["w_vec"], today=today,
+                        on_event=on_event)
+
+
+def _guard_today(today: str | None) -> None:
+    if not today:
+        return
+    if not _allow_replay():
+        raise HTTPException(status_code=400,
+                            detail="today 只在回放时可用（设置 ADQUEST_ALLOW_REPLAY=1）")
+    if not (len(today) == 8 and today.isdigit()):
+        raise HTTPException(status_code=400, detail="today 用 YYYYMMDD")
+
+
+@app.get("/api/health")
+def health() -> dict[str, Any]:
+    rt = runtime()
+    con = duckdb.connect(str(pipeline.DB), read_only=True)
+    try:
+        as_of = timewin.data_as_of(con)
+    finally:
+        con.close()
+    return {
+        "ok": True,
+        "data_as_of": as_of,
+        "tables": rt["tables"],
+        "tables_total": rt["tables_total"],
+        "metrics": rt["metrics"],
+        "model": llm.PRIMARY_MODEL,
+        "retrieval": {
+            "mode": "hybrid" if rt["vectors_live"] else "bm25-only",
+            "w_vec": rt["w_vec"],
+            "embed_model": EMBED_MODEL,
+            "why": "" if rt["vectors_live"] else f"未连上 ollama（{OLLAMA_BASE}），向量召回关闭",
+        },
+        "uptime_s": int(time.time() - _STARTED),
+    }
+
+
+@app.post("/api/ask")
+def ask_api(req: AskIn) -> JSONResponse:
+    _guard_today(req.today)
+    t0 = time.perf_counter()
+    try:
+        ans = _run(req.question.strip(), req.today)
+    except llm.NeedsApproval as e:
+        # 升级档是红线：服务层不许自己换模型，也不许把「需要更强模型」说成「查不了」。
+        raise HTTPException(status_code=403, detail=f"需要更强模型，待确认：{e}") from e
+    except Exception as e:  # noqa: BLE001
+        return JSONResponse(status_code=500,
+                            content={"error": f"{type(e).__name__}: {e}"[:400]})
+    body = payload(ans)
+    body["server_ms"] = int((time.perf_counter() - t0) * 1000)
+    return JSONResponse(content=body)
+
+
+@app.post("/api/ask/stream")
+async def ask_stream(req: AskIn) -> StreamingResponse:
+    """SSE：`event: <kind>` + `data: <json>`。最后一定有一个 `answer` 或 `error`。
+
+    浏览器 EventSource 只支持 GET，所以前端用 `fetch` + 手写 SSE 解析（见 index.html）；
+    换句话说这里不加 GET 变体——问句放进 URL 会被网关、日志、浏览器历史各留一份。
+    """
+    _guard_today(req.today)
+    q: queue.Queue[tuple[str, dict | None]] = queue.Queue()
+
+    def worker() -> None:
+        def on_event(kind: str, data: dict) -> None:
+            q.put((kind, data))
+
+        try:
+            ans = _run(req.question.strip(), req.today, on_event=on_event)
+            q.put(("answer", payload(ans)))
+        except llm.NeedsApproval as e:
+            q.put(("error", {"message": f"需要更强模型，待确认：{e}", "code": 403}))
+        except Exception as e:  # noqa: BLE001
+            q.put(("error", {"message": f"{type(e).__name__}: {e}"[:400], "code": 500}))
+        finally:
+            q.put(("__end__", None))
+
+    threading.Thread(target=worker, daemon=True).start()
+
+    async def gen() -> AsyncIterable[bytes]:
+        while True:
+            kind, data = await asyncio.to_thread(q.get)
+            if kind == "__end__":
+                break
+            body = json.dumps(data or {}, ensure_ascii=False)
+            yield f"event: {kind}\ndata: {body}\n\n".encode()
+
+    return StreamingResponse(gen(), media_type="text/event-stream",
+                             headers={"Cache-Control": "no-cache",
+                                      "X-Accel-Buffering": "no"})
+
+
+@app.get("/api/examples")
+def examples() -> dict[str, list[dict[str, str]]]:
+    """页面上那几个示例问法。**不是评测数据**，只为了让第一次打开的人不用想问题。"""
+    return {"items": EXAMPLES}
+
+
+EXAMPLES = [
+    {"q": "最近7天消耗是多少", "why": "正常答：一条完整句"},
+    {"q": "上周的激活成本是多少", "why": "正常答：自然周 + 比率"},
+    {"q": "实时的有没有", "why": "拒答：库里只有 T+1 快照"},
+    {"q": "算一下明天的消耗", "why": "拒答：未来没有分区"},
+    {"q": "跟上周比呢", "why": "反问：承接上文的半句话"},
+    {"q": "打不正", "why": "反问：行话，两个口径都算得出"},
+]
+
+
+@app.get("/")
+def index() -> FileResponse:
+    return FileResponse(STATIC / "index.html")
+
+
+def main() -> None:
+    import uvicorn
+
+    host = os.environ.get("ADQUEST_HOST", "127.0.0.1")
+    port = int(os.environ.get("ADQUEST_PORT", "8000"))
+    uvicorn.run(app, host=host, port=port, log_level="info")
+
+
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,16 @@
+# 构建上下文瘦身：这些在镜像里都由构建过程自己生成，或与运行无关
+.venv/
+build/
+data/
+*.duckdb
+__pycache__/
+*.pyc
+.git/
+.gitignore
+.idea/
+eval/
+docs/
+HANDOFF.md
+# 密钥：绝不进构建上下文（config/.env 本来也在 .gitignore 里）
+config/.env
+.env

@@ -1,0 +1,23 @@
+# 起服务：docker compose up --build
+# 然后打开 http://127.0.0.1:8000
+services:
+  adquest:
+    build: .
+    image: adquest:0.7.0
+    ports:
+      - "8000:8000"
+    environment:
+      # 问数要调模型：把自己的百炼 key 放进宿主机环境变量，或写 config/.env 后
+      # `set -a; . config/.env; set +a` 再 compose up。**不写进镜像**。
+      DASHSCOPE_API_KEY: ${DASHSCOPE_API_KEY:-}
+      # 生成档模型（升级到 qwen4-max 必须人工确认，见 config/models.yaml 的 policies）
+      ADQUEST_SQL_MODEL: ${ADQUEST_SQL_MODEL:-qwen4-35b-a3b}
+      # 没有 ollama 时保持 0：纯 BM25，页面会标「检索仅 BM25」。
+      # 宿主机有 ollama 且容器能访问时，改成 0.3 并把 OLLAMA_BASE 指过去。
+      ADQUEST_W_VEC: ${ADQUEST_W_VEC:-0}
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request;urllib.request.urlopen('http://127.0.0.1:8000/api/health',timeout=3)"]
+      interval: 30s
+      timeout: 5s
+      retries: 3

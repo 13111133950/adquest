@@ -1,0 +1,330 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>adquest · 自助取数</title>
+<style>
+  :root{
+    --bg:#f5f6f8; --card:#fff; --ink:#101828; --muted:#667085; --line:#e4e7ec;
+    --brand:#4f46e5; --brand-soft:#eef2ff;
+    --ok:#067647; --ok-soft:#ecfdf3;
+    --warn:#b54708; --warn-soft:#fffaeb;
+    --bad:#b42318; --bad-soft:#fef3f2;
+    --mono:ui-monospace,SFMono-Regular,"SF Mono",Menlo,Consolas,"Liberation Mono",monospace;
+  }
+  *{box-sizing:border-box}
+  body{margin:0;background:var(--bg);color:var(--ink);
+    font:15px/1.65 -apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif;}
+  .wrap{max-width:1000px;margin:0 auto;padding:28px 20px 80px}
+  header{display:flex;align-items:baseline;gap:12px;flex-wrap:wrap;margin-bottom:4px}
+  h1{font-size:20px;margin:0;letter-spacing:.2px}
+  h1 small{font-weight:400;color:var(--muted);font-size:13px;margin-left:8px}
+  .sub{color:var(--muted);font-size:13px;margin:0 0 18px}
+  .pills{display:flex;gap:8px;flex-wrap:wrap;margin-left:auto}
+  .pill{font-size:12px;padding:3px 10px;border-radius:999px;border:1px solid var(--line);
+    background:var(--card);color:var(--muted);white-space:nowrap}
+  .pill b{color:var(--ink);font-weight:600}
+  .pill.warn{background:var(--warn-soft);border-color:#fec84b;color:var(--warn)}
+  .card{background:var(--card);border:1px solid var(--line);border-radius:14px;
+    box-shadow:0 1px 2px rgba(16,24,40,.04);padding:16px 18px;margin-bottom:14px}
+  .askrow{display:flex;gap:10px}
+  textarea{flex:1;resize:vertical;min-height:48px;max-height:160px;padding:11px 13px;
+    border:1px solid var(--line);border-radius:10px;font:inherit;color:var(--ink);background:#fff}
+  textarea:focus{outline:none;border-color:var(--brand);box-shadow:0 0 0 3px var(--brand-soft)}
+  button{font:inherit;cursor:pointer;border-radius:10px;border:1px solid transparent;
+    padding:9px 16px;background:var(--brand);color:#fff;font-weight:600;white-space:nowrap;
+    min-width:76px}
+  button:disabled{opacity:.5;cursor:default}
+  button.ghost{background:#fff;color:var(--ink);border-color:var(--line);font-weight:500}
+  button.ghost:hover{border-color:#cbd5e1}
+  .chips{display:flex;gap:8px;flex-wrap:wrap;margin-top:12px}
+  .chip{font-size:13px;border:1px solid var(--line);background:#fff;color:var(--ink);
+    border-radius:999px;padding:5px 12px;cursor:pointer}
+  .chip:hover{border-color:var(--brand);color:var(--brand);background:var(--brand-soft)}
+  .chip .why{color:var(--muted);font-size:12px;margin-left:6px}
+  .head{display:flex;align-items:center;gap:10px;margin-bottom:10px;flex-wrap:wrap}
+  .badge{font-size:12px;font-weight:700;padding:3px 9px;border-radius:6px;letter-spacing:.4px}
+  .b-sql{background:var(--ok-soft);color:var(--ok)}
+  .b-clarify{background:var(--brand-soft);color:var(--brand)}
+  .b-refuse,.b-error,.b-invalid{background:var(--bad-soft);color:var(--bad)}
+  .q{font-weight:600}
+  .meta{color:var(--muted);font-size:12.5px;margin-left:auto;font-variant-numeric:tabular-nums}
+  .note{border-left:3px solid var(--line);padding:6px 0 6px 10px;color:var(--muted);font-size:13.5px;margin:10px 0}
+  .note.warn{border-color:#f79009;background:var(--warn-soft);color:var(--warn);padding:8px 12px;border-radius:0 8px 8px 0}
+  .note.bad{border-color:#f04438;background:var(--bad-soft);color:var(--bad);padding:8px 12px;border-radius:0 8px 8px 0}
+  .kv{display:flex;gap:8px;flex-wrap:wrap;margin:8px 0 0}
+  .kv span{font-size:12.5px;color:var(--muted);background:#f9fafb;border:1px solid var(--line);
+    border-radius:6px;padding:2px 8px}
+  .kpi{display:flex;flex-wrap:wrap;gap:28px;margin:14px 0 2px}
+  .kpi .lab{font-size:12.5px;color:var(--muted);margin-bottom:2px}
+  .kpi .val{font-size:30px;font-weight:700;font-variant-numeric:tabular-nums;letter-spacing:-.5px}
+  table{border-collapse:collapse;width:100%;font-size:13.5px;margin-top:12px;
+    display:block;overflow:auto;max-height:420px}
+  th,td{text-align:left;padding:7px 12px;border-bottom:1px solid var(--line);white-space:nowrap}
+  th{position:sticky;top:0;background:#f9fafb;color:var(--muted);font-weight:600;z-index:1}
+  td{font-variant-numeric:tabular-nums}
+  details{margin-top:12px}
+  details summary{cursor:pointer;color:var(--muted);font-size:13px;user-select:none}
+  summary:hover{color:var(--brand)}
+  pre{background:#0f172a;color:#e2e8f0;padding:14px;border-radius:10px;overflow:auto;
+    font:12.5px/1.6 var(--mono);margin:10px 0 0}
+  .opts{display:flex;flex-wrap:wrap;gap:8px;margin-top:12px}
+  .opt{border:1px solid #c7d2fe;background:var(--brand-soft);color:#3730a3;border-radius:8px;
+    padding:7px 12px;font-size:13.5px;cursor:pointer;font-weight:500}
+  .opt:hover{border-color:var(--brand);background:#e0e7ff}
+  .opt.dead{background:#f9fafb;border-color:var(--line);color:var(--muted);cursor:not-allowed;
+    text-decoration:line-through}
+  .defbox{margin-top:14px;padding:12px 14px;background:#f9fafb;border:1px dashed #d0d5dd;border-radius:10px}
+  .defbox p{margin:0 0 10px;font-size:13.5px;color:#344054}
+  ol.steps{list-style:none;margin:0;padding:0;font:12.5px/1.7 var(--mono);color:var(--muted)}
+  ol.steps li{display:flex;gap:8px;padding:1px 0}
+  ol.steps li::before{content:"·";color:#cbd5e1}
+  ol.steps li.run{color:var(--ink)}
+  ol.steps li.done::before{content:"✓";color:var(--ok)}
+  ol.steps .t{color:#98a2b3}
+  .foot{color:#98a2b3;font-size:12px;margin-top:14px;border-top:1px solid var(--line);padding-top:10px;
+    display:flex;gap:12px;flex-wrap:wrap}
+  .hide{display:none}
+  .err{color:var(--bad);font-size:13.5px}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <h1>adquest <small>游戏广告 · 自助取数</small></h1>
+    <div class="pills" id="pills"></div>
+  </header>
+  <p class="sub">用一句话问数。答不了会说为什么，问不清会先反问一句并给默认口径——不会给你一个看着精确的假数。</p>
+
+  <div class="card">
+    <div class="askrow">
+      <textarea id="q" placeholder="例如：最近7天消耗是多少（Ctrl/⌘ + Enter 发送）"></textarea>
+      <button id="go">问</button>
+    </div>
+    <div class="chips" id="chips"></div>
+  </div>
+
+  <div class="card hide" id="progCard">
+    <ol class="steps" id="steps"></ol>
+  </div>
+
+  <div id="out"></div>
+</div>
+
+<script>
+const $ = (s) => document.querySelector(s);
+const state = { busy: false, t0: 0 };
+const STEP_LABEL = {
+  window: "解析时间窗口",
+  select: "检索候选表与指标",
+  compare: "算对比区间",
+  gate: "闸门拦截",
+  clarify: "口径不明，先反问",
+  generate: "调用模型写 SQL",
+  reply: "模型返回",
+  validate: "静态校验",
+  execute: "执行 SQL",
+  done: "收口",
+};
+
+function esc(s){return String(s==null?"":s).replace(/[&<>"]/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));}
+function fmt(n){return (n==null||n==="")?"":Number(n).toLocaleString("zh-CN",{maximumFractionDigits:2});}
+
+/* ---------- 健康信息 ---------- */
+async function health(){
+  try{
+    const r = await fetch("/api/health"); const h = await r.json();
+    const p = [];
+    p.push(`<span class="pill">数据到 <b>${h.data_as_of}</b></span>`);
+    p.push(`<span class="pill">语义层 <b>${h.tables}</b> 表 · <b>${h.metrics}</b> 指标</span>`);
+    p.push(`<span class="pill">模型 <b>${esc(h.model)}</b></span>`);
+    p.push(h.retrieval.mode === "hybrid"
+      ? `<span class="pill">检索 <b>混合</b>（BM25+向量）</span>`
+      : `<span class="pill warn" title="${esc(h.retrieval.why)}">检索仅 BM25（向量未连上）</span>`);
+    $("#pills").innerHTML = p.join("");
+  }catch(e){
+    $("#pills").innerHTML = `<span class="pill warn">服务未就绪</span>`;
+  }
+}
+
+/* ---------- 示例 ---------- */
+async function examples(){
+  try{
+    const r = await fetch("/api/examples"); const d = await r.json();
+    $("#chips").innerHTML = d.items.map(it =>
+      `<span class="chip" data-q="${esc(it.q)}">${esc(it.q)}<span class="why">${esc(it.why)}</span></span>`).join("");
+    $("#chips").querySelectorAll(".chip").forEach(el =>
+      el.onclick = () => { $("#q").value = el.dataset.q; ask(el.dataset.q); });
+  }catch(e){}
+}
+
+/* ---------- 进度 ---------- */
+function progStart(){
+  $("#progCard").classList.remove("hide");
+  $("#steps").innerHTML = "";
+  state.t0 = performance.now();
+}
+function progAdd(kind, data){
+  const li = document.createElement("li");
+  const ms = Math.round(performance.now() - state.t0);
+  let text = STEP_LABEL[kind] || kind;
+  if(kind === "window" && data.start) text += ` ${data.start}–${data.end}（${data.days} 天）`;
+  if(kind === "select" && data.candidates) text += ` ${data.candidates.length} 张表/指标`;
+  if(kind === "gate" && data.name) text = `闸门拦截：${data.name === "stale_today" ? "数据还没到" : data.name}`;
+  if(kind === "validate") text += data.ok ? " 通过" : ` 未通过（${(data.violations||[]).join(", ")}）`;
+  if(kind === "execute") text += " 查询中";
+  if(kind === "reply") text += ` ${data.chars} 字符 / ${data.latency_ms} ms`;
+  li.innerHTML = `<span class="t">${String(ms).padStart(5," ")}ms</span> ${esc(text)}`;
+  li.className = "run";
+  $("#steps").appendChild(li);
+  if(kind === "done") li.className = "done";
+}
+
+/* ---------- 渲染 ---------- */
+function renderAnswer(a){
+  const out = $("#out");
+  const d = a.decision;
+  const badge = {sql:["b-sql","答"],clarify:["b-clarify","反问"],refuse:["b-refuse","拒答"],
+                 invalid:["b-invalid","拦下"],error:["b-error","出错"]}[d] || ["b-invalid", d];
+  let h = `<div class="card"><div class="head">
+      <span class="badge ${badge[0]}">${badge[1]}</span>
+      <span class="q">${esc(a.question)}</span>
+      <span class="meta">${a.latency_ms} ms · ${esc(a.usage)}</span>
+    </div>`;
+
+  if(d === "sql"){
+    const w = a.window || {};
+    h += `<div class="kv">
+        <span>窗口 ${esc(w.start)} ~ ${esc(w.end)}（${esc(w.days)} 天）</span>
+        <span>快照日 ${esc(w.as_of)}</span>
+        <span>${a.n_rows} 行</span>
+        ${a.repairs ? `<span>自修复 ${a.repairs} 轮</span>` : ""}
+      </div>`;
+    h += `<p class="note">口径：${esc(a.reason)}</p>`;
+    (a.assumptions||[]).forEach(x => h += `<p class="note">假设：${esc(x)}</p>`);
+    (a.caveats||[]).forEach(x => h += `<p class="note warn">注意：${esc(x)}</p>`);
+    if(a.rows && a.rows.length === 1 && a.columns.length <= 2){
+      // 一个数就是答案时不必上表格：业务方只看那个数（题目里大多问的就是「多少」）
+      h += `<div class="kpi">` + a.columns.map((c,i) =>
+        `<div><div class="lab">${esc(c)}</div><div class="val">${
+          typeof a.rows[0][i] === "number" ? fmt(a.rows[0][i]) : esc(a.rows[0][i])}</div></div>`).join("") + `</div>`;
+    }else if(a.rows && a.rows.length){
+      h += `<table><thead><tr>${a.columns.map(c=>`<th>${esc(c)}</th>`).join("")}</tr></thead><tbody>`;
+      a.rows.forEach(r => h += `<tr>${r.map((v,i)=>
+        `<td>${typeof v === "number" ? fmt(v) : esc(v)}</td>`).join("")}</tr>`);
+      h += `</tbody></table>`;
+      if(a.n_rows > a.rows.length) h += `<p class="note">只显示前 ${a.rows.length} 行，共 ${a.n_rows} 行</p>`;
+    }
+    h += `<details><summary>看 SQL（Hive 方言，已过静态校验 R1–R17）</summary><pre>${esc(a.sql)}</pre></details>`;
+  }
+
+  if(d === "clarify"){
+    h += `<p class="note">${esc(a.reason)}</p>`;
+    const opts = [];
+    (a.clarify||[]).forEach(c => (c.options||[]).forEach(o => opts.push({o, slot:c.slot})));
+    if(opts.length){
+      h += `<div class="opts">` + opts.map(({o}) =>
+        o.dead
+          ? `<span class="opt dead" title="本层算不出这个口径，点它还是同一句反问">${esc(o.short)}</span>`
+          : `<span class="opt" data-q="${esc(o.ask_back)}">${esc(o.short)}</span>`).join("") + `</div>`;
+    }
+    (a.clarify||[]).forEach(c => {
+      if(!c.accept_ask_back) return;
+      h += `<div class="defbox">
+        <p><b>默认口径</b>：${esc((a.assumptions||[]).join("；"))}</p>
+        <button class="ghost" data-q="${esc(c.accept_ask_back)}">就按默认（${esc(c.accept)}）出数</button>
+      </div>`;
+    });
+  }
+
+  if(d === "refuse" || d === "invalid" || d === "error"){
+    h += `<p class="note bad">${esc(a.reason)}</p>`;
+    if((a.violations||[]).length) h += (a.violations||[]).map(v=>`<p class="note bad">${esc(v)}</p>`).join("");
+    if((a.suggest||[]).length){
+      h += `<p class="note">换个问法：</p><div class="opts">` +
+        a.suggest.map(s => `<span class="opt" data-q="${esc(stripAsk(s))}">${esc(s)}</span>`).join("") + `</div>`;
+    }
+  }
+
+  h += `<div class="foot"><span>${esc(a.usage)}</span>
+    <span>SQL 与校验结果都在响应里（可复现）</span>
+    <button class="ghost" id="copyCard" style="margin-left:auto;padding:4px 10px;font-size:12px">复制答案卡</button>
+  </div></div>`;
+  out.innerHTML = h;
+  out.querySelectorAll("[data-q]").forEach(el => el.onclick = () => {
+    if(state.busy) return;
+    $("#q").value = el.dataset.q; ask(el.dataset.q);
+  });
+  const cp = $("#copyCard");
+  if(cp) cp.onclick = () => navigator.clipboard.writeText(a.card || "").then(()=>{
+    cp.textContent = "已复制"; setTimeout(()=>cp.textContent="复制答案卡", 1200); });
+}
+
+/* 替代问法是给人读的一句话，但可以直接问（「换成『最近 7 天』看趋势」这种带引号的取引号内） */
+function stripAsk(s){
+  const m = String(s).match(/[「『]([^」』]+)[」』]/);
+  if(m) return m[1];
+  return String(s).replace(/^换成|^或直接写日期，例如/, "");
+}
+
+/* ---------- 主流程：SSE ---------- */
+async function ask(question){
+  question = (question || "").trim();
+  if(!question || state.busy) return;
+  state.busy = true; $("#go").disabled = true;
+  $("#out").innerHTML = "";
+  progStart();
+  try{
+    const resp = await fetch("/api/ask/stream", {
+      method:"POST", headers:{"Content-Type":"application/json"},
+      body: JSON.stringify({question})
+    });
+    if(!resp.ok && resp.status !== 200){
+      const t = await resp.text();
+      $("#out").innerHTML = `<div class="card"><p class="err">请求失败 ${resp.status}：${esc(t)}</p></div>`;
+      return;
+    }
+    const reader = resp.body.getReader();
+    const dec = new TextDecoder();
+    let buf = "", ev = "", dataLines = [];
+    while(true){
+      const {value, done} = await reader.read();
+      if(done) break;
+      buf += dec.decode(value, {stream:true});
+      let i;
+      while((i = buf.indexOf("\n\n")) >= 0){
+        const chunk = buf.slice(0, i); buf = buf.slice(i + 2);
+        ev = ""; dataLines = [];
+        chunk.split("\n").forEach(line => {
+          if(line.startsWith("event:")) ev = line.slice(6).trim();
+          else if(line.startsWith("data:")) dataLines.push(line.slice(5).trim());
+        });
+        if(!ev) continue;
+        const data = dataLines.length ? JSON.parse(dataLines.join("\n")) : {};
+        if(ev === "answer"){ renderAnswer(data); }
+        else if(ev === "error"){
+          $("#out").innerHTML = `<div class="card"><p class="err">${esc(data.message)}</p></div>`;
+        }else{ progAdd(ev, data); }
+      }
+    }
+  }catch(e){
+    $("#out").innerHTML = `<div class="card"><p class="err">连接中断：${esc(e.message)}</p></div>`;
+  }finally{
+    state.busy = false; $("#go").disabled = false;
+  }
+}
+
+$("#go").onclick = () => ask($("#q").value);
+// 深链：/?q=最近7天消耗是多少 —— 便于把一条问法直接发给别人，也便于截图核对
+(() => {
+  const q = new URLSearchParams(location.search).get("q");
+  if(q){ $("#q").value = q; ask(q); }
+})();
+$("#q").addEventListener("keydown", (e) => {
+  if((e.metaKey || e.ctrlKey) && e.key === "Enter") ask($("#q").value);
+});
+health(); examples();
+</script>
+</body>
+</html>

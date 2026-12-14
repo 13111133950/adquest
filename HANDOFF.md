@@ -16,7 +16,9 @@ uv run python scripts/check_dialect.py   # 应 7/7
 uv run python semantic/loader.py         # 应全绿（含 30/30 grains、20 条唯一键验真库、39 条 join 边、10 个滚动列、0 条 known_gaps）
 uv run python scripts/test_loader.py     # 应 16/16
 uv run python eval/test_refuse.py       # 应 18/18（拒答话术：单元 14 + 退化 2 + 管道 2）
-uv run python eval/test_clarify.py      # 应 136/136（反问：判定表 25 + 质量护栏 13 + 题库护栏 91 + 单选项 4 + 管道 3，零模型调用）
+uv run python eval/test_clarify.py      # 应 176/176（反问：判定表 26 + 质量护栏 13 + 题库护栏 91 + 单选项 4 + 选项可点 39 + 管道 3）
+uv sync --extra service --group dev      # 阶段 7 的两个 web 依赖，只在跑服务/服务自测时需要
+uv run python eval/test_service.py       # 应 36/36（HTTP 形状 / SSE 顺序 / 按钮可按 / 回放开关 / 观测隔离）
 uv run python eval/test_validator.py    # 应 69/69（32 good + 37 bad）+ gold 33/33
 uv run python scripts/check_models.py    # 应 PASS
 uv run python scripts/check_naming.py    # 应 ✅（库 adadm + mid_/adm_/dim_ 前缀）
@@ -25,11 +27,11 @@ uv run python scripts/check_naming.py    # 应 ✅（库 adadm + mid_/adm_/dim_ 
 ## 2. 当前进度
 
 已完成：阶段 0（范围与备料）、0.5（分区与方言）、1（语义层 22 表 / 184 字段 / 31 指标）、
-阶段 2（Schema 检索：201 单元；补词表后 BM25 退到 0.955/0.937，混合到 **0.991/0.938、全覆盖 0.982**；
+阶段 2（Schema 检索：**202** 单元（171 字段 + 31 指标；2026-12-15 复跑，召回数字未变）；补词表后 BM25 退到 0.955/0.937，混合到 **0.991/0.938、全覆盖 0.982**；
 rerank 实测否决）、阶段 3（受控生成）、阶段 4（受控自修复 + 扩题：端到端 **41 条** ×3 次取多数 → 执行 **1.000** /
 准确 **1.000** / 拒答 **1.000** / 稳定率 **0.976**（唯一翻转 s08）；自修复 1 条（s33 首轮跨天 sum 被 R7 拦，回填后转正确拒答）；硬题切片 10/10）。
 静态校验 R1–**R17** 反例自测 **69/69**（32 good + 37 bad）+ gold 正解回归 **33/33**、比对器 **16/16**、
-JSON 提取 **9/9**、修复器 **25/25**、语义层 **16/16**、拒答话术 **18/18**、反问出口 **136/136**、入口判定 **28/28**、
+JSON 提取 **9/9**、修复器 **25/25**、语义层 **16/16**、拒答话术 **18/18**、反问出口 **176/176**、入口判定 **28/28**、服务化 **36/36**、
 数据未到/上限提示 **26/26**。
 
 **阶段 5 已收口（2026-12-14）**：拒答话术（`refuse.py`）+ **反问出口**（`clarify.py`）两块都落地，
@@ -97,7 +99,7 @@ L2 不是算法指标：BM25 与混合检索跑出来都是 0.406，因为 30 �
 `metrics.yaml` 的 `grains` 是这件事的唯一凭据，`loader.py` 断言它与表列逐个一致，写多写少都 fail。
 
 **阶段 2 的题库要说清来源，别当成真实问法**：111 条全部由 `eval/make_queries.py` 从
-`build/schema.json` 的 30 个指标反推（template 99 = 中文名 30 + 别名 30 + 指标维度 30 + 日均 9；
+`build/schema.json` 的 31 个指标反推（template 99 = 中文名 30 + 别名 30 + 指标维度 30 + 日均 9；
 hard 12 = 手写「只给意图」），落 `eval/queries.yaml`。**synthetic，不是业务方原话**，
 阶段 6 必须替换。线上门禁按全覆盖率定，不按单一 Recall@5。
 
@@ -322,6 +324,20 @@ vs `eval/bad_sql.yaml`（50 条 + gold 33/33 回归，只测 `validate.py` 规�
     且**选项要是本层算得出的**——反问一个算不出的选项，问完还是答不了（坑 47）。
     复核：`test_clarify.py` 题库 91 条零误反问；`real_intake` 把「expect≠clarify 却被反问」记 `wrong-clarify`。
 
+27. **界面上每个按钮都要能真按下去；不能按的必须标出来**（2026-12-15 加）：
+    反问卡写着「回『就按默认』我直接按这个出数」，那就得有一个真心生效的按钮。
+    `Hit.accept` 是「补进问句的那句话」，服务层生成 `accept_ask_back`；
+    `Hit.dead` 标出「点了也没用」的选项（本层算不出「毛利」、「大促那几天」本身还是歧义），
+    界面渲染成灰色说明而不是按钮。**判据由自测逐条验**（`test_clarify` 的选项可点护栏、
+    `test_service` 的 D 段），不是靠文案自觉——按下去还在问同一句，业务方会以为系统在打转。
+
+28. **「对比」要两段日期，由代码给，不让模型推**（2026-12-15 加）：
+    问「跟上周比呢」时窗口只解析出一段（上周），模型会把这一段当成「本周」，
+    真正的上周被标成「上上周」——**数没错、口径错位一周**，业务方看不出来。
+    `timewin.compare_window()` 给「等长的上一段」，`prompt.build_user` 多一行「本期 …；上期 …」，
+    并要求不得拿残周比完整周。词表必须收紧（`环比 / 同比 / 对比 / 跟…比 / 比上周 / 差多少`）：
+    单个「比」在中文里太常见（占比 / 比例 / 买变比），误判会把没人要的日期塞进 prompt。
+
 
 ## 4. 还缺的输入（只有用户能给）
 
@@ -346,6 +362,8 @@ vs `eval/bad_sql.yaml`（50 条 + gold 33/33 回归，只测 `validate.py` 规�
 | [模型选型 四角色](https://xcnpn1e74awe.feishu.cn/docx/PGxsdT7D8o432yxInaWcxdfvn3f) | 四角色判据、价格、门禁 |
 | [地基材料 v3](https://xcnpn1e74awe.feishu.cn/docx/L9fad0NiBoEbgGxpD0Sc7ZJsnHf) | 22 表设计、30 指标、五类题样例 |
 | [交接文档](https://xcnpn1e74awe.feishu.cn/docx/EpLMdDSqJot950xCk8vcHRC4nie) | 完整版：背景、实测证据、6 个坑、开场提示词 |
+| [阶段 7 报告](docs/stage7-service.md) | 服务化：端点/SSE/页面/Docker，联调暴露的三个缺陷 |
+| [阶段 2 检索报告](docs/stage2-retrieval.md) / [阶段 3](docs/stage3-generation.md) / [阶段 4](docs/stage4-repair.md) | 各阶段实测数字与失败样例 |
 
 ## 6. 别踩的坑（简述，详见交接文档第七节）
 

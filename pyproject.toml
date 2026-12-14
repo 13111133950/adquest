@@ -12,6 +12,15 @@ dependencies = [
 
 [project.scripts]
 adquest = "adquest:main"
+adquest-serve = "adquest.service.app:main"
+
+[project.optional-dependencies]
+# 服务化（阶段 7）不是运行核心依赖：评测与守卫只要 duckdb，不该为了跑自测装 web 栈。
+service = ["fastapi>=0.115", "uvicorn[standard]>=0.30"]
+
+[dependency-groups]
+# 服务自测要 TestClient（它依赖 httpx）
+dev = ["httpx>=0.27"]
 
 [build-system]
 requires = ["uv_build>=0.13.7,<0.14.0"]

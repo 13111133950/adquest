@@ -193,14 +193,14 @@ adquest/
 | ~~自修复循环（错误信息回填，≤2 轮）~~ | 运行期 ⑤→③ | 🟢 阶段 4（2026-12-14）：只修 `invalid`/`error`、每轮全量复校、无进展即停 |
 | 结果卡结构化（口径版本 + 扫描行数 + 是否估算，不靠模型自述） | 运行期 ⑦ | ⬜ 阶段 5 |
 | ~~单值问题被按维度分组（答 1 行变 50 行）~~ → **已加 R14**（判据是「问法要不要多条」，不是「SQL 有没有 group by」） | 生成期 | 🟢 2026-12-14 |
-| ~~歧义反问（该不该问，而非硬猜一条 SQL）~~ | 运行期 ① | 🟢 阶段 5 第二块（2026-12-14）：`generation/clarify.py`，**三个出口**（答 / 反问 / 拒答）；判据是确定性词表 + 槽位缺失，排在闸 0 之后（问清也答不了的先拒）；反问必带默认口径；零模型调用，`eval/test_clarify.py` **136/136**（题库护栏 91 条防误反问）。**七个槽位**：`window`（边界不明）/ `followup`（承接上文的追问）/ `jargon`（行话）/ `referent`（纯指代）/ `metric`（「量」指哪个）/ `entity`（「包」两种粒度）/ `measure`（「亏」两种口径）。`followup` 排在最前——「跟上周比呢」连指标都没有，先判「量指哪个」没有意义 |
+| ~~歧义反问（该不该问，而非硬猜一条 SQL）~~ | 运行期 ① | 🟢 阶段 5 第二块（2026-12-14）：`generation/clarify.py`，**三个出口**（答 / 反问 / 拒答）；判据是确定性词表 + 槽位缺失，排在闸 0 之后（问清也答不了的先拒）；反问必带默认口径；零模型调用，`eval/test_clarify.py` **176/176**（题库护栏 91 条防误反问 + 选项可点护栏 39）。**七个槽位**：`window`（边界不明）/ `followup`（承接上文的追问）/ `jargon`（行话）/ `referent`（纯指代）/ `metric`（「量」指哪个）/ `entity`（「包」两种粒度）/ `measure`（「亏」两种口径）。`followup` 排在最前——「跟上周比呢」连指标都没有，先判「量指哪个」没有意义 |
 | 拒答话术（pii / 未暴露表 / 粒度不可达 / 无对应指标四类） | 运行期 ⑦ | 🔶 粒度不可达已是确定性拒答；**「拦下但答不了」→ 拒答 + 替代口径已加**（`generation/refuse.py`，2026-12-14，`eval/test_refuse.py` 18/18），结果卡模板仍 ⬜ |
-| 服务化界面（只露业务视角，不露 SQL） | 最外层 | ⬜ 阶段 7 |
+| ~~服务化界面（只露业务视角，不露 SQL）~~ | 最外层 | 🟢 阶段 7（2026-12-15）：`service/app.py` 三接口（`/api/ask`、`/api/ask/stream` SSE、`/api/health`）+ 单页 + Docker。**服务层不做判断**：闸门都在 `ask()` 里，它只是序列化；`on_event` 只在上报真实步骤，回调抛异常不拖垮查询；**没过校验的 SQL 不推给前端**；`today` 默认拒绝（回放要显式开）。`eval/test_service.py` **36/36** |
 
 已落地（原列在本节，2026-12-14 移出）：槽位约束 + 可达性路由（`generation/select.py`）、
 受控自修复（`generation/repair.py` + `pipeline.ask` 的受控循环，`eval/test_repair.py` 25/25）、R9 粒度垮塌与 R10 跨天累计规则、
 拒答话术（`generation/refuse.py`：只转「数仓给不了」，写错仍报 `invalid`）、
-反问出口（`generation/clarify.py`：口径不明先问一句 + 一个默认口径，`eval/test_clarify.py` **136/136**）、
+反问出口（`generation/clarify.py`：口径不明先问一句 + 一个默认口径，`eval/test_clarify.py` **176/176**）、
 「数据没到就拒 + 数是上限就说」（`timewin.stale_today` + `caveat.approx_notes`，`eval/test_caveat.py` 26/26）、
 提示词前缀缓存（实测命中 5376/5.6K ≈ 95%）、升级审批（`llm.request_escalation` 只抛不换档）。
 

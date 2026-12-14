@@ -1,0 +1,241 @@
+"""阶段 7 服务化自测：HTTP 形状、SSE 事件、反问按钮能不能真按。
+
+**不调真模型、不花钱**：`llm.chat` 换成桩，服务层以下全是真代码
+（真语义层、真检索、真闸门、真 duckdb）。这条边界是有意的——
+服务化最怕的是「接口通了、里面被改成另一套逻辑」，
+所以这里断言的是 **答案内容**，不只是状态码。
+
+四段：
+  A. /api/health 报的是真事实（快照日、表数、检索是不是退了 BM25）
+  B. 五种结局的 JSON 形状（sql / clarify / refuse / invalid / error）
+  C. SSE：事件顺序真的是「窗口 → 检索 → 模型 → 校验 → 执行 → answer」，
+     而不是前端编的假进度
+  D. 交互承诺：反问卡上每个按钮的问法（ask_back / accept_ask_back）都能真按下去
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import sys
+from pathlib import Path
+
+import duckdb
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "src"))
+
+try:
+    from fastapi.testclient import TestClient  # noqa: E402
+except ModuleNotFoundError as e:  # 服务依赖不在默认安装里，别让人以为是代码坏了
+    raise SystemExit(
+        "这个自测要服务依赖：`uv sync --extra service --group dev`，"
+        "然后 `uv run python eval/test_service.py`（其它离线自测用系统 python 即可）"
+    ) from e
+
+from adquest.generation import llm, pipeline, timewin  # noqa: E402
+from adquest.service import app as svc  # noqa: E402
+
+CLIENT = TestClient(svc.app)
+AS_OF = timewin.data_as_of(duckdb.connect(str(ROOT / "adquest.duckdb"), read_only=True))
+
+OK_SQL = ("select round(sum(ad_cost), 2) as v from adadm.mid_buy_convert_1d "
+          "where dt = '20261211'")
+OK_JSON = json.dumps({"decision": "sql", "sql": OK_SQL, "reason": "按消耗算",
+                      "assumptions": []}, ensure_ascii=False)
+REFUSE_JSON = json.dumps({"decision": "refuse", "sql": "",
+                          "reason": "本层没有分设备口径", "assumptions": []},
+                         ensure_ascii=False)
+BAD_JSON = json.dumps({"decision": "sql",
+                       "sql": "select sum(ad_cost) from adadm.mid_buy_convert_1d",
+                       "reason": "没带分区", "assumptions": []}, ensure_ascii=False)
+
+
+def _stub(text: str):
+    def _chat(messages, model=None, **kw):
+        return llm.Reply(text=text, model="stub", prompt_tokens=5600,
+                         completion_tokens=120, latency_ms=5)
+    return _chat
+
+
+def _with(text: str, fn):
+    orig = llm.chat
+    llm.chat = _stub(text)
+    try:
+        return fn()
+    finally:
+        llm.chat = orig
+
+
+def _boom(*a, **kw):
+    raise AssertionError("这条路径不该调用模型")
+
+
+def _events(body: str) -> list[tuple[str, dict]]:
+    out = []
+    for chunk in body.split("\n\n"):
+        if not chunk.strip():
+            continue
+        ev, data = "", ""
+        for line in chunk.split("\n"):
+            if line.startswith("event:"):
+                ev = line[6:].strip()
+            elif line.startswith("data:"):
+                data = line[5:].strip()
+        if ev:
+            out.append((ev, json.loads(data) if data else {}))
+    return out
+
+
+def main() -> int:
+    ok = fail = 0
+
+    def chk(name: str, cond: bool, detail: str = "") -> None:
+        nonlocal ok, fail
+        ok += bool(cond)
+        fail += (not cond)
+        print(f"{'OK  ' if cond else 'FAIL'} {name}" + (f"  <- {detail}" if detail and not cond else ""))
+
+    # ---------- A. health ----------
+    h = CLIENT.get("/api/health")
+    b = h.json()
+    chk("A /health 200", h.status_code == 200, str(h.status_code))
+    chk("A /health 报真快照日", b.get("data_as_of") == AS_OF, f"{b.get('data_as_of')} != {AS_OF}")
+    # 对外只报**能查的** 20 张：22 张物理表里 2 张整表不暴露（个人标签 / 算法特征）
+    chk("A /health 表数 20（可查）", b.get("tables") == 20, str(b.get("tables")))
+    chk("A /health 另报物理表总数 22", b.get("tables_total") == 22, str(b.get("tables_total")))
+    chk("A /health 指标数 31", b.get("metrics") == 31, str(b.get("metrics")))
+    chk("A /health 说清检索模式", b.get("retrieval", {}).get("mode") in ("hybrid", "bm25-only"),
+        str(b.get("retrieval")))
+    if b.get("retrieval", {}).get("mode") == "bm25-only":
+        chk("A 退了 BM25 必须给理由", bool(b["retrieval"].get("why")), "退化没写原因 = 静默降级")
+
+    # ---------- B. 五种结局 ----------
+    r = _with(OK_JSON, lambda: CLIENT.post("/api/ask", json={"question": "昨天花了多少"}))
+    j = r.json()
+    chk("B sql 200", r.status_code == 200, str(r.status_code))
+    chk("B sql 决策与行列都在", j["decision"] == "sql" and j["columns"] == ["v"] and len(j["rows"]) == 1,
+        f"{j['decision']} {j['columns']} {j['rows']}")
+    chk("B sql 答案卡非空", "答案" in j.get("card", ""), j.get("card", "")[:60])
+    chk("B sql 数值没被转成字符串", isinstance(j["rows"][0][0], (int, float)), type(j["rows"][0][0]).__name__)
+
+    r = CLIENT.post("/api/ask", json={"question": "跟上周比呢"})
+    j = r.json()
+    chk("B clarify 零模型调用", j["decision"] == "clarify" and "未调用模型" in j["usage"], j["usage"])
+    chk("B clarify 带槽位", [c["slot"] for c in j["clarify"]] == ["followup"], str(j["clarify"]))
+    chk("B clarify 给默认口径", bool(j["assumptions"]), "没默认口径 = 把问题原样退回")
+
+    r = _with(REFUSE_JSON, lambda: CLIENT.post("/api/ask", json={"question": "按设备看消耗"}))
+    j = r.json()
+    chk("B refuse 200 + 原因", r.status_code == 200 and j["decision"] == "refuse" and j["reason"],
+        f"{r.status_code} {j.get('decision')}")
+
+    r = _with(BAD_JSON, lambda: CLIENT.post("/api/ask", json={"question": "昨天花了多少"}))
+    j = r.json()
+    chk("B invalid 不是 500", r.status_code == 200 and j["decision"] == "invalid", f"{r.status_code} {j.get('decision')}")
+    chk("B invalid 给出违规项", bool(j["violations"]), str(j["violations"]))
+
+    # error：让 _run 抛，看是否被兜成结构化 JSON（不许 500 页面吐堆栈）
+    orig_run = svc._run
+
+    def boom_run(*a, **kw):
+        raise RuntimeError("假装底层炸了 secret-token=abc")
+    svc._run = boom_run
+    try:
+        r = CLIENT.post("/api/ask", json={"question": "昨天花了多少"})
+    finally:
+        svc._run = orig_run
+    j = r.json()
+    chk("B 异常兜成 JSON 500", r.status_code == 500 and "error" in j, f"{r.status_code} {r.text[:60]}")
+    chk("B 异常不吐 traceback", "Traceback" not in r.text, r.text[:80])
+
+    # ---------- C. SSE ----------
+    r = _with(OK_JSON, lambda: CLIENT.post("/api/ask/stream", json={"question": "昨天花了多少"}))
+    evs = _events(r.text)
+    kinds = [k for k, _ in evs]
+    chk("C SSE 是 text/event-stream", r.headers.get("content-type", "").startswith("text/event-stream"),
+        r.headers.get("content-type", ""))
+    chk("C 事件按真实步骤走",
+        kinds[:6] == ["window", "select", "generate", "reply", "validate", "execute"], str(kinds))
+    chk("C 末尾是 answer", kinds[-1] == "answer", str(kinds))
+    chk("C answer 带完整结果", evs[-1][1].get("decision") == "sql" and evs[-1][1].get("rows"),
+        str(evs[-1][1])[:60])
+    chk("C 校验事件带过审 SQL", any(k == "validate" and d.get("ok") and d.get("sql") for k, d in evs),
+        "过审后才把 SQL 推给前端")
+
+    # 拒答路径：事件里必须有 gate，且没有 generate（模型没被调用）
+    r = CLIENT.post("/api/ask/stream", json={"question": "跟上周比呢"})
+    kinds = [k for k, _ in _events(r.text)]
+    chk("C 反问路径不调模型", "generate" not in kinds, str(kinds))
+    chk("C 反问路径事件含 clarify", "clarify" in kinds, str(kinds))
+
+    # ---------- D. 按钮能不能真按 ----------
+    j = CLIENT.post("/api/ask", json={"question": "哪个包最亏"}).json()
+    opts = [dict(o, slot=c["slot"]) for c in j["clarify"] for o in c["options"]]
+    live = [o for o in opts if not o["dead"]]
+    dead = [o for o in opts if o["dead"]]
+    chk("D 每个可点选项都带完整问法", all(o["ask_back"].endswith(o["short"]) for o in live),
+        str([o["ask_back"] for o in live]))
+    chk("D 有真·不可点选项（毛利/大促那几天）", len(dead) >= 1, str(dead))
+
+    # 按下去**它自己那个槽位**必须消失。别的槽位还在是对的（r21 两种歧义叠在一起，
+    # 答了一个不等于答了另一个）；这里只断言「按的那个按钮生效」。
+    orig_chat = llm.chat
+    llm.chat = _boom
+    try:
+        still = []
+        for o in live:
+            jj = CLIENT.post("/api/ask", json={"question": o["ask_back"]}).json()
+            if jj["decision"] == "clarify" and any(c["slot"] == o["slot"] for c in jj["clarify"]):
+                still.append((o["short"], o["slot"]))
+    finally:
+        llm.chat = orig_chat
+    chk("D 点选项后该槽位消失", not still, str(still))
+
+    # 「就按默认」按钮：accept_ask_back 必须真能出数（这里用桩模型，验的是闸门放行）
+    j = CLIENT.post("/api/ask", json={"question": "昨天的量咋样"}).json()
+    c0 = j["clarify"][0]
+    chk("D 默认口径按钮存在", bool(c0.get("accept_ask_back")), str(c0))
+    r = _with(OK_JSON, lambda: CLIENT.post("/api/ask", json={"question": c0["accept_ask_back"]}))
+    chk("D 按默认后进入出数路径", r.json()["decision"] == "sql", r.json()["decision"])
+
+    # ---------- E. 回放开关 ----------
+    r = CLIENT.post("/api/ask", json={"question": "今天消耗多少", "today": "20261215"})
+    chk("E 默认不许改时钟", r.status_code == 400, str(r.status_code))
+    os.environ["ADQUEST_ALLOW_REPLAY"] = "1"
+    try:
+        # 快照日 20261212，把「今天」当成 20261215 → 数据没到，必须拒
+        r = CLIENT.post("/api/ask", json={"question": "今天消耗多少", "today": "20261215"})
+        j = r.json()
+        chk("E 回放开启后能复现「数据没到」",
+            j["decision"] == "refuse" and AS_OF in j["reason"], j.get("reason", "")[:60])
+        r = CLIENT.post("/api/ask", json={"question": "今天消耗多少", "today": "2026-12-15"})
+        chk("E 回放日期格式错要 400", r.status_code == 400, str(r.status_code))
+    finally:
+        os.environ.pop("ADQUEST_ALLOW_REPLAY", None)
+
+    # ---------- F. 观测不许拖垮主链路 ----------
+    def bad_hook(kind, data):
+        raise RuntimeError("前端渲染炸了")
+
+    orig = llm.chat
+    llm.chat = _stub(OK_JSON)
+    try:
+        ans = pipeline.ask("昨天花了多少", on_event=bad_hook)
+    finally:
+        llm.chat = orig
+    chk("F on_event 抛异常不影响取数", ans.decision == "sql" and ans.n_rows == 1,
+        f"{ans.decision}/{ans.n_rows}")
+
+    # ---------- G. 页面 ----------
+    r = CLIENT.get("/")
+    chk("G 首页可打开", r.status_code == 200 and "adquest" in r.text, str(r.status_code))
+    chk("G 首页不依赖外网 CDN", "http://" not in r.text.replace("http://127.0.0.1", "")
+        and "https://cdn" not in r.text, "离线演示要求零外部依赖")
+
+    print(f"\n服务化自测：{ok + fail} 条 → {'全部符合预期' if fail == 0 else f'{fail} 条不符合预期'}")
+    return 1 if fail else 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
