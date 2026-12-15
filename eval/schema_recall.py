@@ -213,7 +213,12 @@ def main() -> int:
 
         hy = HybridSearcher(units, texts)
         searcher = lambda q, n: hy.search(q, n, w_vec=args.w_vec, rerank=args.rerank)  # noqa: E731
-        backend_name = f"hybrid(bm25×1.0 + ollama×{args.w_vec} + rrf{'+rerank' if args.rerank else ''})"
+        from adquest.retrieval.embedding import EMBED_BACKEND  # noqa: E402
+
+        backend_name = (
+            f"hybrid(bm25×1.0 + {EMBED_BACKEND}×{args.w_vec} + rrf"
+            f"{'+rerank' if args.rerank else ''})"
+        )
 
     rows = evaluate(units, searcher, queries, args.k, schema)
     stats = summarize(rows)

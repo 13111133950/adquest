@@ -639,6 +639,23 @@ accept 补「跟前一天比」让 `timewin.compare_window` 给出两段日期�
 `test_validator` R6 对比 SQL 4/4（合法对比放行、真颠倒仍拦）。
 记忆点：**「默认口径」不是一个文案字段，是一句要给出去的数**——写文案时就要问「点下去真的会按它出数吗」；
 回答「有没有变」这类问题时，输出至少两行；而校验器对每个新 SQL 形态都要问「它认得出合法的那一种吗」。
+### 坑 57：换 embedding 后端要连缓存一起换，云端批量还有限制（2026-12-15）
+
+上云把向量从本地 ollama 换成云端 `text-embedding-v4` 时，只改配置名不改缓存，
+服务会拿旧 ollama 向量配新模型名出数——召回悄悄漂移，且不报错。
+
+- 现象一：`load_or_build_vectors` 缓存指纹只校验文本内容，不校验「生成它的模型」。
+  正确做法：缓存文件名带模型名与维度（`vectors_{model}_{dim}.json`），换模型必然换文件；
+  全量重建用 `scripts/cloud_prep.py`，证据：重建出 `vectors_text-embedding-v4_1024.json`，
+  202 条 × 1024 维，Recall@5 0.986 / MRR 0.920 与本地基线一致。
+- 现象二：云端 `/embeddings` 一次塞 202 条直接 400 `batch size ... should not be larger than 10`。
+  正确做法：`cloud_embed` 按 10 条分批、按返回 `index` 排序拼回；202 条走 21 次请求。
+  证据：分批前 HTTP 400，分批后 202/202 向量齐、维度 1024。
+- 守卫：`check_models.py` 仍断言换模型须全量重建；`eval/schema_recall.py --backend hybrid` 跑门禁两条。
+- 两套隔离：`config/.env` 放本地 key 与 ollama 默认；云端 key 和 `ADQUEST_EMBED_BACKEND=cloud`
+  只从 startCmd 注入——`load_env()` 用 `setdefault`，环境变量天然覆盖 `.env`，不会把本地 key 带上云。
+  `cloud_prep.py` 会拒绝缺这两项的运行，防止拿本地 key 建云端向量缓存。
+
 ## 六、什么不记（负样本，防止台账变流水账）
 
 - **字段拼错、列名不一致、某张表少个键**：修一次就没了。只有它会**改变判断**时才升格——

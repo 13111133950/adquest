@@ -20,7 +20,7 @@ import os
 from pathlib import Path
 
 from .bm25 import BM25
-from .embedding import EMBED_DIM, EMBED_MODEL, dashscope_rerank, ollama_embed
+from .embedding import EMBED_DIM, active_embed_model, dashscope_rerank, embed
 
 ROOT = Path(__file__).resolve().parents[3]
 
@@ -30,10 +30,11 @@ def _cache_path(model: str, dim: int) -> Path:
     return ROOT / "build" / f"vectors_{safe}_{dim}.json"
 
 
-def load_or_build_vectors(texts: list[str], model: str = EMBED_MODEL, dim: int = EMBED_DIM):
+def load_or_build_vectors(texts: list[str], model: str | None = None, dim: int = EMBED_DIM):
     """有缓存读缓存，无缓存现算并落盘。缓存以文本内容指纹校验。"""
     import hashlib
 
+    model = model or active_embed_model()
     h = hashlib.sha256()
     for t in texts:
         h.update(t.encode("utf-8"))
@@ -45,7 +46,7 @@ def load_or_build_vectors(texts: list[str], model: str = EMBED_MODEL, dim: int =
         if cached.get("fingerprint") == fp and len(cached.get("vectors", [])) == len(texts):
             return cached["vectors"]
 
-    vectors = ollama_embed(texts, model=model)
+    vectors = embed(texts, model=model)
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(
         json.dumps({"model": model, "dim": dim, "fingerprint": fp, "vectors": vectors}),
@@ -62,9 +63,9 @@ def _cos(a: list[float], b: list[float]) -> float:
 
 
 class HybridSearcher:
-    def __init__(self, units, texts: list[str], model: str = EMBED_MODEL,
+    def __init__(self, units, texts: list[str], model: str | None = None,
                  vectors: list | None = None):
-        """`vectors` 显式传入时不再读缓存 / 不调 ollama。
+        """`vectors` 显式传入时不再读缓存 / 不调向量服务。
 
         给服务化用：容器里没有 ollama 也没有 `build/` 缓存，此时传 `[]` 就是
         「只有 BM25」。**退化了要说出来**——`/api/health` 会报 `bm25-only`，
@@ -74,7 +75,7 @@ class HybridSearcher:
         self.units = units
         self.texts = texts
         self.bm = BM25(texts)
-        self.model = model
+        self.model = model or active_embed_model()
         if vectors is None:
             vectors = load_or_build_vectors(texts, model=model)
         self.vectors = vectors
@@ -82,7 +83,7 @@ class HybridSearcher:
 
     def _query_vec(self, query: str) -> list[float]:
         if query not in self._qcache:
-            self._qcache[query] = ollama_embed([query], model=self.model)[0]
+            self._qcache[query] = embed([query], model=self.model)[0]
         return self._qcache[query]
 
     def _vec_rank(self, query: str) -> list[int]:

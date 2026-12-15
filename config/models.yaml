@@ -59,6 +59,7 @@ roles:
       result_accuracy_min: 0.70
 
   # ② 向量化：建索引时用，量小；换模型必须全量重建索引
+  # 本地与云端两套并存，默认值服务本地；云端用 startCmd 的 ADQUEST_EMBED_BACKEND=cloud 显式切
   embedding:
     purpose: 22 表 / 184 字段的 Schema 语义检索
     primary:
@@ -68,15 +69,16 @@ roles:
       dim: 1024
       max_input_tokens: 8192
       input: 0
-      note: 本地推理，零成本、断网可用；实际使用以此为准，不用云端 embedding
-    fallback:
+      note: 本地默认，零成本、断网可用，用 config/.env 原有 key；换模型须全量重建索引
+    cloud:
       model: text-embedding-v4
       family: qwen
       provider: dashscope
       dim: 1024
       max_input_tokens: 8192
       input: 0.5
-      purpose: 无本地推理环境时兜底（未启用）
+      note: 云端专用：设 ADQUEST_EMBED_BACKEND=cloud 自动启用，小额专用 key 由 startCmd 注入；沙箱无 ollama，保住混合检索 0.991 召回；单批上限 10 条
+      requires_env: ADQUEST_EMBED_BACKEND=cloud
     rerank_optional:
       model: gte-rerank-v2
       provider: dashscope

@@ -116,8 +116,11 @@ docker compose up --build            # → http://127.0.0.1:8000
 ```
 
 页面顶部会自己说明状态（数据到哪天 / 表数 / 检索是 `hybrid` 还是退了 `bm25-only`）。
-镜像里**没有 ollama**，所以向量召回关闭、检索退成纯 BM25——`/api/health` 会明说原因，
-不会静默降级（混合 vs 纯 BM25 是 0.991 vs 0.955 的召回差，不说明的话「查不到表」会被当成模型不行）。
+**本地默认 ollama** `qwen3-embedding:0.6b`（零成本、断网可用，key 用 `config/.env` 原有那把）；
+镜像里没有 ollama 时会退成纯 BM25，`/api/health` 明说原因，不静默降级
+（混合 vs 纯 BM25 是 0.991 vs 0.955 的召回差）。
+上云时才显式切云端向量：`ADQUEST_EMBED_BACKEND=cloud`，自动用 `text-embedding-v4`。
+**本地与云端是两套配置**：本地 key 留在 `.env`，云端 key 由 startCmd 环境变量注入覆盖（见「上云」）。
 
 **② 本机跑一遍，不调模型（一键 33 s，零成本）**
 
@@ -164,6 +167,35 @@ ADQUEST_PORT=8010 ADQUEST_W_VEC=0 uv run adquest-serve   # 换端口 / 显式关
 </details>
 
 产物：`adquest.duckdb`（22 张表，198,289 行）。
+
+<details>
+<summary><b>上云（平台一键发布 / 公网链接）</b></summary>
+
+发布沙箱只给一个 HTTP 端口、注入 `PORT`，且没有 ollama。四处配置差异必须处理好：
+
+1. **两套模型配置隔离**：本地默认 ollama + 原有 key（`.env`）；云端在 startCmd 显式设
+   `ADQUEST_EMBED_BACKEND=cloud`，生成 `qwen4-35b-a3b` 与向量 `text-embedding-v4`
+   都走云端，用**小额专用 key** 经环境变量注入覆盖 `.env`（不写进源码、不依赖 `.env` 上传）。
+   `cloud_prep.py` 会拒绝在本地默认配置下运行，防止拿本地 key 建云端缓存。
+2. **启动链现场重建**：`data/`、`build/`、`*.duckdb` 都不入库，发布包里没有。
+   用 `scripts/cloud_prep.py` 一次跑完 `造数 → 入仓 → 语义层 → 云端向量缓存`，
+   顺序不能换（loader 只读连库，必须在 load 之后）。
+3. **端口与公网守卫**：`main()` 同时认 `PORT` 和 `ADQUEST_PORT`；
+   配 `ADQUEST_ACCESS_CODE` 后全站 API 要求访问码（HMAC 签名 cookie），
+   `/api/ask*` 每 IP 每分钟限 `ADQUEST_RATE_LIMIT` 次（默认 20），超出回 429。
+
+`startCmd` 形态（密钥/访问码由发布配置注入）：
+
+```bash
+ADQUEST_EMBED_BACKEND=cloud DASHSCOPE_API_KEY=... ADQUEST_ACCESS_CODE=... \
+  python scripts/cloud_prep.py && \
+  python -m adquest.service.app
+# 服务自动 bind 0.0.0.0:$PORT；云端向量模型自动取 text-embedding-v4
+```
+
+`/api/health` 仍只报 key「配没配」、不回显；`retrieval` 段会明说 `embed_backend: cloud`。
+
+</details>
 
 ## 目录结构
 
@@ -291,7 +323,7 @@ adquest/
 | 角色 | 选定 | 单价（元/百万） | 判据 |
 | - | - | - | - |
 | ① 代码生成（NL2SQL） | **Qwen4-35B-A3B**（Apache 2.0，35B 总参 / 3B 激活）→ 失败升级 Qwen4-Max | 0.4 / 2.4（缓存 0.02）<br>升级档 10.7 / 32 | 高频调用 + 结果可硬校验，便宜模型 + 重试更划算；**本机 18GB 内存可跑同一权重**，断网演示不换模型 |
-| ② 向量化 | **实际索引：本地 ollama `qwen3-embedding:0.6b`**（1024 维，零成本、断网可跑）；云端备选 text-embedding-v4 / bge-m3 | 0（本地）/ 0.5 | 201 条单元全量索引，看 Recall@5；实测向量只补 0.9pp |
+| ② 向量化 | **本地默认 ollama `qwen3-embedding:0.6b`**（零成本、断网可跑）；云端显式设 `ADQUEST_EMBED_BACKEND=cloud` 后自动切 `text-embedding-v4`（1024 维，单批上限 10 条，小额专用 key 注入） | 0（本地）/ 0.5（云端） | 202 条单元全量索引，看 Recall@5；本地基线 0.991 / MRR 0.938，云端实测 0.991 / 0.920；换后端须全量重建缓存 |
 | ③ 评测集生成 | DeepSeek-v4-pro | 12 / 24 | **必须与生成侧异族**，防「自产自证」 |
 | ④ 评测裁判 | DeepSeek-v4-pro 主 + GLM 副 | 12 / 24 | 能力高于被测 + 异族 + **换序双判** |
 

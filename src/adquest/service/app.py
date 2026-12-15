@@ -42,13 +42,16 @@ from typing import Any
 
 import duckdb
 import yaml
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from pydantic import BaseModel, Field
 
+from . import guard
 from ..generation import llm, pipeline, timewin
 from ..retrieval import build_units, corpus_text, load_schema
-from ..retrieval.embedding import EMBED_MODEL, OLLAMA_BASE
+from ..retrieval.embedding import (
+    EMBED_BACKEND, OLLAMA_BASE, active_embed_model, api_key,
+)
 from ..retrieval.hybrid import HybridSearcher, load_or_build_vectors
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -56,6 +59,36 @@ STATIC = Path(__file__).resolve().parent / "static"
 
 app = FastAPI(title="adquest", version="0.7.0",
               description="游戏广告域自助取数 Agent：语义层 + 混合检索 + 受控生成 + 三道闸门")
+
+# 公网守卫：配了 ADQUEST_ACCESS_CODE 才生效，本机默认关闭。
+app.middleware("http")(guard.guard_middleware)
+
+
+class UnlockIn(BaseModel):
+    code: str = Field(min_length=1, max_length=200)
+
+
+@app.get("/api/guard")
+def guard_status(req: Request) -> dict[str, Any]:
+    """页面据此决定是否弹解锁框。不泄露访问码本身。"""
+    return {
+        "locked": guard.enabled(),
+        "unlocked": not guard.enabled() or guard.cookie_valid(req.cookies.get(guard.COOKIE)),
+    }
+
+
+@app.post("/api/unlock")
+def unlock(body: UnlockIn) -> JSONResponse:
+    if not guard.enabled():
+        return JSONResponse(content={"ok": True, "why": "本机未启用访问码"})
+    # 定长比较，避免时序侧信道
+    import hmac
+    if not hmac.compare_digest(body.code, guard.access_code()):
+        return JSONResponse(status_code=401, content={"ok": False, "why": "访问码不对"})
+    resp = JSONResponse(content={"ok": True})
+    resp.set_cookie(guard.COOKIE, guard.make_cookie(), httponly=True, samesite="lax",
+                    max_age=7 * 24 * 3600)
+    return resp
 
 # 进程级只建一次：BM25 索引 + 向量缓存。每次请求新建的只有 duckdb 只读连接（毫秒级）。
 _RT: dict[str, Any] = {}
@@ -84,11 +117,15 @@ def _jsonable(v: Any) -> Any:
 
 
 def _vectors_live(timeout: float = 1.5) -> bool:
-    """ollama 在不在。不在就退化纯 BM25，并在 /health 与页面上明说。
+    """向量后端可不可用。不可用就退化纯 BM25，并在 /health 与页面上明说。
 
-    不静默退化的理由：混合检索 vs 纯 BM25 是 0.991 vs 0.955 的召回差（阶段 2），
-    一次「查不到想要的表」如果被当成模型不行，后面的判断就全错了。
+    cloud 后端只要有 key 就认为可用（真正的连通性在建索引时验证，失败会回退）；
+    ollama 后端要真探活。不静默退化的理由：混合检索 vs 纯 BM25 是
+    0.991 vs 0.955 的召回差（阶段 2），一次「查不到想要的表」若被当成模型不行，
+    后面的判断就全错了。
     """
+    if EMBED_BACKEND == "cloud":
+        return bool(api_key())
     try:
         with urllib.request.urlopen(f"{OLLAMA_BASE}/api/tags", timeout=timeout) as r:
             return r.status == 200
@@ -114,9 +151,11 @@ def w_vec_target() -> float:
 
 
 def _degrade_reason() -> str:
-    """为什么退化成纯 BM25。**分开说**：变量显式关的，别甩锅给 ollama 没起。"""
+    """为什么退化成纯 BM25。**分开说**：变量显式关的，别甩锅给后端没起。"""
     if w_vec_target() <= 0:
         return "ADQUEST_W_VEC=0，按键配置关闭向量召回"
+    if EMBED_BACKEND == "cloud":
+        return "缺 DASHSCOPE_API_KEY，云端向量召回关闭"
     return f"未连上 ollama（{OLLAMA_BASE}），向量召回关闭"
 
 
@@ -130,7 +169,9 @@ def _setup_hint(msg: str) -> str:
     if "schema.json" in msg:
         return f"{msg}。镜像里的顺序是 gen_data → load → semantic/loader，缺最后一步就重建镜像"
     if "DASHSCOPE_API_KEY" in msg:
-        return f"{msg}。容器里要显式传入（compose 已配 env_file: config/.env）"
+        return f"{msg}。容器/沙箱里要显式传入（compose 已配 env_file: config/.env）"
+    if "text-embedding" in msg or "embeddings" in msg:
+        return f"{msg}。检查云端向量网关是否可达、key 是否有 embedding 权限"
     if ".duckdb" in msg or "database" in msg.lower():
         return f"{msg}。镜像里应自带库（scripts/load.py），宿主机挂载缺失时也会这样"
     return msg
@@ -258,7 +299,8 @@ def health() -> JSONResponse:
         "retrieval": {
             "mode": "hybrid" if rt["vectors_live"] else "bm25-only",
             "w_vec": rt["w_vec"],
-            "embed_model": EMBED_MODEL,
+            "embed_model": active_embed_model(),
+            "embed_backend": EMBED_BACKEND,
             "why": "" if rt["vectors_live"] else _degrade_reason(),
         },
         "uptime_s": int(time.time() - _STARTED),
@@ -383,9 +425,12 @@ def index() -> FileResponse:
 def main() -> None:
     import uvicorn
 
-    host = os.environ.get("ADQUEST_HOST", "127.0.0.1")
-    port = int(os.environ.get("ADQUEST_PORT", "8000"))
-    uvicorn.run(app, host=host, port=port, log_level="info")
+    # 发布沙箱只注入 PORT（且必须 bind 0.0.0.0），本机沿用 ADQUEST_PORT/HOST。
+    # 优先级：ADQUEST_PORT 显式设置 > PORT（沙箱）> 8000；host 有 PORT 时默认放开。
+    port_raw = os.environ.get("ADQUEST_PORT") or os.environ.get("PORT") or "8000"
+    host_default = "0.0.0.0" if os.environ.get("PORT") and not os.environ.get("ADQUEST_HOST") else "127.0.0.1"
+    host = os.environ.get("ADQUEST_HOST", host_default)
+    uvicorn.run(app, host=host, port=int(port_raw), log_level="info")
 
 
 if __name__ == "__main__":
