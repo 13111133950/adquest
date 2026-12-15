@@ -16,10 +16,12 @@ uv run python scripts/gen_hive_ddl.py
 uv run python scripts/check_dialect.py   # 应 7/7
 uv run python semantic/loader.py         # 应全绿（含 30/30 grains、20 条唯一键验真库、39 条 join 边、10 个滚动列、0 条 known_gaps）
 uv run python scripts/test_loader.py     # 应 16/16
-uv run python eval/test_refuse.py       # 应 18/18（拒答话术：单元 14 + 退化 2 + 管道 2）
-uv run python eval/test_clarify.py      # 应 180/180（反问：判定表 30 + 质量护栏 13 + 题库护栏 91 + 单选项 4 + 选项可点 39 + 管道 3）
+uv run python eval/test_refuse.py       # 应 21/21（单元 14 + 退化 2 + 管道 2 + 对账正反 3）
+uv run python eval/test_clarify.py      # 应 181/181（判定表 28 + 质量护栏 15 + 题库护栏 92 + 单选项 4 + 选项可点 39 + 管道 3）
 uv sync --extra service --group dev      # 阶段 7 的两个 web 依赖，只在跑服务/服务自测时需要
-uv run python eval/test_service.py       # 应 51/51（HTTP 形状 / SSE 顺序 / 按钮可按 / 回放开关 / 观测隔离 / 缺件 503）
+uv run python eval/test_service.py       # 应 57/57（HTTP 形状 / SSE 顺序 / 按钮可按 / 回放开关 / 观测隔离 / 缺件 503 / 语义层明细）
+uv run python eval/gate.py --offline     # 一键跑 14 套离线自测（约 33 s）
+uv run python eval/gate.py               # 全套门禁：再加 L1 检索 + 41×3 合成 + 62×3 真实，出 build/gate_card.md
 uv run python eval/test_validator.py    # 应 72/72（33 good + 39 bad）+ gold 33/33 + R19 5/5
 uv run python scripts/check_models.py    # 应 PASS
 uv run python scripts/check_naming.py    # 应 ✅（库 adadm + mid_/adm_/dim_ 前缀）
@@ -32,7 +34,7 @@ uv run python scripts/check_naming.py    # 应 ✅（库 adadm + mid_/adm_/dim_ 
 rerank 实测否决）、阶段 3（受控生成）、阶段 4（受控自修复 + 扩题：端到端 **41 条** ×3 次取多数 → 执行 **1.000** /
 准确 **1.000** / 拒答 **1.000** / 稳定率 **0.976**（唯一翻转 s08）；自修复 1 条（s33 首轮跨天 sum 被 R7 拦，回填后转正确拒答）；硬题切片 10/10）。
 静态校验 R1–**R19** 反例自测 **72/72**（33 good + 39 bad）+ gold 正解回归 **33/33** + R19 **5/5**、比对器 **16/16**、
-JSON 提取 **9/9**、修复器 **25/25**、语义层 **16/16**、拒答话术 **18/18**、反问出口 **180/180**、入口判定 **28/28**、服务化 **51/51**、
+JSON 提取 **9/9**、修复器 **25/25**、语义层 **16/16**、拒答话术 **21/21**、反问出口 **181/181**、入口判定 **28/28**、服务化 **57/57**、
 数据未到/上限提示 **26/26**。
 
 **阶段 5 已收口（2026-12-14）**：拒答话术（`refuse.py`）+ **反问出口**（`clarify.py`）两块都落地，
@@ -48,16 +50,32 @@ r32–r48 共 17 条转 `confirmed`，**手写 gold 归零**；r32 另改判 `ex
 「哪个/谁/最」必须先单行（R14）、「上周」按自然周、「前天到昨天」进时间解析、`new_uv` 进语义层（指标 30 → 31）、
 以及 R15（累计答成日均）/ R16（默认窗口被缩成单日）+ R3 补「未定义别名」。
 **重跑基线还抓出 4 条 gold 错**（s12 / s27 把「昨天」写成快照日、r14 / r19 把「最近 7 天」写成单日）——**是尺子错不是模型错**，已修并写进坑台账 33。
-**2026-12-15：第 11 条真原话 + README 定稿。**
-业务方补了一条「和bi跟我说的不一致」，系统原来判 `refuse` 并回「请提供 principle_id / industry_id / 归因窗口」——
-**把系统视角的要求推给业务方**（业务方只会说「g1 那个包」），是「没说清」被说成「给不了」，与 5g 那五条同一类降级。
-已落成 `clarify._hit_dispute`（新槽位 `dispute`，正则要求带对照方、先抹掉已点名指标、不认孤立的「不一致」），
-选项给对账三件套（投放消耗 / 买变比 ROI / 合计 LTV），零模型调用 61 ms。入库 **r62**（`pending-confirm`：我判该反问，业务方未拍板）。
-题库 **62 条（38 答 / 12 拒 / 12 反问）**，×3 复跑：准确 **1.000（37/37）**、该拒 **12/12**、该反问 **12/12**、误反问 0、误拒 0、
-稳定 **1.000**、p50 **2.03 s**（比上一轮 1.62 s 慢，机器负载不同；同一台机器重跑会变，别当性能指标）。自测 `test_clarify` 176 → **180**。
-同轮 README 定稿：三段巨型状态段落改成「流程图 + 数字分档表 + 评测方法」；约 4 千字阶段明细搬到 `docs/stage-log.md`（一字未改）；
-顺手对账修掉 12 处过期数字（指标 30→31 且 P0 10→11、索引 201→202、R1–R14→R1–R19、bad_sql 22+28→33+39、
-test_validator 50→72、test_clarify 69→180、test_intake 23→28、跨引擎 6→7）；补 `config/.env.example`（README 引用了它，之前不存在）。
+**2026-12-15：第 11 条真原话（r62）+ README 定稿 + 门禁自动跑。**
+业务方补了一条「和bi跟我说的不一致」。系统原来判 `refuse` 并回「请提供 principle_id / industry_id」——
+**把系统视角的要求推给业务方**（业务方只会说「g1 那个包」）。一度改判 `clarify`（对的是哪个数？），
+**业务方当天拍板：出口就该是拒答**——BI 侧的口径与数不在本层，问清对哪个也核不了，是「给不了」不是「没说清」。
+终态：`_hit_dispute` 已撤回，判据只留 `clarify.is_external_dispute` 一份，出口走 `refuse.external_dispute_advice`
+的固定话术（明说本层只有投放侧数据）+ 三条本层可算的替代问法（消耗 / ROI / LTV），默认附归因窗口与分母口径。
+两个反例写在 `test_refuse`：点名指标的「这周消耗和上周不一致」能重算、走正常答；「哪些包的数据不一致」是要清单。
+入库 r62（`confirmed`，`expect: refuse`），题库 **62 条（38 答 / 13 拒 / 11 反问）**。
+自测 `test_clarify` 179 → **181**（判定表 28 + r49 默认口径兑现 2 条）、`test_refuse` 18 → **21**（对账 3 条正反守卫）。
+**门禁实跑（2026-12-15 11:17，557 s，PASS）**：14 套离线全绿；L1 检索 Recall@5 **0.991** / MRR **0.938**；
+41 条合成 ×3 执行 / 准确 / 拒答 / 端到端 / 稳定全 **1.000**（p50 1807 ms，synthetic）；
+62 条真实 ×3 业务确认准确 **1.000（37/37）**、该拒 **13/13**、该反问 **11/11**、误判全 0、稳定 **1.000**、p50 1621 ms。
+**升级率 <20% 与生产库口径未自动核验**，结果卡写「未自动核验」而不是 PASS。
+
+**2026-12-15 追加：r49–r52 拍板 + r49 默认口径兑现。** 业务方确认 r49「昨天量掉了吗」出口＝反问「量指哪个」、
+**默认跟前天比**；r50/r51/r52 出口按 AI 预判（反问 / 拒 / 拒）。四条 status 改 `confirmed`（无 gold，不进准确率分母）。
+r49 原来只反问「按曝光量给」，点「就按默认」只出昨天绝对值——答不了「掉没掉」。
+`clarify._hit_metric` 认趋势词 + 单日窗口，default 写明跟前天比，accept 补「跟前一天比」触发 `compare_window` 给两段日期。
+**accept 不写「跟前天比」**：`resolve_window` 里「前天」优先于「昨天」，会把本期偷换成前天、SQL 的 between 颠倒被 R6 拦。
+修到这一步又撞出**校验器通用 bug**：R6 起止颠倒取全文前两个 8 位日期，对比 SQL 的 `case when dt='本期'…dt='上期'`
+天然逆序，把合法的 `dt between '上期' and '本期'` 误判——改为只看 between 捕获组，`test_validator` 加 4 条正反例。
+实测点默认：本期 20261211 曝光 6287251 / 上期 20261210 曝光 7267812。坑台账 56。
+README 定稿：三段巨型状态段落改成「流程图 + 数字分档表 + 评测方法」；约 4 千字阶段明细搬到 `docs/stage-log.md`（一字未改）；
+补 `config/.env.example`（README 引用了它，之前不存在）；同轮页面五项改版（改名 / 语义层可查 / 跨表示例 / 执行明细折叠 / SQL 格式化）。
+**`eval/gate.py` 一键门禁**：`--offline` 33 s 跑 14 套离线自测；默认全套再跑 L1 检索 + 41×3 合成 + 62×3 真实，
+出 `build/gate_card.md`。升级率与生产库口径**明确标「未自动核验」**，不写假 PASS。
 
 **当前缺口**：2026-12-14 收到**第一批 10 条业务方原话**（`eval/real_questions.txt`），×3 跑完、逐条判完，
 写成 `eval/real_confirm.md`。结果：明确对 **5**、该反问却被拒 **4**（「跟上周比呢 / 这个数不对吧 /
@@ -68,7 +86,9 @@ P3「量」的选项**去掉 LTV**、P4「老链路」**反问哪条链路且不
 （`clarify` 的 `followup` / `jargon` / `referent` 槽位），**排在模型调用之前**，命中即反问、零模型调用；
 自测 `test_clarify` 108 → **136**（判定表 25 + 质量护栏 13 + 题库护栏 91，题库 91 条零误反问）。
 10 条落库为 **r53–r61**（「这周花了多少」与 `r33` 逐字重复，`dup_of`，不计新增），题库 **61 条**。
-扣掉重复，真新增 **9** 条，离门禁「原话 ≥10」还差 1 条；r49–r52 的 `expect` 也仍待拍板。扩题同轮修掉三个缺陷：R17（要分组却只给第一名）、`_TIME_ADV_RE`（「最近一周」被当最值词，导致正确写法反被 R14 拦）、比对器精度放宽（1.3809 vs 1.38 不再判错）。
+扣掉重复，真新增 **9** 条，**当时**离门禁「原话 ≥10」还差 1 条——2026-12-15 第 11 条 r62 已补上，门禁条数够了。
+r49–r52 的 `expect` 是 4 条口语变体的 AI 预判（2 反问 2 拒答）——**2026-12-15 业务方已拍板确认，status 改 confirmed**；它们没有 gold，不影响准确率分母。
+扩题同轮修掉三个缺陷：R17（要分组却只给第一名）、`_TIME_ADV_RE`（「最近一周」被当最值词，导致正确写法反被 R14 拦）、比对器精度放宽（1.3809 vs 1.38 不再判错）。
 以上均为 2026-12-14 A1 改名重建索引 + 比对器换尺子后的实测值。
 **注意：12-14 换了比对器，旧分数不可直接相减**——旧 `_nums()` 只收 int/float，金额列是 `Decimal` 被整列跳过，
 8 条 SQL 题里 6 条从未参与比较（见坑台账第 2 条）。
@@ -359,21 +379,30 @@ vs `eval/bad_sql.yaml`（50 条 + gold 33/33 回归，只测 `validate.py` 规�
     不许 200 + `ok:false`（`HEALTHCHECK` 只看状态码，会显示成 healthy）；`test_service` I 段 6 条守着。
     同理，`docker compose config` 与 `uv lock --check` 通过**都不构成「能构建」的证据**——它们不拉基础镜像、不跑 RUN。
 
+30. **门禁的判据写进代码，未自动核验的项不许写 PASS**（2026-12-15 加）：
+    `eval/gate.py` 一条命令把 14 套离线自测 + L1 检索 + 41×3 合成 + 62×3 真实串起来，出 `build/gate_card.md`。
+    阈值只存一份（检索阈值 import 自 `schema_recall.py` 的 `GATE_RECALL/GATE_MRR`，
+    合成阈值写 `SYNTH_GATES`），不在门禁里另写一遍——两处各写一个 0.90，改一处就会自相矛盾。
+    **升级率 <20% 与生产库口径没有自动统计，结果卡明确标「未自动核验」**；编一个 PASS 比缺一项更糟。
+    报分时合成（synthetic）与业务确认的准确率分开写，AI 手写 gold 永不进对外准确率。
+
+
 
 ## 4. 还缺的输入（只有用户能给）
 
-- 🟡 **业务方原话**，阶段 6 的卡点，2026-12-14 已进第一批 **10 条**（真新增 9），还差 ≥1 条才够门禁。
-  已判完的写在 `eval/real_confirm.md`；**4 个问题已回（P1=A / P2=B / P3=A / P4=A）并落地**，
-  r53–r61 已入库。现在缺的是**下一批原话**（≥1 条就够门禁，但更值钱的是「不是承接上文」的完整句——
-  这批 10 条里 5 条是追问，暴露的是「系统只认完整句」这个形态问题，只有真原话能测出来）。
+- 🟢 ~~业务方原话还差 ≥1 条才够门禁~~ **已够（2026-12-15）**：第一批 10 条（真新增 9，r53–r61）
+  \+ 第 11 条 r62「和bi跟我说的不一致」（已拍板拒答）＝**11 条原话，去重后 10 条**，达门禁线。
+  已判完的写在 `eval/real_confirm.md`；**4 个问题已回（P1=A / P2=B / P3=A / P4=A）并落地**。
+  下一批仍值钱——上批 10 条里 5 条是追问，暴露「系统只认完整句」这个形态问题，
+  更该补的是**不是承接上文的完整句**，而不是凑条数。
   收题照旧：贴进 `eval/real_questions.txt`（一行一条、不许改通顺，注释写明哪几条是承接上文的追问）→
   `uv run python eval/real_intake.py --from-text eval/real_questions.txt --draft`。
   `expect: unknown` 的条目只记 `recorded`，不判对错（**先有答案再出题等于给自己造错题**，坑 41）；
   重复问法会被归一化查重标 `dup_of`，不算新增覆盖（坑 44）。
 - 🟢 ~~17 条 `pending-confirm` 的 gold 需要过一遍~~ **已完成（2026-12-14）**：业务方回 `b a a b a`，
   `eval/gold_confirm_2.md` 里逐条记了落地动作；r32 改判拒答、r44/r48 数照给但标上限，其余 14 条原样确认。
-  剩 r49–r52（2 反问 2 拒答预期，无 gold）没单独拍板，不影响准确率分母。
-- 🟡 5 个口径细节：`roi` 是否含 IAA、`achieve_rate` 分母、`arpu` 的 DAU 口径、单日表是否保留 `mid`、维表命名。阶段 8 前定死即可。
+  r49–r52（2 反问 2 拒答预期，无 gold）**2026-12-15 也已拍板确认**；r49 默认口径定为「跟前天比」，落地时又牵出 R6 起止颠倒误判合法对比 SQL 的 bug（已修 + 4 条正反例）。
+- 🟢 **5 个口径细节已确认按当前实现，不改（2026-12-15）**：`roi` = `ltv_total_w / ad_cost_1d`（含 IAA+IAP 的总 LTV）；`achieve_rate` = 实际消耗 / 政策目标消耗；`arpu` = `media_revenue / dau`（游戏 DAU）；单日表保留 `mid_*_1d` 命名；维表 `dim_*_df`。口径写在 `semantic/metrics.yaml`，不因这次确认改代码。
 
 ## 5. 常用文档
 
@@ -382,11 +411,11 @@ vs `eval/bad_sql.yaml`（50 条 + gold 33/33 回归，只测 `validate.py` 规�
 | [执行计划](https://xcnpn1e74awe.feishu.cn/docx/CpcVd5t9ZonwiOxKnGxcBr97nPd) | 9 阶段详解、里程碑、待确认项 |
 | [模型选型 四角色](https://xcnpn1e74awe.feishu.cn/docx/PGxsdT7D8o432yxInaWcxdfvn3f) | 四角色判据、价格、门禁 |
 | [地基材料 v3](https://xcnpn1e74awe.feishu.cn/docx/L9fad0NiBoEbgGxpD0Sc7ZJsnHf) | 22 表设计、30 指标、五类题样例 |
-| [交接文档](https://xcnpn1e74awe.feishu.cn/docx/EpLMdDSqJot950xCk8vcHRC4nie) | 完整版：背景、实测证据、6 个坑、开场提示词 |
-| [阶段 7 报告](docs/stage7-service.md) | 服务化：端点/SSE/页面/Docker，联调暴露的三个缺陷 |
+| [阶段 7 报告](docs/stage7-service.md) | 服务化：端点/SSE/页面/Docker，联调暴露的七个缺陷 |
+| 门禁结果卡 `build/gate_card.md` | `uv run python eval/gate.py` 生成；判据与未自动核验项都摊开 |
 | [阶段 2 检索报告](docs/stage2-retrieval.md) / [阶段 3](docs/stage3-generation.md) / [阶段 4](docs/stage4-repair.md) | 各阶段实测数字与失败样例 |
 
-## 6. 别踩的坑（简述，详见交接文档第七节）
+## 6. 别踩的坑（简述，详见 `docs/pitfalls.md`）
 
 - 8 位 `dt` 用 `'2026-12-12'` 过滤 → **不报错、静默 0 行**。
 - `cast(date as string)` 当分区边界会**少一天**。
