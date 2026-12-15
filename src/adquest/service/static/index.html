@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1" />
-<title>adquest · 自助取数</title>
+<title>游戏广告百晓生</title>
 <style>
   :root{
     --bg:#f5f6f8; --card:#fff; --ink:#101828; --muted:#667085; --line:#e4e7ec;
@@ -67,8 +67,29 @@
   details{margin-top:12px}
   details summary{cursor:pointer;color:var(--muted);font-size:13px;user-select:none}
   summary:hover{color:var(--brand)}
+  .pill.link{cursor:pointer;color:var(--brand);border-color:#c7d2fe;background:var(--brand-soft)}
+  .pill.link:hover{border-color:var(--brand)}
+  .schemaBox{display:grid;grid-template-columns:minmax(180px,260px) 1fr;gap:16px;margin-top:10px}
+  .schemaList{max-height:360px;overflow:auto;border:1px solid var(--line);border-radius:10px;padding:6px}
+  .schemaList button{display:block;width:100%;text-align:left;background:#fff;color:var(--ink);
+    border-color:transparent;font-weight:500;font-size:13px;padding:6px 9px;min-width:0}
+  .schemaList button:hover{background:var(--brand-soft);border-color:#c7d2fe}
+  .schemaList button.on{background:var(--brand);color:#fff}
+  .schemaList small{display:block;color:var(--muted);font-weight:400;font-size:11.5px}
+  .schemaList button.on small{color:#e0e7ff}
+  .schemaInfo h4{margin:0 0 6px;font-size:15px}
+  .schemaInfo .desc{color:var(--muted);font-size:12.5px;margin:0 0 8px}
+  .schemaInfo table{max-height:300px;margin-top:4px}
+  .schemaInfo th,.schemaInfo td{padding:5px 10px}
+  .rel{font-size:12px;color:var(--muted);margin-top:8px;line-height:1.7;word-break:break-word}
+  .meta.trace{cursor:pointer;user-select:none;border-bottom:1px dashed #cbd5e1}
+  .meta.trace:hover{color:var(--brand);border-color:var(--brand)}
+  .tracebox{background:#f9fafb;border:1px solid var(--line);border-radius:10px;padding:10px 14px;margin-top:12px}
   pre{background:#0f172a;color:#e2e8f0;padding:14px;border-radius:10px;overflow:auto;
     font:12.5px/1.6 var(--mono);margin:10px 0 0}
+  pre .kw{color:#93c5fd;font-weight:600}
+  pre .str{color:#fbbf24}
+  @media(max-width:720px){.schemaBox{grid-template-columns:1fr}}
   .opts{display:flex;flex-wrap:wrap;gap:8px;margin-top:12px}
   .opt{border:1px solid #c7d2fe;background:var(--brand-soft);color:#3730a3;border-radius:8px;
     padding:7px 12px;font-size:13.5px;cursor:pointer;font-weight:500}
@@ -92,10 +113,12 @@
 <body>
 <div class="wrap">
   <header>
-    <h1>adquest <small>游戏广告 · 自助取数</small></h1>
+    <h1>游戏广告百晓生 <small>用一句话问游戏广告的数</small></h1>
     <div class="pills" id="pills"></div>
   </header>
   <p class="sub">用一句话问数。答不了会说为什么，问不清会先反问一句并给默认口径——不会给你一个看着精确的假数。</p>
+
+  <div class="card hide" id="schemaCard"></div>
 
   <div class="card">
     <div class="askrow">
@@ -114,7 +137,7 @@
 
 <script>
 const $ = (s) => document.querySelector(s);
-const state = { busy: false, t0: 0 };
+const state = { busy: false, t0: 0, stepsHTML: "" };
 const STEP_LABEL = {
   window: "解析时间窗口",
   select: "检索候选表与指标",
@@ -137,7 +160,7 @@ async function health(){
     const r = await fetch("/api/health"); const h = await r.json();
     const p = [];
     p.push(`<span class="pill">数据到 <b>${h.data_as_of}</b></span>`);
-    p.push(`<span class="pill">语义层 <b>${h.tables}</b> 表 · <b>${h.metrics}</b> 指标</span>`);
+    p.push(`<span class="pill link" id="schemaPill" title="点击查看这 ${h.tables} 张表的字段与关联">语义层 <b>${h.tables}</b> 表 · <b>${h.metrics}</b> 指标</span>`);
     p.push(`<span class="pill">模型 <b>${esc(h.model)}</b></span>`);
     p.push(h.retrieval.mode === "hybrid"
       ? `<span class="pill">检索 <b>混合</b>（BM25+向量）</span>`
@@ -146,6 +169,55 @@ async function health(){
   }catch(e){
     $("#pills").innerHTML = `<span class="pill warn">服务未就绪</span>`;
   }
+  const sp = $("#schemaPill");
+  if(sp) sp.onclick = schemaPanel;
+}
+
+/* ---------- 语义层明细：点顶部的「语义层 20 表」展开 ---------- */
+let schemaCache = null;
+async function schemaPanel(){
+  const box = $("#schemaCard");
+  if(!box.classList.contains("hide")){ box.classList.add("hide"); return; }
+  box.classList.remove("hide");
+  box.innerHTML = `<div class="head"><span class="q">语义层明细</span>
+    <button class="ghost" id="schemaClose" style="margin-left:auto;padding:4px 10px;font-size:12px">收起</button></div>
+    <p class="note">读取 schema.json …</p>`;
+  $("#schemaClose").onclick = () => box.classList.add("hide");
+  if(schemaCache){ showSchema(schemaCache); return; }
+  try{
+    const r = await fetch("/api/schema"); const d = await r.json();
+    if(!r.ok) throw new Error(d.why || d.detail || `HTTP ${r.status}`);
+    schemaCache = d; showSchema(d);
+  }catch(e){
+    box.innerHTML = `<div class="head"><span class="q">语义层明细</span></div><p class="err">${esc(e.message)}</p>`;
+  }
+}
+function showSchema(d){
+  const box = $("#schemaCard");
+  const ts = d.tables || [];
+  const list = ts.map((t,i) =>
+    `<button class="ghost${i===0?" on":""}" data-i="${i}">${esc(t.cn || t.name)}<small>${esc(t.name)}</small></button>`).join("");
+  box.innerHTML = `<div class="head"><span class="q">语义层明细</span>
+      <span class="meta">${ts.length} 张可查表${d.excluded && d.excluded.length ? ` · ${d.excluded.length} 张整表不暴露` : ""}</span>
+      <button class="ghost" id="schemaClose" style="padding:4px 10px;font-size:12px">收起</button></div>
+    <div class="schemaBox"><div class="schemaList">${list}</div><div class="schemaInfo" id="schemaInfo"></div></div>`;
+  $("#schemaClose").onclick = () => box.classList.add("hide");
+  const show = (i) => {
+    const t = ts[i];
+    box.querySelectorAll(".schemaList button").forEach(b => b.classList.toggle("on", +b.dataset.i === i));
+    const cols = (t.columns || []).map(c =>
+      `<tr><td>${esc(c.n)}</td><td>${esc(c.cn)}</td><td>${esc(c.type)}</td></tr>`).join("");
+    const rels = (d.joins || []).filter(j => j.left === t.name || j.right === t.name).map(j => {
+      const keys = (j.on_cols || []).map(p => p.join(" = ")).join(", ");
+      return `${j.left === t.name ? "→ " + j.right : "← " + j.left} on ${esc(keys)}${j.note ? `（${esc(j.note)}）` : ""}`;
+    });
+    $("#schemaInfo").innerHTML = `<h4>${esc(t.cn || t.name)} <span style="font-weight:400;color:var(--muted);font-size:12px">${esc(t.name)}</span></h4>
+      <p class="desc">粒度 ${esc(t.grain || "未声明")} · ${esc(t.layer || "")} · ${esc(t.refresh || "")}</p>
+      <table><thead><tr><th>字段</th><th>含义</th><th>类型</th></tr></thead><tbody>${cols}</tbody></table>
+      ${rels.length ? `<p class="rel">可关联：${rels.join("；")}</p>` : `<p class="rel">本表没有声明的关联键</p>`}`;
+  };
+  box.querySelectorAll(".schemaList button").forEach(b => b.onclick = () => show(+b.dataset.i));
+  show(0);
 }
 
 /* ---------- 示例 ---------- */
@@ -163,6 +235,7 @@ async function examples(){
 function progStart(){
   $("#progCard").classList.remove("hide");
   $("#steps").innerHTML = "";
+  state.stepsHTML = "";
   state.t0 = performance.now();
 }
 function progAdd(kind, data){
@@ -179,6 +252,34 @@ function progAdd(kind, data){
   li.className = "run";
   $("#steps").appendChild(li);
   if(kind === "done") li.className = "done";
+  state.stepsHTML += li.outerHTML;   // 答案到手后收进 meta，进度卡随之让位
+}
+
+/* SQL 只改展示，不改原文：结构关键字换行 + 顶层逗号换行，字符串字面量原样保留。
+   括号内的逗号（round(sum(x), 2)）不拆——拆了反而比单行难读。 */
+function formatSql(sql){
+  if(!sql) return "";
+  const lits = [];
+  let s = String(sql).trim().replace(/'(?:[^']|'')*'/g, m => {
+    lits.push(m); return `\u0001${lits.length - 1}\u0001`;
+  });
+  // \b 必须有：没有它 mid_buy_convert_1d 里的 "on" 会被当成 JOIN 的 ON 拆成两截
+  const re = /\b(group\s+by|order\s+by|left\s+join|inner\s+join|right\s+join|cross\s+join|union\s+all|select|from|where|having|limit|join|on|union)\b/gi;
+  s = s.replace(re, (m) => `\n${m.toUpperCase().replace(/\s+/g, " ")} `);
+  let res = "", depth = 0;
+  for(const ch of s){
+    if(ch === "(") depth++;
+    else if(ch === ")") depth--;
+    res += (ch === "," && depth === 0) ? ",\n  " : ch;
+  }
+  let html = res.split("\n").map(x => {
+    const line = x.replace(/\s+/g, " ").trim();
+    if(!line) return "";
+    const k = line.match(/^(SELECT|FROM|WHERE|GROUP BY|ORDER BY|HAVING|LIMIT|JOIN|LEFT JOIN|INNER JOIN|RIGHT JOIN|ON|UNION ALL|UNION)\b/);
+    if(k) return `<span class="kw">${k[0]}</span>${esc(line.slice(k[0].length))}`;
+    return (x.startsWith("  ") ? "&nbsp;&nbsp;" : "") + esc(line);  // 顶层逗号后的字段缩进
+  }).filter(Boolean).join("\n");
+  return html.replace(/\u0001(\d+)\u0001/g, (_, i) => `<span class="str">${esc(lits[+i])}</span>`);
 }
 
 /* ---------- 渲染 ---------- */
@@ -190,7 +291,8 @@ function renderAnswer(a){
   let h = `<div class="card"><div class="head">
       <span class="badge ${badge[0]}">${badge[1]}</span>
       <span class="q">${esc(a.question)}</span>
-      <span class="meta">${a.latency_ms} ms · ${esc(a.usage)}</span>
+      <span class="meta${state.stepsHTML ? " trace" : ""}"${state.stepsHTML ? ' id="traceToggle" title="点击展开执行用时明细"' : ""}>${
+        a.latency_ms} ms · ${esc(a.usage)}${state.stepsHTML ? ` <span id="traceCaret">▸ 明细</span>` : ""}</span>
     </div>`;
 
   if(d === "sql"){
@@ -216,7 +318,7 @@ function renderAnswer(a){
       h += `</tbody></table>`;
       if(a.n_rows > a.rows.length) h += `<p class="note">只显示前 ${a.rows.length} 行，共 ${a.n_rows} 行</p>`;
     }
-    h += `<details><summary>看 SQL（Hive 方言，已过静态校验 R1–R17）</summary><pre>${esc(a.sql)}</pre></details>`;
+    h += `<details><summary>看 SQL（Hive 方言，已过静态校验 R1–R19）</summary><pre>${formatSql(a.sql)}</pre></details>`;
   }
 
   if(d === "clarify"){
@@ -247,11 +349,25 @@ function renderAnswer(a){
     }
   }
 
+  if(state.stepsHTML){
+    h += `<div class="tracebox hide" id="traceBox"><div class="head" style="margin-bottom:4px">
+      <span class="q" style="font-size:13px">执行用时明细</span></div>
+      <ol class="steps" style="margin:0">${state.stepsHTML}</ol></div>`;
+  }
   h += `<div class="foot"><span>${esc(a.usage)}</span>
     <span>SQL 与校验结果都在响应里（可复现）</span>
     <button class="ghost" id="copyCard" style="margin-left:auto;padding:4px 10px;font-size:12px">复制答案卡</button>
   </div></div>`;
   out.innerHTML = h;
+  if(state.stepsHTML){
+    // 明细默认收在答案卡的 meta 里：上方进度卡在跑的时候给反馈，跑完就让位给答案
+    $("#progCard").classList.add("hide");
+    const tt = $("#traceToggle"), tb = $("#traceBox"), caret = $("#traceCaret");
+    if(tt && tb) tt.onclick = () => {
+      const hidden = tb.classList.toggle("hide");
+      caret.textContent = hidden ? "▸ 明细" : "▾ 明细";
+    };
+  }
   out.querySelectorAll("[data-q]").forEach(el => el.onclick = () => {
     if(state.busy) return;
     $("#q").value = el.dataset.q; ask(el.dataset.q);

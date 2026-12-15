@@ -265,6 +265,37 @@ def health() -> JSONResponse:
     })
 
 
+@app.get("/api/schema")
+def schema_detail() -> JSONResponse:
+    """语义层明细：20 张**可暴露**表的字段 / 粒度 / 关联键。
+
+    页面上「语义层 20 表」是个可点的入口，点开就得能核对「这系统到底知道哪些表」，
+    不能只是一个装饰数字。这里仍然只搬运 schema.json：不改名、不补字段、不改判断。
+
+    `excluded_tables`（个人标签 / 算法特征）单独给，不混进 tables——
+    `/health` 报的 tables 是 20，这里也必须是 20，两个数字对不上就是 bug。
+    """
+    try:
+        rt = runtime()
+    except SystemExit as e:
+        return JSONResponse(status_code=503, content={"ok": False, "why": _setup_hint(str(e))})
+    s = rt["schema"]
+    tables = [
+        {
+            "name": t["name"], "cn": t.get("cn", ""), "layer": t.get("layer", ""),
+            "grain": t.get("grain", ""), "refresh": t.get("refresh", ""),
+            "columns": [{"n": c["n"], "cn": c.get("cn", ""), "type": c.get("type", "")}
+                        for c in t.get("columns", [])],
+        }
+        for t in s["tables"] if t.get("expose", True)
+    ]
+    return JSONResponse(content={
+        "tables": tables,
+        "joins": s.get("joins") or [],
+        "excluded": s.get("excluded_tables") or [],
+    })
+
+
 @app.post("/api/ask")
 def ask_api(req: AskIn) -> JSONResponse:
     _guard_today(req.today)
@@ -335,6 +366,7 @@ def examples() -> dict[str, list[dict[str, str]]]:
 
 EXAMPLES = [
     {"q": "最近7天消耗是多少", "why": "正常答：一条完整句"},
+    {"q": "按行业名称看最近7天消耗，前十", "why": "正常答：跨表关联（事实表 join 维表）"},
     {"q": "上周的激活成本是多少", "why": "正常答：自然周 + 比率"},
     {"q": "实时的有没有", "why": "拒答：库里只有 T+1 快照"},
     {"q": "算一下明天的消耗", "why": "拒答：未来没有分区"},

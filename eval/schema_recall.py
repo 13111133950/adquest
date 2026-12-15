@@ -43,6 +43,9 @@ import yaml
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 
+# 门禁阈值只在这里定义一次：eval/gate.py 直接 import，避免两处各写一个 0.90/0.70 漂移。
+GATE_RECALL, GATE_MRR = 0.90, 0.70
+
 from adquest.retrieval import build_units, corpus_text, load_schema  # noqa: E402
 from adquest.retrieval.bm25 import BM25  # noqa: E402
 
@@ -235,7 +238,7 @@ def main() -> int:
             f"{s['full']:>12.3f}{s['mrr']:>9.3f}{l2}"
         )
 
-    gate_recall, gate_mrr = 0.90, 0.70
+    gate_recall, gate_mrr = GATE_RECALL, GATE_MRR
     gate_full = 0.95  # 线上参考线，尚未写入 models.yaml（见 docs/stage2-retrieval.md §四）
     overall = stats["all"]
     print()

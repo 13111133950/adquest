@@ -229,7 +229,9 @@ def main() -> int:
 
     # ---------- G. 页面 ----------
     r = CLIENT.get("/")
-    chk("G 首页可打开", r.status_code == 200 and "adquest" in r.text, str(r.status_code))
+    chk("G 首页可打开且叫「游戏广告百晓生」",
+        r.status_code == 200 and "游戏广告百晓生" in r.text and "adquest" not in r.text,
+        str(r.status_code))
     chk("G 首页不依赖外网 CDN", "http://" not in r.text.replace("http://127.0.0.1", "")
         and "https://cdn" not in r.text, "离线演示要求零外部依赖")
 
@@ -281,6 +283,11 @@ def main() -> int:
             r3.status_code == 503 and "重建镜像" in r3.json().get("error", ""),
             f"{r3.status_code} {str(r3.json())[:70]}")
 
+        sc3 = CLIENT.get("/api/schema")
+        chk("I 缺 schema 时 /api/schema 也是 503",
+            sc3.status_code == 503 and "重建镜像" in sc3.json().get("why", ""),
+            f"{sc3.status_code} {str(sc3.json())[:70]}")
+
         s3 = CLIENT.post("/api/ask/stream", json={"question": "昨天花了多少"})
         ev3 = _events(s3.text)
         chk("I SSE 必须是 error 事件而不是空流结束",
@@ -306,6 +313,25 @@ def main() -> int:
 
     chk("I /health 只报 key 配没配、不回显", isinstance(b.get("model_key"), bool)
         and all("sk-" not in str(v) for v in b.values()), str(b.get("model_key")))
+
+    # J. 语义层明细接口：页面顶部「20 表」可点，展开的就是这份数据
+    sc = CLIENT.get("/api/schema")
+    sdata = sc.json() if sc.status_code == 200 else {}
+    chk("J /api/schema 200 且表数与 /health 一致",
+        sc.status_code == 200 and len(sdata.get("tables", [])) == b["tables"],
+        f"{sc.status_code} tables={len(sdata.get('tables', []))} health={b['tables']}")
+    ex = set(sdata.get("excluded", []))
+    names = {t["name"] for t in sdata.get("tables", [])}
+    chk("J 整表不暴露的两张不混进可查表", bool(ex) and not (ex & names), str(ex))
+    chk("J 每张表都给出字段与粒度（详情不是空壳）",
+        bool(names) and all(t.get("columns") and t.get("grain") for t in sdata["tables"]), "")
+    known = names | ex
+    chk("J 关联键两端都是真表",
+        bool(sdata.get("joins")) and all(j["left"] in known and j["right"] in known
+                                      for j in sdata["joins"]), f"{len(sdata.get('joins', []))} joins")
+    ex_items = CLIENT.get("/api/examples").json()["items"]
+    chk("J 默认示例含一条跨表关联问法",
+        any("跨表" in str(it.get("why", "")) for it in ex_items), str(ex_items)[:110])
 
     print(f"\n服务化自测：{ok + fail} 条 → {'全部符合预期' if fail == 0 else f'{fail} 条不符合预期'}")
     return 1 if fail else 0
