@@ -1,0 +1,239 @@
+{
+  "meta": {
+    "database": "adadm",
+    "partition": "dt",
+    "dt_format": "yyyyMMdd",
+    "data_source": "synthetic"
+  },
+  "tables": {
+    "dim_industry_df": [
+      "industry_id",
+      "industry_name"
+    ],
+    "dim_principle_df": [
+      "principle_id",
+      "industry_id",
+      "principal_type"
+    ],
+    "dim_game_df": [
+      "game_id",
+      "game_type",
+      "principle_id"
+    ],
+    "dim_ad_pos_df": [
+      "ad_pos_id",
+      "ad_pos_name",
+      "game_id",
+      "pos_type"
+    ],
+    "dim_group_df": [
+      "group_id",
+      "group_name",
+      "principle_id",
+      "parent_unit_id",
+      "status"
+    ],
+    "dim_ad_df": [
+      "ad_id",
+      "ad_name",
+      "group_id",
+      "principle_id",
+      "ad_type",
+      "status"
+    ],
+    "dim_policy_df": [
+      "policy_id",
+      "policy_name",
+      "industry_id",
+      "settle_cycle",
+      "status",
+      "effect_start",
+      "effect_end"
+    ],
+    "mid_game_1d": [
+      "dt",
+      "industry_id",
+      "principle_id",
+      "ad_cost",
+      "ad_expo_cnt",
+      "ad_clk_cnt",
+      "activate_cnt",
+      "media_revenue",
+      "ltv_total",
+      "revisit_uv"
+    ],
+    "mid_buy_convert_1d": [
+      "dt",
+      "principle_id",
+      "group_id",
+      "ad_id",
+      "parent_unit_id",
+      "child_unit_id",
+      "ad_cost",
+      "ad_expo_cnt",
+      "ad_clk_cnt",
+      "activate_cnt",
+      "pay_cnt"
+    ],
+    "mid_media_monetize_1d": [
+      "dt",
+      "game_id",
+      "ad_pos_id",
+      "media_expo_cnt",
+      "ad_show_cnt",
+      "show_uv",
+      "media_revenue"
+    ],
+    "mid_attrib_1d": [
+      "dt",
+      "principle_id",
+      "group_id",
+      "ad_id",
+      "attrib_type",
+      "attrib_window",
+      "attrib_activate_cnt",
+      "attrib_pay_cnt"
+    ],
+    "mid_ltv_1d": [
+      "dt",
+      "principle_id",
+      "game_id",
+      "game_type",
+      "attrib_window",
+      "ltv_amt",
+      "pay_uv"
+    ],
+    "mid_revisit_1d": [
+      "dt",
+      "game_id",
+      "revisit_src",
+      "revisit_uv",
+      "revisit_cnt"
+    ],
+    "mid_traffic_1d": [
+      "dt",
+      "game_id",
+      "channel",
+      "dau",
+      "new_uv",
+      "active_uv",
+      "pay_uv"
+    ],
+    "mid_policy_base_1d": [
+      "dt",
+      "policy_id",
+      "policy_object_id",
+      "principle_id"
+    ],
+    "mid_settle_detail_1d": [
+      "dt",
+      "policy_id",
+      "settle_id",
+      "principle_id",
+      "settle_amt"
+    ],
+    "mid_user_tag_1d": [
+      "dt"
+    ],
+    "adm_custom_disclose_ds": [
+      "dt",
+      "principle_id",
+      "industry_id",
+      "ad_cost_1d",
+      "ad_cost_7d",
+      "ad_cost_30d",
+      "ad_cost_90d",
+      "ad_cost_180d",
+      "ad_cost_7d_avg",
+      "ad_cost_30d_avg",
+      "ltv_iaa_1d",
+      "ltv_iaa_24h",
+      "ltv_iaa_3d",
+      "ltv_iaa_7d",
+      "ltv_iaa_30d",
+      "ltv_iaa_90d",
+      "ltv_iaa_180d",
+      "ltv_iap_1d",
+      "ltv_iap_24h",
+      "ltv_iap_3d",
+      "ltv_iap_7d",
+      "ltv_iap_30d",
+      "ltv_iap_90d",
+      "ltv_iap_180d",
+      "ltv_total_1d",
+      "ltv_total_24h",
+      "ltv_total_3d",
+      "ltv_total_7d",
+      "ltv_total_30d",
+      "ltv_total_90d",
+      "ltv_total_180d",
+      "roi_1d",
+      "roi_24h",
+      "roi_3d",
+      "roi_7d",
+      "roi_30d",
+      "roi_90d",
+      "roi_180d"
+    ],
+    "adm_buy_attrib_summary_ds": [
+      "dt",
+      "industry_id",
+      "ad_pos_id",
+      "principle_id",
+      "ad_cost_1d",
+      "ad_cost_7d",
+      "ad_cost_30d",
+      "activate_cnt_1d",
+      "activate_cnt_7d",
+      "attrib_rate_1d",
+      "attrib_rate_7d"
+    ],
+    "adm_policy_settle_ds": [
+      "dt",
+      "policy_id",
+      "industry_id",
+      "settle_cycle",
+      "settle_amt",
+      "achieve_rate",
+      "payout_cnt"
+    ],
+    "adm_policy_factor_ds": [
+      "dt",
+      "policy_id",
+      "factor_code",
+      "effect_start",
+      "effect_end",
+      "version"
+    ],
+    "adm_algo_feature_ds": [
+      "dt",
+      "ad_pos_id",
+      "time_win",
+      "feat_cost_7d",
+      "feat_expo_7d",
+      "feat_clk_7d"
+    ]
+  },
+  "allowed_tables": [
+    "dim_industry_df",
+    "dim_principle_df",
+    "dim_game_df",
+    "dim_ad_pos_df",
+    "dim_group_df",
+    "dim_ad_df",
+    "dim_policy_df",
+    "mid_game_1d",
+    "mid_buy_convert_1d",
+    "mid_media_monetize_1d",
+    "mid_attrib_1d",
+    "mid_ltv_1d",
+    "mid_revisit_1d",
+    "mid_traffic_1d",
+    "mid_policy_base_1d",
+    "mid_settle_detail_1d",
+    "adm_custom_disclose_ds",
+    "adm_buy_attrib_summary_ds",
+    "adm_policy_settle_ds",
+    "adm_policy_factor_ds"
+  ]
+}

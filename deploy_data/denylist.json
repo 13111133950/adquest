@@ -1,0 +1,56 @@
+{
+  "policy": {
+    "restricted": "可查但默认拒答，需显式授权",
+    "pii": "永不进 SQL / 永不进 prompt",
+    "rule": "金额类可查到 principle_id 粒度，但 principle_name 属 restricted（能算数、不点名）"
+  },
+  "restricted": {
+    "dim_principle_df": [
+      "principle_name",
+      "contract_start",
+      "contract_end"
+    ],
+    "dim_game_df": [
+      "game_name"
+    ],
+    "mid_game_1d": [
+      "base_cost"
+    ],
+    "mid_buy_convert_1d": [
+      "pay_amt"
+    ],
+    "mid_attrib_1d": [
+      "attrib_pay_amt"
+    ],
+    "mid_policy_base_1d": [
+      "base_cost",
+      "base_revenue",
+      "base_share_amt"
+    ],
+    "mid_settle_detail_1d": [
+      "expect_amt",
+      "diff_amt"
+    ],
+    "adm_policy_settle_ds": [
+      "base_amt",
+      "policy_ratio"
+    ],
+    "adm_policy_factor_ds": [
+      "factor_value"
+    ],
+    "adm_algo_feature_ds": [
+      "label_activate"
+    ]
+  },
+  "pii": {
+    "mid_user_tag_1d": [
+      "user_id",
+      "tag_type",
+      "tag_value",
+      "expire_date"
+    ],
+    "adm_algo_feature_ds": [
+      "user_id"
+    ]
+  }
+}

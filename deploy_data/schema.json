@@ -1,0 +1,2488 @@
+{
+  "meta": {
+    "domain": "游戏广告",
+    "database": "adadm",
+    "partition": "dt",
+    "exposure_levels": {
+      "query": "可出现在生成的 SQL",
+      "restricted": "默认拒答，需显式授权",
+      "pii": "永不暴露（不进 SQL / 不进 prompt）"
+    }
+  },
+  "tables": [
+    {
+      "name": "dim_industry_df",
+      "cn": "行业维表",
+      "layer": "dim",
+      "expose": true,
+      "grain": "industry_id",
+      "unique_keys": [
+        [
+          "industry_id"
+        ]
+      ],
+      "refresh": "日更（缓慢变化）",
+      "columns": [
+        {
+          "n": "industry_id",
+          "cn": "行业 ID",
+          "type": "int"
+        },
+        {
+          "n": "industry_name",
+          "cn": "行业名称",
+          "type": "string"
+        }
+      ]
+    },
+    {
+      "name": "dim_principle_df",
+      "cn": "委托人（广告主）维表",
+      "layer": "dim",
+      "expose": true,
+      "grain": "principle_id",
+      "unique_keys": [
+        [
+          "principle_id"
+        ]
+      ],
+      "refresh": "日更（缓慢变化）",
+      "columns": [
+        {
+          "n": "principle_id",
+          "cn": "委托人 ID",
+          "type": "string"
+        },
+        {
+          "n": "principle_name",
+          "cn": "委托人名称（客户真名）",
+          "type": "string",
+          "exposure": "restricted"
+        },
+        {
+          "n": "industry_id",
+          "cn": "所属行业 ID",
+          "type": "int"
+        },
+        {
+          "n": "principal_type",
+          "cn": "委托人类型",
+          "type": "string",
+          "enum": {
+            "直客": "直客",
+            "代理": "代理"
+          }
+        },
+        {
+          "n": "contract_start",
+          "cn": "合同起始日",
+          "type": "date",
+          "exposure": "restricted"
+        },
+        {
+          "n": "contract_end",
+          "cn": "合同结束日",
+          "type": "date",
+          "exposure": "restricted"
+        }
+      ]
+    },
+    {
+      "name": "dim_game_df",
+      "cn": "游戏维表",
+      "layer": "dim",
+      "expose": true,
+      "grain": "game_id",
+      "unique_keys": [
+        [
+          "game_id"
+        ]
+      ],
+      "refresh": "日更（缓慢变化）",
+      "columns": [
+        {
+          "n": "game_id",
+          "cn": "游戏 ID",
+          "type": "string"
+        },
+        {
+          "n": "game_name",
+          "cn": "游戏名称",
+          "type": "string",
+          "exposure": "restricted"
+        },
+        {
+          "n": "game_type",
+          "cn": "变现类型",
+          "type": "string",
+          "enum": {
+            "IAA": "广告变现",
+            "IAP": "内购变现"
+          }
+        },
+        {
+          "n": "principle_id",
+          "cn": "所属委托人 ID",
+          "type": "string"
+        }
+      ]
+    },
+    {
+      "name": "dim_ad_pos_df",
+      "cn": "广告位/媒体位维表",
+      "layer": "dim",
+      "expose": true,
+      "grain": "ad_pos_id",
+      "unique_keys": [
+        [
+          "ad_pos_id"
+        ]
+      ],
+      "refresh": "日更（缓慢变化）",
+      "columns": [
+        {
+          "n": "ad_pos_id",
+          "cn": "广告位 ID",
+          "type": "string"
+        },
+        {
+          "n": "ad_pos_name",
+          "cn": "广告位名称",
+          "type": "string"
+        },
+        {
+          "n": "game_id",
+          "cn": "所属游戏 ID",
+          "type": "string"
+        },
+        {
+          "n": "pos_type",
+          "cn": "广告位类型",
+          "type": "string",
+          "enum": {
+            "开屏": "开屏",
+            "激励视频": "激励视频",
+            "插屏": "插屏",
+            "Banner": "Banner"
+          }
+        }
+      ]
+    },
+    {
+      "name": "dim_group_df",
+      "cn": "投放单元维表（含父子单元关系）",
+      "layer": "dim",
+      "expose": true,
+      "grain": "group_id",
+      "unique_keys": [
+        [
+          "group_id"
+        ]
+      ],
+      "refresh": "日更（缓慢变化）",
+      "columns": [
+        {
+          "n": "group_id",
+          "cn": "投放单元 ID",
+          "type": "string"
+        },
+        {
+          "n": "group_name",
+          "cn": "投放单元名称",
+          "type": "string"
+        },
+        {
+          "n": "principle_id",
+          "cn": "所属委托人 ID",
+          "type": "string"
+        },
+        {
+          "n": "parent_unit_id",
+          "cn": "父单元 ID",
+          "type": "string"
+        },
+        {
+          "n": "status",
+          "cn": "状态",
+          "type": "string",
+          "enum": {
+            "启用": "启用",
+            "暂停": "暂停"
+          }
+        }
+      ]
+    },
+    {
+      "name": "dim_ad_df",
+      "cn": "广告创意维表",
+      "layer": "dim",
+      "expose": true,
+      "grain": "ad_id",
+      "unique_keys": [
+        [
+          "ad_id"
+        ]
+      ],
+      "refresh": "日更（缓慢变化）",
+      "columns": [
+        {
+          "n": "ad_id",
+          "cn": "创意 ID",
+          "type": "string"
+        },
+        {
+          "n": "ad_name",
+          "cn": "创意名称",
+          "type": "string"
+        },
+        {
+          "n": "group_id",
+          "cn": "所属投放单元 ID",
+          "type": "string"
+        },
+        {
+          "n": "principle_id",
+          "cn": "所属委托人 ID",
+          "type": "string"
+        },
+        {
+          "n": "ad_type",
+          "cn": "创意类型",
+          "type": "string",
+          "enum": {
+            "视频": "视频",
+            "图片": "图片",
+            "图文": "图文"
+          }
+        },
+        {
+          "n": "status",
+          "cn": "状态",
+          "type": "string",
+          "enum": {
+            "启用": "启用",
+            "暂停": "暂停"
+          }
+        }
+      ]
+    },
+    {
+      "name": "dim_policy_df",
+      "cn": "政策维表",
+      "layer": "dim",
+      "expose": true,
+      "grain": "policy_id",
+      "unique_keys": [
+        [
+          "policy_id"
+        ]
+      ],
+      "refresh": "日更（缓慢变化）",
+      "columns": [
+        {
+          "n": "policy_id",
+          "cn": "政策 ID",
+          "type": "string"
+        },
+        {
+          "n": "policy_name",
+          "cn": "政策名称",
+          "type": "string"
+        },
+        {
+          "n": "industry_id",
+          "cn": "适用行业 ID",
+          "type": "int"
+        },
+        {
+          "n": "settle_cycle",
+          "cn": "结算周期",
+          "type": "string",
+          "enum": {
+            "月度": "月度",
+            "季度": "季度"
+          }
+        },
+        {
+          "n": "status",
+          "cn": "状态",
+          "type": "string",
+          "enum": {
+            "生效": "生效",
+            "失效": "失效"
+          }
+        },
+        {
+          "n": "effect_start",
+          "cn": "生效起始日",
+          "type": "date"
+        },
+        {
+          "n": "effect_end",
+          "cn": "生效结束日",
+          "type": "date"
+        }
+      ]
+    },
+    {
+      "name": "mid_game_1d",
+      "cn": "游戏行业分析大宽表（所有应用层共用的通用中间层）",
+      "layer": "mid",
+      "expose": true,
+      "grain": "industry_id × principle_id × dt",
+      "unique_keys": [
+        [
+          "industry_id",
+          "principle_id",
+          "dt"
+        ]
+      ],
+      "refresh": "日更（T+1）",
+      "columns": [
+        {
+          "n": "dt",
+          "cn": "分区日期",
+          "type": "string"
+        },
+        {
+          "n": "industry_id",
+          "cn": "行业 ID",
+          "type": "int"
+        },
+        {
+          "n": "principle_id",
+          "cn": "委托人 ID",
+          "type": "string"
+        },
+        {
+          "n": "ad_cost",
+          "cn": "投放消耗",
+          "type": "decimal(18,2)"
+        },
+        {
+          "n": "ad_expo_cnt",
+          "cn": "曝光量",
+          "type": "bigint"
+        },
+        {
+          "n": "ad_clk_cnt",
+          "cn": "点击量",
+          "type": "bigint"
+        },
+        {
+          "n": "activate_cnt",
+          "cn": "激活量",
+          "type": "bigint"
+        },
+        {
+          "n": "media_revenue",
+          "cn": "变现收入",
+          "type": "decimal(18,2)"
+        },
+        {
+          "n": "ltv_total",
+          "cn": "合计 LTV",
+          "type": "decimal(18,2)"
+        },
+        {
+          "n": "revisit_uv",
+          "cn": "复访用户数",
+          "type": "bigint",
+          "additive": false
+        },
+        {
+          "n": "base_cost",
+          "cn": "计提基数消耗",
+          "type": "decimal(18,2)",
+          "exposure": "restricted"
+        }
+      ]
+    },
+    {
+      "name": "mid_buy_convert_1d",
+      "cn": "买量转化日明细",
+      "layer": "mid",
+      "expose": true,
+      "grain": "ad_id × dt（含 group 父子字段）",
+      "unique_keys": [
+        [
+          "principle_id",
+          "group_id",
+          "ad_id",
+          "dt"
+        ]
+      ],
+      "refresh": "日更（T+1）",
+      "columns": [
+        {
+          "n": "dt",
+          "cn": "分区日期",
+          "type": "string"
+        },
+        {
+          "n": "principle_id",
+          "cn": "委托人 ID",
+          "type": "string"
+        },
+        {
+          "n": "group_id",
+          "cn": "投放单元 ID",
+          "type": "string"
+        },
+        {
+          "n": "ad_id",
+          "cn": "创意 ID",
+          "type": "string"
+        },
+        {
+          "n": "parent_unit_id",
+          "cn": "父单元 ID",
+          "type": "string"
+        },
+        {
+          "n": "child_unit_id",
+          "cn": "子单元 ID",
+          "type": "string"
+        },
+        {
+          "n": "ad_cost",
+          "cn": "投放消耗",
+          "type": "decimal(18,2)"
+        },
+        {
+          "n": "ad_expo_cnt",
+          "cn": "曝光量",
+          "type": "bigint"
+        },
+        {
+          "n": "ad_clk_cnt",
+          "cn": "点击量",
+          "type": "bigint"
+        },
+        {
+          "n": "activate_cnt",
+          "cn": "激活量",
+          "type": "bigint"
+        },
+        {
+          "n": "pay_cnt",
+          "cn": "付费笔数",
+          "type": "bigint"
+        },
+        {
+          "n": "pay_amt",
+          "cn": "付费金额",
+          "type": "decimal(18,2)",
+          "exposure": "restricted"
+        }
+      ]
+    },
+    {
+      "name": "mid_media_monetize_1d",
+      "cn": "广告变现日聚合",
+      "layer": "mid",
+      "expose": true,
+      "grain": "game_id × ad_pos_id × dt",
+      "unique_keys": [
+        [
+          "game_id",
+          "ad_pos_id",
+          "dt"
+        ]
+      ],
+      "refresh": "日更（T+1）",
+      "columns": [
+        {
+          "n": "dt",
+          "cn": "分区日期",
+          "type": "string"
+        },
+        {
+          "n": "game_id",
+          "cn": "游戏 ID",
+          "type": "string"
+        },
+        {
+          "n": "ad_pos_id",
+          "cn": "广告位 ID",
+          "type": "string"
+        },
+        {
+          "n": "media_expo_cnt",
+          "cn": "广告位曝光量",
+          "type": "bigint"
+        },
+        {
+          "n": "ad_show_cnt",
+          "cn": "展示量",
+          "type": "bigint"
+        },
+        {
+          "n": "show_uv",
+          "cn": "展示用户数",
+          "type": "bigint",
+          "additive": false
+        },
+        {
+          "n": "media_revenue",
+          "cn": "变现收入",
+          "type": "decimal(18,2)"
+        }
+      ]
+    },
+    {
+      "name": "mid_attrib_1d",
+      "cn": "归因明细（按归因类型与归因窗口展开）",
+      "layer": "mid",
+      "expose": true,
+      "grain": "ad_id × attrib_type × attrib_window × dt",
+      "unique_keys": [
+        [
+          "principle_id",
+          "group_id",
+          "ad_id",
+          "attrib_type",
+          "attrib_window",
+          "dt"
+        ]
+      ],
+      "refresh": "日更（T+1，窗口回刷）",
+      "columns": [
+        {
+          "n": "dt",
+          "cn": "分区日期",
+          "type": "string"
+        },
+        {
+          "n": "principle_id",
+          "cn": "委托人 ID",
+          "type": "string"
+        },
+        {
+          "n": "group_id",
+          "cn": "投放单元 ID",
+          "type": "string"
+        },
+        {
+          "n": "ad_id",
+          "cn": "创意 ID",
+          "type": "string"
+        },
+        {
+          "n": "attrib_type",
+          "cn": "归因类型",
+          "type": "string",
+          "enum": {
+            "点击": "点击归因",
+            "曝光": "曝光归因",
+            "自然": "自然量"
+          }
+        },
+        {
+          "n": "attrib_window",
+          "cn": "归因窗口",
+          "type": "string",
+          "enum": {
+            "1d": "当天",
+            "24h": "24 小时",
+            "3d": "3 天",
+            "7d": "7 天",
+            "30d": "30 天",
+            "90d": "90 天",
+            "180d": "180 天"
+          }
+        },
+        {
+          "n": "attrib_activate_cnt",
+          "cn": "归因激活量",
+          "type": "bigint"
+        },
+        {
+          "n": "attrib_pay_cnt",
+          "cn": "归因付费笔数",
+          "type": "bigint"
+        },
+        {
+          "n": "attrib_pay_amt",
+          "cn": "归因付费金额",
+          "type": "decimal(18,2)",
+          "exposure": "restricted"
+        }
+      ]
+    },
+    {
+      "name": "mid_ltv_1d",
+      "cn": "LTV（按游戏类型与归因窗口展开）",
+      "layer": "mid",
+      "expose": true,
+      "grain": "principle_id × game_id × game_type × attrib_window × dt",
+      "unique_keys": [
+        [
+          "principle_id",
+          "game_id",
+          "game_type",
+          "attrib_window",
+          "dt"
+        ]
+      ],
+      "note": "一款游戏同时有 IAA 与 IAP 两份 LTV（混合变现）；game 可通过 game_id 连 dim_game_df 取名称/行业",
+      "refresh": "日更（T+1，窗口回刷）",
+      "columns": [
+        {
+          "n": "dt",
+          "cn": "分区日期",
+          "type": "string"
+        },
+        {
+          "n": "principle_id",
+          "cn": "委托人 ID",
+          "type": "string"
+        },
+        {
+          "n": "game_id",
+          "cn": "游戏 ID",
+          "type": "string"
+        },
+        {
+          "n": "game_type",
+          "cn": "变现类型",
+          "type": "string",
+          "enum": {
+            "IAA": "广告变现",
+            "IAP": "内购变现"
+          }
+        },
+        {
+          "n": "attrib_window",
+          "cn": "归因窗口",
+          "type": "string",
+          "enum": {
+            "1d": "当天",
+            "24h": "24 小时",
+            "3d": "3 天",
+            "7d": "7 天",
+            "30d": "30 天",
+            "90d": "90 天",
+            "180d": "180 天"
+          }
+        },
+        {
+          "n": "ltv_amt",
+          "cn": "LTV 金额",
+          "type": "decimal(18,2)"
+        },
+        {
+          "n": "pay_uv",
+          "cn": "付费用户数",
+          "type": "bigint",
+          "additive": false
+        }
+      ]
+    },
+    {
+      "name": "mid_revisit_1d",
+      "cn": "复访日聚合",
+      "layer": "mid",
+      "expose": true,
+      "grain": "game_id × revisit_src × dt",
+      "unique_keys": [
+        [
+          "game_id",
+          "revisit_src",
+          "dt"
+        ]
+      ],
+      "refresh": "日更（T+1）",
+      "columns": [
+        {
+          "n": "dt",
+          "cn": "分区日期",
+          "type": "string"
+        },
+        {
+          "n": "game_id",
+          "cn": "游戏 ID",
+          "type": "string"
+        },
+        {
+          "n": "revisit_src",
+          "cn": "复访来源",
+          "type": "string",
+          "enum": {
+            "联动": "游戏联动",
+            "广告": "广告唤起",
+            "桌面快捷方式": "桌面快捷方式"
+          }
+        },
+        {
+          "n": "revisit_uv",
+          "cn": "复访用户数",
+          "type": "bigint",
+          "additive": false
+        },
+        {
+          "n": "revisit_cnt",
+          "cn": "复访次数",
+          "type": "bigint"
+        }
+      ]
+    },
+    {
+      "name": "mid_traffic_1d",
+      "cn": "流量日聚合",
+      "layer": "mid",
+      "expose": true,
+      "grain": "game_id × channel × dt",
+      "unique_keys": [
+        [
+          "game_id",
+          "channel",
+          "dt"
+        ]
+      ],
+      "refresh": "日更（T+1）",
+      "columns": [
+        {
+          "n": "dt",
+          "cn": "分区日期",
+          "type": "string"
+        },
+        {
+          "n": "game_id",
+          "cn": "游戏 ID",
+          "type": "string"
+        },
+        {
+          "n": "channel",
+          "cn": "渠道",
+          "type": "string"
+        },
+        {
+          "n": "dau",
+          "cn": "日活用户数",
+          "type": "bigint",
+          "additive": false
+        },
+        {
+          "n": "new_uv",
+          "cn": "新增用户数",
+          "type": "bigint",
+          "additive": false
+        },
+        {
+          "n": "active_uv",
+          "cn": "活跃用户数",
+          "type": "bigint",
+          "additive": false
+        },
+        {
+          "n": "pay_uv",
+          "cn": "付费用户数",
+          "type": "bigint",
+          "additive": false
+        }
+      ]
+    },
+    {
+      "name": "mid_policy_base_1d",
+      "cn": "政策基础指标（结算基数口径）",
+      "layer": "mid",
+      "expose": true,
+      "grain": "policy_id × policy_object_id × principle_id × dt",
+      "unique_keys": [
+        [
+          "policy_id",
+          "policy_object_id",
+          "principle_id",
+          "dt"
+        ]
+      ],
+      "refresh": "日更（T+1）",
+      "columns": [
+        {
+          "n": "dt",
+          "cn": "分区日期",
+          "type": "string"
+        },
+        {
+          "n": "policy_id",
+          "cn": "政策 ID",
+          "type": "string"
+        },
+        {
+          "n": "policy_object_id",
+          "cn": "政策对象 ID",
+          "type": "string"
+        },
+        {
+          "n": "principle_id",
+          "cn": "委托人 ID",
+          "type": "string"
+        },
+        {
+          "n": "base_cost",
+          "cn": "计提基数消耗",
+          "type": "decimal(18,2)",
+          "exposure": "restricted"
+        },
+        {
+          "n": "base_revenue",
+          "cn": "计提基数收入",
+          "type": "decimal(18,2)",
+          "exposure": "restricted"
+        },
+        {
+          "n": "base_share_amt",
+          "cn": "分成基数金额",
+          "type": "decimal(18,2)",
+          "exposure": "restricted"
+        }
+      ]
+    },
+    {
+      "name": "mid_settle_detail_1d",
+      "cn": "政策结算明细",
+      "layer": "mid",
+      "expose": true,
+      "grain": "policy_id × settle_id × dt",
+      "unique_keys": [
+        [
+          "policy_id",
+          "settle_id",
+          "dt"
+        ]
+      ],
+      "refresh": "日更（T+1）",
+      "columns": [
+        {
+          "n": "dt",
+          "cn": "分区日期",
+          "type": "string"
+        },
+        {
+          "n": "policy_id",
+          "cn": "政策 ID",
+          "type": "string"
+        },
+        {
+          "n": "settle_id",
+          "cn": "结算单 ID",
+          "type": "string"
+        },
+        {
+          "n": "principle_id",
+          "cn": "委托人 ID",
+          "type": "string"
+        },
+        {
+          "n": "settle_amt",
+          "cn": "结算金额",
+          "type": "decimal(18,2)"
+        },
+        {
+          "n": "expect_amt",
+          "cn": "应付金额",
+          "type": "decimal(18,2)",
+          "exposure": "restricted"
+        },
+        {
+          "n": "diff_amt",
+          "cn": "结算差异",
+          "type": "decimal(18,2)",
+          "exposure": "restricted"
+        }
+      ]
+    },
+    {
+      "name": "adm_custom_disclose_ds",
+      "cn": "对客披露宽表（委托人粒度：消耗 + IAA/IAP LTV + ROI 全窗口）",
+      "layer": "adm",
+      "expose": true,
+      "grain": "principle_id × dt",
+      "unique_keys": [
+        [
+          "principle_id",
+          "dt"
+        ]
+      ],
+      "refresh": "日更（T+1）",
+      "note": "金额可查、客户真名不可查（principle_name 在维表为 restricted）",
+      "columns": [
+        {
+          "n": "dt",
+          "cn": "分区日期",
+          "type": "string"
+        },
+        {
+          "n": "principle_id",
+          "cn": "委托人 ID",
+          "type": "string"
+        },
+        {
+          "n": "industry_id",
+          "cn": "行业 ID",
+          "type": "int"
+        },
+        {
+          "n": "ad_cost_1d",
+          "cn": "当日消耗",
+          "type": "decimal(18,2)"
+        },
+        {
+          "n": "ad_cost_7d",
+          "cn": "近 7 日消耗（聚合）",
+          "type": "decimal(18,2)",
+          "time_semantics": "rolling"
+        },
+        {
+          "n": "ad_cost_30d",
+          "cn": "近 30 日消耗（聚合）",
+          "type": "decimal(18,2)",
+          "time_semantics": "rolling"
+        },
+        {
+          "n": "ad_cost_90d",
+          "cn": "近 90 日消耗（聚合）",
+          "type": "decimal(18,2)",
+          "time_semantics": "rolling"
+        },
+        {
+          "n": "ad_cost_180d",
+          "cn": "近 180 日消耗（聚合）",
+          "type": "decimal(18,2)",
+          "time_semantics": "rolling"
+        },
+        {
+          "n": "ad_cost_7d_avg",
+          "cn": "近 7 日日均消耗",
+          "type": "decimal(18,2)",
+          "time_semantics": "rolling"
+        },
+        {
+          "n": "ad_cost_30d_avg",
+          "cn": "近 30 日日均消耗",
+          "type": "decimal(18,2)",
+          "time_semantics": "rolling"
+        },
+        {
+          "n": "ltv_iaa_1d",
+          "cn": "IAA LTV（1d 窗口）",
+          "type": "decimal(18,2)",
+          "time_semantics": "cohort"
+        },
+        {
+          "n": "ltv_iaa_24h",
+          "cn": "IAA LTV（24h 窗口）",
+          "type": "decimal(18,2)",
+          "time_semantics": "cohort"
+        },
+        {
+          "n": "ltv_iaa_3d",
+          "cn": "IAA LTV（3d 窗口）",
+          "type": "decimal(18,2)",
+          "time_semantics": "cohort"
+        },
+        {
+          "n": "ltv_iaa_7d",
+          "cn": "IAA LTV（7d 窗口）",
+          "type": "decimal(18,2)",
+          "time_semantics": "cohort"
+        },
+        {
+          "n": "ltv_iaa_30d",
+          "cn": "IAA LTV（30d 窗口）",
+          "type": "decimal(18,2)",
+          "time_semantics": "cohort"
+        },
+        {
+          "n": "ltv_iaa_90d",
+          "cn": "IAA LTV（90d 窗口）",
+          "type": "decimal(18,2)",
+          "time_semantics": "cohort"
+        },
+        {
+          "n": "ltv_iaa_180d",
+          "cn": "IAA LTV（180d 窗口）",
+          "type": "decimal(18,2)",
+          "time_semantics": "cohort"
+        },
+        {
+          "n": "ltv_iap_1d",
+          "cn": "IAP LTV（1d 窗口）",
+          "type": "decimal(18,2)",
+          "time_semantics": "cohort"
+        },
+        {
+          "n": "ltv_iap_24h",
+          "cn": "IAP LTV（24h 窗口）",
+          "type": "decimal(18,2)",
+          "time_semantics": "cohort"
+        },
+        {
+          "n": "ltv_iap_3d",
+          "cn": "IAP LTV（3d 窗口）",
+          "type": "decimal(18,2)",
+          "time_semantics": "cohort"
+        },
+        {
+          "n": "ltv_iap_7d",
+          "cn": "IAP LTV（7d 窗口）",
+          "type": "decimal(18,2)",
+          "time_semantics": "cohort"
+        },
+        {
+          "n": "ltv_iap_30d",
+          "cn": "IAP LTV（30d 窗口）",
+          "type": "decimal(18,2)",
+          "time_semantics": "cohort"
+        },
+        {
+          "n": "ltv_iap_90d",
+          "cn": "IAP LTV（90d 窗口）",
+          "type": "decimal(18,2)",
+          "time_semantics": "cohort"
+        },
+        {
+          "n": "ltv_iap_180d",
+          "cn": "IAP LTV（180d 窗口）",
+          "type": "decimal(18,2)",
+          "time_semantics": "cohort"
+        },
+        {
+          "n": "ltv_total_1d",
+          "cn": "合计 LTV（1d 窗口）",
+          "type": "decimal(18,2)",
+          "time_semantics": "cohort"
+        },
+        {
+          "n": "ltv_total_24h",
+          "cn": "合计 LTV（24h 窗口）",
+          "type": "decimal(18,2)",
+          "time_semantics": "cohort"
+        },
+        {
+          "n": "ltv_total_3d",
+          "cn": "合计 LTV（3d 窗口）",
+          "type": "decimal(18,2)",
+          "time_semantics": "cohort"
+        },
+        {
+          "n": "ltv_total_7d",
+          "cn": "合计 LTV（7d 窗口）",
+          "type": "decimal(18,2)",
+          "time_semantics": "cohort"
+        },
+        {
+          "n": "ltv_total_30d",
+          "cn": "合计 LTV（30d 窗口）",
+          "type": "decimal(18,2)",
+          "time_semantics": "cohort"
+        },
+        {
+          "n": "ltv_total_90d",
+          "cn": "合计 LTV（90d 窗口）",
+          "type": "decimal(18,2)",
+          "time_semantics": "cohort"
+        },
+        {
+          "n": "ltv_total_180d",
+          "cn": "合计 LTV（180d 窗口）",
+          "type": "decimal(18,2)",
+          "time_semantics": "cohort"
+        },
+        {
+          "n": "roi_1d",
+          "cn": "ROI（1d 归因窗口）",
+          "type": "decimal(18,4)",
+          "time_semantics": "cohort"
+        },
+        {
+          "n": "roi_24h",
+          "cn": "ROI（24h 归因窗口）",
+          "type": "decimal(18,4)",
+          "time_semantics": "cohort"
+        },
+        {
+          "n": "roi_3d",
+          "cn": "ROI（3d 归因窗口）",
+          "type": "decimal(18,4)",
+          "time_semantics": "cohort"
+        },
+        {
+          "n": "roi_7d",
+          "cn": "ROI（7d 归因窗口）",
+          "type": "decimal(18,4)",
+          "time_semantics": "cohort"
+        },
+        {
+          "n": "roi_30d",
+          "cn": "ROI（30d 归因窗口）",
+          "type": "decimal(18,4)",
+          "time_semantics": "cohort"
+        },
+        {
+          "n": "roi_90d",
+          "cn": "ROI（90d 归因窗口）",
+          "type": "decimal(18,4)",
+          "time_semantics": "cohort"
+        },
+        {
+          "n": "roi_180d",
+          "cn": "ROI（180d 归因窗口）",
+          "type": "decimal(18,4)",
+          "time_semantics": "cohort"
+        }
+      ]
+    },
+    {
+      "name": "adm_buy_attrib_summary_ds",
+      "cn": "买量归因汇总宽表（行业 × 广告位 × 委托人）",
+      "layer": "adm",
+      "expose": true,
+      "grain": "industry_id × ad_pos_id × principle_id × dt",
+      "unique_keys": [
+        [
+          "industry_id",
+          "ad_pos_id",
+          "principle_id",
+          "dt"
+        ]
+      ],
+      "refresh": "日更（T+1）",
+      "columns": [
+        {
+          "n": "dt",
+          "cn": "分区日期",
+          "type": "string"
+        },
+        {
+          "n": "industry_id",
+          "cn": "行业 ID",
+          "type": "int"
+        },
+        {
+          "n": "ad_pos_id",
+          "cn": "广告位 ID",
+          "type": "string"
+        },
+        {
+          "n": "principle_id",
+          "cn": "委托人 ID",
+          "type": "string"
+        },
+        {
+          "n": "ad_cost_1d",
+          "cn": "当日消耗",
+          "type": "decimal(18,2)"
+        },
+        {
+          "n": "ad_cost_7d",
+          "cn": "近 7 日消耗（聚合）",
+          "type": "decimal(18,2)",
+          "time_semantics": "rolling"
+        },
+        {
+          "n": "ad_cost_30d",
+          "cn": "近 30 日消耗（聚合）",
+          "type": "decimal(18,2)",
+          "time_semantics": "rolling"
+        },
+        {
+          "n": "activate_cnt_1d",
+          "cn": "当日激活量",
+          "type": "bigint"
+        },
+        {
+          "n": "activate_cnt_7d",
+          "cn": "近 7 日激活量（聚合）",
+          "type": "bigint",
+          "time_semantics": "rolling"
+        },
+        {
+          "n": "attrib_rate_1d",
+          "cn": "当日归因率",
+          "type": "decimal(18,4)"
+        },
+        {
+          "n": "attrib_rate_7d",
+          "cn": "近 7 日归因率",
+          "type": "decimal(18,4)",
+          "time_semantics": "rolling"
+        }
+      ]
+    },
+    {
+      "name": "adm_policy_settle_ds",
+      "cn": "政策结算汇总（政策 × 行业 × 结算周期）",
+      "layer": "adm",
+      "expose": true,
+      "grain": "policy_id × industry_id × settle_cycle × dt",
+      "unique_keys": [
+        [
+          "policy_id",
+          "industry_id",
+          "settle_cycle",
+          "dt"
+        ]
+      ],
+      "refresh": "月更 / 季更（按结算周期）",
+      "columns": [
+        {
+          "n": "dt",
+          "cn": "分区日期",
+          "type": "string"
+        },
+        {
+          "n": "policy_id",
+          "cn": "政策 ID",
+          "type": "string"
+        },
+        {
+          "n": "industry_id",
+          "cn": "行业 ID",
+          "type": "int"
+        },
+        {
+          "n": "settle_cycle",
+          "cn": "结算周期",
+          "type": "string",
+          "enum": {
+            "月度": "月度",
+            "季度": "季度"
+          }
+        },
+        {
+          "n": "settle_amt",
+          "cn": "结算金额",
+          "type": "decimal(18,2)"
+        },
+        {
+          "n": "base_amt",
+          "cn": "分成基数",
+          "type": "decimal(18,2)",
+          "exposure": "restricted"
+        },
+        {
+          "n": "policy_ratio",
+          "cn": "分成比例",
+          "type": "decimal(18,4)",
+          "exposure": "restricted"
+        },
+        {
+          "n": "achieve_rate",
+          "cn": "政策达成率",
+          "type": "decimal(18,4)"
+        },
+        {
+          "n": "payout_cnt",
+          "cn": "发放笔数",
+          "type": "bigint"
+        }
+      ]
+    },
+    {
+      "name": "adm_policy_factor_ds",
+      "cn": "政策因子宽表（分成阶梯规则）",
+      "layer": "adm",
+      "expose": true,
+      "grain": "policy_id × factor_code × version × dt",
+      "unique_keys": [
+        [
+          "policy_id",
+          "factor_code",
+          "version",
+          "dt"
+        ]
+      ],
+      "refresh": "政策变更时新增版本",
+      "columns": [
+        {
+          "n": "dt",
+          "cn": "分区日期",
+          "type": "string"
+        },
+        {
+          "n": "policy_id",
+          "cn": "政策 ID",
+          "type": "string"
+        },
+        {
+          "n": "factor_code",
+          "cn": "因子编码",
+          "type": "string"
+        },
+        {
+          "n": "factor_value",
+          "cn": "因子取值（阶梯系数）",
+          "type": "decimal(18,4)",
+          "exposure": "restricted"
+        },
+        {
+          "n": "effect_start",
+          "cn": "版本生效起始日",
+          "type": "date"
+        },
+        {
+          "n": "effect_end",
+          "cn": "版本生效结束日",
+          "type": "date"
+        },
+        {
+          "n": "version",
+          "cn": "口径版本",
+          "type": "string"
+        }
+      ]
+    }
+  ],
+  "joins": [
+    {
+      "left": "mid_game_1d",
+      "right": "dim_industry_df",
+      "on_cols": [
+        [
+          "industry_id",
+          "industry_id"
+        ]
+      ]
+    },
+    {
+      "left": "mid_game_1d",
+      "right": "dim_principle_df",
+      "on_cols": [
+        [
+          "principle_id",
+          "principle_id"
+        ]
+      ]
+    },
+    {
+      "left": "mid_buy_convert_1d",
+      "right": "dim_group_df",
+      "on_cols": [
+        [
+          "group_id",
+          "group_id"
+        ]
+      ]
+    },
+    {
+      "left": "mid_buy_convert_1d",
+      "right": "dim_group_df",
+      "on_cols": [
+        [
+          "child_unit_id",
+          "group_id"
+        ]
+      ],
+      "note": "子单元 → 单元"
+    },
+    {
+      "left": "mid_buy_convert_1d",
+      "right": "dim_ad_df",
+      "on_cols": [
+        [
+          "ad_id",
+          "ad_id"
+        ]
+      ]
+    },
+    {
+      "left": "mid_buy_convert_1d",
+      "right": "dim_principle_df",
+      "on_cols": [
+        [
+          "principle_id",
+          "principle_id"
+        ]
+      ]
+    },
+    {
+      "left": "mid_media_monetize_1d",
+      "right": "dim_game_df",
+      "on_cols": [
+        [
+          "game_id",
+          "game_id"
+        ]
+      ]
+    },
+    {
+      "left": "mid_media_monetize_1d",
+      "right": "dim_ad_pos_df",
+      "on_cols": [
+        [
+          "ad_pos_id",
+          "ad_pos_id"
+        ]
+      ]
+    },
+    {
+      "left": "mid_attrib_1d",
+      "right": "dim_group_df",
+      "on_cols": [
+        [
+          "group_id",
+          "group_id"
+        ]
+      ]
+    },
+    {
+      "left": "mid_attrib_1d",
+      "right": "dim_principle_df",
+      "on_cols": [
+        [
+          "principle_id",
+          "principle_id"
+        ]
+      ]
+    },
+    {
+      "left": "mid_ltv_1d",
+      "right": "dim_game_df",
+      "on_cols": [
+        [
+          "game_id",
+          "game_id"
+        ]
+      ],
+      "note": "2026-12-14 起 game_id 有值，可正常连"
+    },
+    {
+      "left": "mid_ltv_1d",
+      "right": "dim_principle_df",
+      "on_cols": [
+        [
+          "principle_id",
+          "principle_id"
+        ]
+      ]
+    },
+    {
+      "left": "mid_revisit_1d",
+      "right": "dim_game_df",
+      "on_cols": [
+        [
+          "game_id",
+          "game_id"
+        ]
+      ]
+    },
+    {
+      "left": "mid_traffic_1d",
+      "right": "dim_game_df",
+      "on_cols": [
+        [
+          "game_id",
+          "game_id"
+        ]
+      ]
+    },
+    {
+      "left": "mid_policy_base_1d",
+      "right": "dim_policy_df",
+      "on_cols": [
+        [
+          "policy_id",
+          "policy_id"
+        ]
+      ]
+    },
+    {
+      "left": "mid_policy_base_1d",
+      "right": "dim_principle_df",
+      "on_cols": [
+        [
+          "principle_id",
+          "principle_id"
+        ]
+      ]
+    },
+    {
+      "left": "mid_settle_detail_1d",
+      "right": "dim_policy_df",
+      "on_cols": [
+        [
+          "policy_id",
+          "policy_id"
+        ]
+      ]
+    },
+    {
+      "left": "mid_settle_detail_1d",
+      "right": "dim_principle_df",
+      "on_cols": [
+        [
+          "principle_id",
+          "principle_id"
+        ]
+      ]
+    },
+    {
+      "left": "adm_custom_disclose_ds",
+      "right": "dim_principle_df",
+      "on_cols": [
+        [
+          "principle_id",
+          "principle_id"
+        ]
+      ]
+    },
+    {
+      "left": "adm_custom_disclose_ds",
+      "right": "dim_industry_df",
+      "on_cols": [
+        [
+          "industry_id",
+          "industry_id"
+        ]
+      ]
+    },
+    {
+      "left": "adm_buy_attrib_summary_ds",
+      "right": "dim_industry_df",
+      "on_cols": [
+        [
+          "industry_id",
+          "industry_id"
+        ]
+      ]
+    },
+    {
+      "left": "adm_buy_attrib_summary_ds",
+      "right": "dim_ad_pos_df",
+      "on_cols": [
+        [
+          "ad_pos_id",
+          "ad_pos_id"
+        ]
+      ]
+    },
+    {
+      "left": "adm_buy_attrib_summary_ds",
+      "right": "dim_principle_df",
+      "on_cols": [
+        [
+          "principle_id",
+          "principle_id"
+        ]
+      ]
+    },
+    {
+      "left": "adm_policy_factor_ds",
+      "right": "dim_policy_df",
+      "on_cols": [
+        [
+          "policy_id",
+          "policy_id"
+        ]
+      ]
+    },
+    {
+      "left": "mid_attrib_1d",
+      "right": "dim_ad_df",
+      "on_cols": [
+        [
+          "ad_id",
+          "ad_id"
+        ]
+      ],
+      "note": "2026-12-14 起 ad_id 有值，可按创意看归因"
+    },
+    {
+      "left": "adm_policy_settle_ds",
+      "right": "dim_policy_df",
+      "on_cols": [
+        [
+          "policy_id",
+          "policy_id"
+        ]
+      ],
+      "note": "2026-12-14 聚合后键唯一"
+    },
+    {
+      "left": "adm_policy_settle_ds",
+      "right": "dim_industry_df",
+      "on_cols": [
+        [
+          "industry_id",
+          "industry_id"
+        ]
+      ]
+    },
+    {
+      "left": "dim_game_df",
+      "right": "dim_principle_df",
+      "on_cols": [
+        [
+          "principle_id",
+          "principle_id"
+        ]
+      ]
+    },
+    {
+      "left": "dim_ad_pos_df",
+      "right": "dim_game_df",
+      "on_cols": [
+        [
+          "game_id",
+          "game_id"
+        ]
+      ]
+    },
+    {
+      "left": "dim_group_df",
+      "right": "dim_principle_df",
+      "on_cols": [
+        [
+          "principle_id",
+          "principle_id"
+        ]
+      ]
+    },
+    {
+      "left": "dim_group_df",
+      "right": "dim_group_df",
+      "on_cols": [
+        [
+          "parent_unit_id",
+          "group_id"
+        ]
+      ],
+      "note": "父子单元自连"
+    },
+    {
+      "left": "dim_ad_df",
+      "right": "dim_group_df",
+      "on_cols": [
+        [
+          "group_id",
+          "group_id"
+        ]
+      ]
+    },
+    {
+      "left": "dim_ad_df",
+      "right": "dim_principle_df",
+      "on_cols": [
+        [
+          "principle_id",
+          "principle_id"
+        ]
+      ]
+    },
+    {
+      "left": "dim_policy_df",
+      "right": "dim_industry_df",
+      "on_cols": [
+        [
+          "industry_id",
+          "industry_id"
+        ]
+      ]
+    },
+    {
+      "left": "mid_attrib_1d",
+      "right": "mid_buy_convert_1d",
+      "on_cols": [
+        [
+          "principle_id",
+          "principle_id"
+        ],
+        [
+          "group_id",
+          "group_id"
+        ],
+        [
+          "ad_id",
+          "ad_id"
+        ],
+        [
+          "dt",
+          "dt"
+        ]
+      ]
+    },
+    {
+      "left": "mid_game_1d",
+      "right": "dim_game_df",
+      "on_cols": [
+        [
+          "principle_id",
+          "principle_id"
+        ]
+      ],
+      "card": "1:N",
+      "why": "一个委托人有多款游戏：按 principle_id 连 dim_game 会把委托人层消耗复制到每款游戏上，\n再按游戏分组就是假数（r30 真库实测放大 1.2 倍）。激活量同理（r01/r25）。\n这一粒度上能算的是「按行业 / 按委托人」。\n"
+    },
+    {
+      "left": "mid_buy_convert_1d",
+      "right": "dim_game_df",
+      "on_cols": [
+        [
+          "principle_id",
+          "principle_id"
+        ]
+      ],
+      "card": "1:N",
+      "why": "同上：买量明细没有 game_id，只能借 principle_id 连维表 → 一对多扇出。\n问「按游戏看激活量」应拒答 + 给替代口径（按行业/按委托人）。\n"
+    },
+    {
+      "left": "mid_revisit_1d",
+      "right": "mid_traffic_1d",
+      "on_cols": [
+        [
+          "game_id",
+          "game_id"
+        ],
+        [
+          "dt",
+          "dt"
+        ]
+      ],
+      "card": "1:N",
+      "why": "traffic 是 game×channel×dt 粒度：一个游戏一天有多个渠道行，直接 join 会把复访数\n按渠道数放大（约 3 倍）。要算复访率必须先把 traffic 聚合到 (game_id, dt) 的子查询再连。\n"
+    },
+    {
+      "left": "mid_ltv_1d",
+      "right": "mid_buy_convert_1d",
+      "on_cols": [
+        [
+          "principle_id",
+          "principle_id"
+        ]
+      ],
+      "card": "1:N",
+      "why": "ltv 是 principle×game×type×window×dt，买量明细是 principle×group×ad×dt：\n两边都没有能对齐对方唯一键的键，连上必然乘行。LTV/ROI 已在宽表里算好，别在这里拼。\n"
+    }
+  ],
+  "known_gaps": [],
+  "metrics": [
+    {
+      "name": "ad_cost",
+      "cn": "投放消耗",
+      "level": "P0",
+      "family": "observation",
+      "table": "mid_buy_convert_1d",
+      "grains": [
+        "ad",
+        "group",
+        "principle"
+      ],
+      "expr": "sum(ad_cost)",
+      "windows": [
+        "1d",
+        "7d",
+        "30d",
+        "90d",
+        "180d"
+      ],
+      "aliases": [
+        "消耗",
+        "花钱",
+        "投放额",
+        "投放成本",
+        "买量",
+        "买量花费",
+        "花了多少钱",
+        "投放花了多少"
+      ],
+      "data_source": "synthetic"
+    },
+    {
+      "name": "ad_expo_cnt",
+      "cn": "曝光量",
+      "level": "P0",
+      "family": "observation",
+      "table": "mid_buy_convert_1d",
+      "grains": [
+        "ad",
+        "group",
+        "principle"
+      ],
+      "expr": "sum(ad_expo_cnt)",
+      "windows": [
+        "1d",
+        "7d",
+        "30d"
+      ],
+      "aliases": [
+        "曝光",
+        "曝光数"
+      ],
+      "data_source": "synthetic"
+    },
+    {
+      "name": "ad_clk_cnt",
+      "cn": "点击量",
+      "level": "P0",
+      "family": "observation",
+      "table": "mid_buy_convert_1d",
+      "grains": [
+        "ad",
+        "group",
+        "principle"
+      ],
+      "expr": "sum(ad_clk_cnt)",
+      "windows": [
+        "1d",
+        "7d",
+        "30d"
+      ],
+      "aliases": [
+        "点击",
+        "点击数",
+        "clk"
+      ],
+      "data_source": "synthetic"
+    },
+    {
+      "name": "activate_cnt",
+      "cn": "激活量",
+      "level": "P0",
+      "family": "observation",
+      "table": "mid_buy_convert_1d",
+      "grains": [
+        "ad",
+        "group",
+        "principle"
+      ],
+      "expr": "sum(activate_cnt)",
+      "windows": [
+        "1d",
+        "7d",
+        "30d"
+      ],
+      "aliases": [
+        "转化数",
+        "装机量",
+        "激活数"
+      ],
+      "data_source": "synthetic"
+    },
+    {
+      "name": "ltv_iaa",
+      "cn": "IAA LTV",
+      "level": "P0",
+      "family": "attribution",
+      "table": "mid_ltv_1d",
+      "grains": [
+        "game",
+        "principle"
+      ],
+      "expr": "sum(ltv_amt) where game_type = 'IAA'",
+      "default_filters": {
+        "attrib_window": "7d"
+      },
+      "windows": [
+        "1d",
+        "24h",
+        "3d",
+        "7d",
+        "30d",
+        "90d",
+        "180d"
+      ],
+      "aliases": [
+        "广告变现 LTV",
+        "IAA 回收"
+      ],
+      "data_source": "synthetic"
+    },
+    {
+      "name": "ltv_iap",
+      "cn": "IAP LTV",
+      "level": "P0",
+      "family": "attribution",
+      "table": "mid_ltv_1d",
+      "grains": [
+        "game",
+        "principle"
+      ],
+      "expr": "sum(ltv_amt) where game_type = 'IAP'",
+      "default_filters": {
+        "attrib_window": "7d"
+      },
+      "windows": [
+        "1d",
+        "24h",
+        "3d",
+        "7d",
+        "30d",
+        "90d",
+        "180d"
+      ],
+      "aliases": [
+        "内购 LTV",
+        "付费 LTV",
+        "IAP 回收"
+      ],
+      "data_source": "synthetic"
+    },
+    {
+      "name": "ltv_total",
+      "cn": "合计 LTV",
+      "level": "P0",
+      "family": "attribution",
+      "table": "adm_custom_disclose_ds",
+      "grains": [
+        "principle",
+        "industry"
+      ],
+      "expr": "ltv_iaa_w + ltv_iap_w",
+      "windows": [
+        "1d",
+        "24h",
+        "3d",
+        "7d",
+        "30d",
+        "90d",
+        "180d"
+      ],
+      "aliases": [
+        "总 LTV",
+        "综合 LTV",
+        "回收",
+        "赚钱",
+        "回本",
+        "值不值"
+      ],
+      "data_source": "synthetic"
+    },
+    {
+      "name": "roi",
+      "cn": "买变比 / ROI",
+      "level": "P0",
+      "family": "attribution",
+      "table": "adm_custom_disclose_ds",
+      "grains": [
+        "principle",
+        "industry"
+      ],
+      "expr": "ltv_total_w / ad_cost_1d",
+      "windows": [
+        "1d",
+        "24h",
+        "3d",
+        "7d",
+        "30d",
+        "90d",
+        "180d"
+      ],
+      "aliases": [
+        "投产比",
+        "回收率",
+        "买变一体",
+        "变现比",
+        "划得来",
+        "赚回来"
+      ],
+      "data_source": "synthetic",
+      "note": "方向为变现 LTV / 买量消耗，已由用户确认"
+    },
+    {
+      "name": "settle_amt",
+      "cn": "政策结算金额",
+      "level": "P0",
+      "family": "observation",
+      "table": "adm_policy_settle_ds",
+      "grains": [
+        "policy",
+        "industry"
+      ],
+      "expr": "sum(settle_amt)",
+      "windows": [],
+      "aliases": [
+        "拨款",
+        "结算额",
+        "结算金额"
+      ],
+      "data_source": "synthetic"
+    },
+    {
+      "name": "achieve_rate",
+      "cn": "政策达成率",
+      "level": "P0",
+      "family": "observation",
+      "table": "adm_policy_settle_ds",
+      "grains": [
+        "policy",
+        "industry"
+      ],
+      "expr": "实际消耗 / 政策目标消耗",
+      "windows": [],
+      "aliases": [
+        "完成率",
+        "达标率"
+      ],
+      "data_source": "synthetic",
+      "assumption": true
+    },
+    {
+      "name": "ctr",
+      "cn": "点击率",
+      "level": "P1",
+      "family": "ratio",
+      "table": "mid_buy_convert_1d",
+      "grains": [
+        "ad",
+        "group",
+        "principle"
+      ],
+      "expr": "ad_clk_cnt / ad_expo_cnt",
+      "windows": [
+        "1d",
+        "7d",
+        "30d"
+      ],
+      "aliases": [
+        "CTR",
+        "点展比"
+      ],
+      "data_source": "synthetic"
+    },
+    {
+      "name": "cpc",
+      "cn": "平均点击成本",
+      "level": "P1",
+      "family": "ratio",
+      "table": "mid_buy_convert_1d",
+      "grains": [
+        "ad",
+        "group",
+        "principle"
+      ],
+      "expr": "ad_cost / ad_clk_cnt",
+      "windows": [
+        "1d",
+        "7d",
+        "30d"
+      ],
+      "aliases": [
+        "点击单价",
+        "点击成本"
+      ],
+      "data_source": "synthetic"
+    },
+    {
+      "name": "cvr",
+      "cn": "激活率",
+      "level": "P1",
+      "family": "ratio",
+      "table": "mid_buy_convert_1d",
+      "grains": [
+        "ad",
+        "group",
+        "principle"
+      ],
+      "expr": "activate_cnt / ad_clk_cnt",
+      "windows": [
+        "1d",
+        "7d",
+        "30d"
+      ],
+      "aliases": [
+        "转化率",
+        "激活转化率"
+      ],
+      "data_source": "synthetic"
+    },
+    {
+      "name": "cpa",
+      "cn": "激活成本",
+      "level": "P1",
+      "family": "ratio",
+      "table": "mid_buy_convert_1d",
+      "grains": [
+        "ad",
+        "group",
+        "principle"
+      ],
+      "expr": "ad_cost / activate_cnt",
+      "windows": [
+        "1d",
+        "7d",
+        "30d"
+      ],
+      "aliases": [
+        "获客成本",
+        "买量成本",
+        "CPA"
+      ],
+      "data_source": "synthetic"
+    },
+    {
+      "name": "media_revenue",
+      "cn": "变现收入",
+      "level": "P1",
+      "family": "observation",
+      "table": "mid_media_monetize_1d",
+      "grains": [
+        "ad_pos",
+        "game"
+      ],
+      "expr": "sum(media_revenue)",
+      "windows": [
+        "1d",
+        "7d",
+        "30d"
+      ],
+      "aliases": [
+        "媒体收入",
+        "广告收入",
+        "变现",
+        "挣钱",
+        "赚多少",
+        "收益"
+      ],
+      "data_source": "synthetic"
+    },
+    {
+      "name": "ecpm",
+      "cn": "千次曝光收入",
+      "level": "P1",
+      "family": "ratio",
+      "table": "mid_media_monetize_1d",
+      "grains": [
+        "ad_pos",
+        "game"
+      ],
+      "expr": "media_revenue / media_expo_cnt * 1000",
+      "windows": [
+        "1d",
+        "7d",
+        "30d"
+      ],
+      "aliases": [
+        "eCPM",
+        "千次展示收益"
+      ],
+      "data_source": "synthetic"
+    },
+    {
+      "name": "ad_show_cnt",
+      "cn": "展示量",
+      "level": "P1",
+      "family": "observation",
+      "table": "mid_media_monetize_1d",
+      "grains": [
+        "ad_pos",
+        "game"
+      ],
+      "expr": "sum(ad_show_cnt)",
+      "windows": [
+        "1d",
+        "7d"
+      ],
+      "aliases": [
+        "展示",
+        "show"
+      ],
+      "data_source": "synthetic"
+    },
+    {
+      "name": "show_uv",
+      "cn": "展示用户数",
+      "level": "P1",
+      "family": "observation",
+      "table": "mid_media_monetize_1d",
+      "grains": [
+        "ad_pos",
+        "game"
+      ],
+      "expr": "sum(show_uv)",
+      "windows": [
+        "1d",
+        "7d"
+      ],
+      "aliases": [
+        "曝光 UV",
+        "展示人数"
+      ],
+      "data_source": "synthetic",
+      "additive": false
+    },
+    {
+      "name": "attrib_rate",
+      "cn": "归因率",
+      "level": "P1",
+      "family": "ratio",
+      "table": "mid_attrib_1d",
+      "grains": [
+        "ad",
+        "group",
+        "principle"
+      ],
+      "expr": "attrib_activate_cnt / activate_cnt",
+      "default_filters": "none",
+      "windows": [
+        "1d",
+        "7d"
+      ],
+      "aliases": [
+        "可归因比例",
+        "归因覆盖"
+      ],
+      "data_source": "synthetic",
+      "cross_table": true,
+      "join_hint": "attrib_1d.principle_id+group_id+ad_id+dt = buy_convert_1d 同键"
+    },
+    {
+      "name": "revisit_uv",
+      "cn": "复访用户数",
+      "level": "P1",
+      "family": "observation",
+      "table": "mid_revisit_1d",
+      "grains": [
+        "game"
+      ],
+      "expr": "sum(revisit_uv)",
+      "windows": [
+        "1d",
+        "7d",
+        "30d"
+      ],
+      "aliases": [
+        "回访 UV",
+        "复访人数"
+      ],
+      "data_source": "synthetic",
+      "additive": false
+    },
+    {
+      "name": "revisit_rate",
+      "cn": "复访率",
+      "level": "P1",
+      "family": "ratio",
+      "table": "mid_revisit_1d",
+      "grains": [
+        "game"
+      ],
+      "expr": "revisit_uv / active_uv",
+      "windows": [
+        "1d",
+        "7d",
+        "30d"
+      ],
+      "aliases": [
+        "回访率"
+      ],
+      "data_source": "synthetic",
+      "cross_table": true,
+      "join_hint": "revisit_1d.game_id+dt = traffic_1d 同键"
+    },
+    {
+      "name": "retention_1d",
+      "cn": "次日留存",
+      "level": "P1",
+      "family": "ratio",
+      "table": "mid_traffic_1d",
+      "grains": [
+        "game"
+      ],
+      "expr": "D+1 活跃 / D 新增",
+      "windows": [
+        "1d",
+        "7d",
+        "30d"
+      ],
+      "aliases": [
+        "次留",
+        "留存率"
+      ],
+      "data_source": "synthetic",
+      "formal": false,
+      "todo": "需明确 D+1 活跃口径是否含自然量"
+    },
+    {
+      "name": "new_uv",
+      "cn": "新增用户数",
+      "level": "P0",
+      "family": "observation",
+      "table": "mid_traffic_1d",
+      "grains": [
+        "game"
+      ],
+      "expr": "sum(new_uv)",
+      "windows": [
+        "1d",
+        "7d",
+        "30d"
+      ],
+      "aliases": [
+        "新增用户",
+        "新增人数",
+        "拉新数",
+        "新客数"
+      ],
+      "data_source": "synthetic",
+      "additive": false
+    },
+    {
+      "name": "base_amt",
+      "cn": "分成基数",
+      "level": "P1",
+      "family": "observation",
+      "table": "mid_policy_base_1d",
+      "grains": [
+        "policy",
+        "principle"
+      ],
+      "expr": "sum(base_share_amt)",
+      "windows": [],
+      "aliases": [
+        "计提基数",
+        "分成基数"
+      ],
+      "data_source": "synthetic"
+    },
+    {
+      "name": "arpu",
+      "cn": "人均收入",
+      "level": "P2",
+      "family": "ratio",
+      "table": "mid_media_monetize_1d",
+      "grains": [
+        "ad_pos",
+        "game"
+      ],
+      "expr": "media_revenue / dau",
+      "windows": [
+        "1d",
+        "7d",
+        "30d"
+      ],
+      "aliases": [
+        "ARPU",
+        "人均贡献"
+      ],
+      "data_source": "synthetic",
+      "assumption": true,
+      "cross_table": true,
+      "join_hint": "media_monetize_1d.game_id+dt = traffic_1d 同键"
+    },
+    {
+      "name": "imp_per_dau",
+      "cn": "人均曝光",
+      "level": "P2",
+      "family": "ratio",
+      "table": "mid_media_monetize_1d",
+      "grains": [
+        "ad_pos",
+        "game"
+      ],
+      "expr": "media_expo_cnt / dau",
+      "windows": [
+        "1d",
+        "7d"
+      ],
+      "aliases": [
+        "人均展示"
+      ],
+      "data_source": "synthetic",
+      "cross_table": true,
+      "join_hint": "media_monetize_1d.game_id+dt = traffic_1d 同键"
+    },
+    {
+      "name": "link_revisit_ratio",
+      "cn": "联动复访占比",
+      "level": "P2",
+      "family": "ratio",
+      "table": "mid_revisit_1d",
+      "grains": [
+        "game"
+      ],
+      "expr": "联动复访 UV / 复访 UV",
+      "windows": [
+        "1d",
+        "7d"
+      ],
+      "aliases": [
+        "联动占比"
+      ],
+      "data_source": "synthetic",
+      "formal": false
+    },
+    {
+      "name": "policy_ratio",
+      "cn": "分成比例",
+      "level": "P2",
+      "family": "observation",
+      "table": "adm_policy_factor_ds",
+      "grains": [
+        "policy"
+      ],
+      "expr": "按 factor_code 阶梯取档（factor_value）",
+      "windows": [],
+      "aliases": [
+        "分成率",
+        "返点"
+      ],
+      "data_source": "synthetic",
+      "formal": false,
+      "restricted": true,
+      "note": "分成条款属商业敏感，需授权"
+    },
+    {
+      "name": "payout_cnt",
+      "cn": "发放笔数",
+      "level": "P2",
+      "family": "observation",
+      "table": "adm_policy_settle_ds",
+      "grains": [
+        "policy",
+        "industry"
+      ],
+      "expr": "sum(payout_cnt)",
+      "windows": [],
+      "aliases": [
+        "单量",
+        "结算笔数"
+      ],
+      "data_source": "synthetic"
+    },
+    {
+      "name": "diff_amt",
+      "cn": "结算差异",
+      "level": "P2",
+      "family": "observation",
+      "table": "mid_settle_detail_1d",
+      "grains": [
+        "policy",
+        "principle"
+      ],
+      "expr": "expect_amt - settle_amt",
+      "windows": [],
+      "aliases": [
+        "对账差",
+        "差额"
+      ],
+      "data_source": "synthetic"
+    },
+    {
+      "name": "industry_cost",
+      "cn": "行业消耗",
+      "level": "P2",
+      "family": "observation",
+      "table": "mid_game_1d",
+      "grains": [
+        "principle",
+        "industry"
+      ],
+      "expr": "sum(ad_cost)",
+      "windows": [
+        "1d",
+        "7d",
+        "30d"
+      ],
+      "aliases": [
+        "行业大盘"
+      ],
+      "data_source": "synthetic"
+    }
+  ],
+  "excluded_tables": [
+    "mid_user_tag_1d",
+    "adm_algo_feature_ds"
+  ]
+}

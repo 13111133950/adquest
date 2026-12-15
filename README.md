@@ -171,29 +171,38 @@ ADQUEST_PORT=8010 ADQUEST_W_VEC=0 uv run adquest-serve   # 换端口 / 显式关
 <details>
 <summary><b>上云（平台一键发布 / 公网链接）</b></summary>
 
-发布沙箱只给一个 HTTP 端口、注入 `PORT`，且没有 ollama。四处配置差异必须处理好：
+2026-12-15 实测发布成功的配置（平台一键发布，沙箱 Python 3.11、单端口、无 ollama）。
+沙箱有四个坑，逐个过：
 
-1. **两套模型配置隔离**：本地默认 ollama + 原有 key（`.env`）；云端在 startCmd 显式设
-   `ADQUEST_EMBED_BACKEND=cloud`，生成 `qwen4-35b-a3b` 与向量 `text-embedding-v4`
-   都走云端，用**小额专用 key** 经环境变量注入覆盖 `.env`（不写进源码、不依赖 `.env` 上传）。
-   `cloud_prep.py` 会拒绝在本地默认配置下运行，防止拿本地 key 建云端缓存。
-2. **启动链现场重建**：`data/`、`build/`、`*.duckdb` 都不入库，发布包里没有。
-   用 `scripts/cloud_prep.py` 一次跑完 `造数 → 入仓 → 语义层 → 云端向量缓存`，
-   顺序不能换（loader 只读连库，必须在 load 之后）。
-3. **端口与公网守卫**：`main()` 同时认 `PORT` 和 `ADQUEST_PORT`；
-   配 `ADQUEST_ACCESS_CODE` 后全站 API 要求访问码（HMAC 签名 cookie），
-   `/api/ask*` 每 IP 每分钟限 `ADQUEST_RATE_LIMIT` 次（默认 20），超出回 429。
+1. **Python 版本**：沙箱 pyenv 只有 3.11，项目曾带 `.python-version=3.12` → 安装阶段直接失败。
+   已删除该文件、`requires-python` 放宽到 `>=3.11`（代码无 3.12 专属语法，本地 3.12 照常跑）。
+2. **产物随包上传，不现场造数**：沙箱把 `build/` 当构建产物排除，且现场跑 `cloud_prep.py`
+   要 21 次云端向量请求、超过 60 秒启动超时。改为本地先跑一次 `cloud_prep.py`，
+   把 `adquest.duckdb` + `build/{schema,whitelist,denylist,vectors_text-embedding-v4_1024}.json`
+   复制进 **`deploy_data/`**（非 build 名，不被排除），startCmd 里 `cp` 回目标位置，秒级启动。
+   `deploy_data/adquest.duckdb` 因 `*.duckdb` 规则不入库，重建用 `scripts/cloud_prep.py` 后重新 cp。
+3. **端口写死 `$PORT` 的值**：平台把端口注入到 Python 进程环境，但**不注入 startCmd 的 shell**——
+   `--port "$PORT"` 会展开成空串。分配的端口固定是 `3000`，startCmd 直接写 `--host 0.0.0.0 --port 3000`，
+   绕开 `main()` 内部的 PORT 逻辑。
+4. **两套模型配置**：本地默认 ollama + `.env` 原有 key；云端在 startCmd 设
+   `ADQUEST_EMBED_BACKEND=cloud` + 小额专用 key，生成与向量都走云端。
 
-`startCmd` 形态（密钥/访问码由发布配置注入）：
+`installCmd`：`pip install -e '.[service]'`（确保 fastapi/uvicorn 装上）。
+
+`startCmd` 形态（密钥由发布配置注入）：
 
 ```bash
-ADQUEST_EMBED_BACKEND=cloud DASHSCOPE_API_KEY=... ADQUEST_ACCESS_CODE=... \
-  python scripts/cloud_prep.py && \
-  python -m adquest.service.app
-# 服务自动 bind 0.0.0.0:$PORT；云端向量模型自动取 text-embedding-v4
+mkdir -p build && cp deploy_data/*.json build/ && cp deploy_data/adquest.duckdb . && \
+export ADQUEST_EMBED_BACKEND=cloud DASHSCOPE_API_KEY=... && \
+python -m uvicorn adquest.service.app:app --host 0.0.0.0 --port 3000 --workers 1
 ```
 
-`/api/health` 仍只报 key「配没配」、不回显；`retrieval` 段会明说 `embed_backend: cloud`。
+**访问控制**：当前按用户决定**公网裸奔**——不设 `ADQUEST_ACCESS_CODE`，守卫整体关闭，
+连 IP 限流也一起关闭，谁拿到链接都能问、额度无硬上限。要上锁只需在 startCmd 加
+`ADQUEST_ACCESS_CODE=...`，会自动启用访问码 + 每 IP 每分钟 `ADQUEST_RATE_LIMIT` 次限流。
+
+`/api/health` 只报 key「配没配」、不回显；验收时 `retrieval` 段应为
+`embed_backend: cloud` / `embed_model: text-embedding-v4` / `mode: hybrid`。
 
 </details>
 
