@@ -108,28 +108,9 @@
     display:flex;gap:12px;flex-wrap:wrap}
   .hide{display:none}
   .err{color:var(--bad);font-size:13.5px}
-  /* 访问码遮罩：只挡内容层，页面骨架照常渲染 */
-  #gate{position:fixed;inset:0;background:rgba(245,246,248,.96);z-index:99;
-    display:flex;align-items:center;justify-content:center}
-  #gate .box{background:var(--card);border:1px solid var(--line);border-radius:14px;
-    padding:28px 30px;max-width:380px;width:calc(100% - 40px);box-shadow:0 4px 20px rgba(16,24,40,.08)}
-  #gate h2{margin:0 0 6px;font-size:18px}
-  #gate p{margin:0 0 16px;color:var(--muted);font-size:13px}
-  #gate input{width:100%;padding:10px 12px;border:1px solid var(--line);border-radius:9px;
-    font:inherit;margin-bottom:12px}
-  #gate button{width:100%}
 </style>
 </head>
 <body>
-<div id="gate" class="hide">
-  <div class="box">
-    <h2>游戏广告百晓生</h2>
-    <p>这是共享演示实例，请输入访问码后使用。</p>
-    <input id="gateCode" type="password" placeholder="访问码" autocomplete="off" />
-    <div id="gateErr" class="err"></div>
-    <button id="gateGo">进入</button>
-  </div>
-</div>
 <div class="wrap">
   <header>
     <h1>游戏广告百晓生 <small>用一句话问游戏广告的数</small></h1>
@@ -419,7 +400,6 @@ async function ask(question){
       const t = await resp.text();
       let msg = esc(t);
       try{ const j = JSON.parse(t); msg = esc(j.why || t); }catch(e){}
-      if(resp.status === 401) msg += "（访问码已过期，请刷新页面重新输入）";
       $("#out").innerHTML = `<div class="card"><p class="err">请求失败 ${resp.status}：${msg}</p></div>`;
       return;
     }
@@ -462,35 +442,8 @@ $("#go").onclick = () => ask($("#q").value);
 $("#q").addEventListener("keydown", (e) => {
   if((e.metaKey || e.ctrlKey) && e.key === "Enter") ask($("#q").value);
 });
-/* ---------- 访问码守卫 ---------- */
-async function boot(){
-  try{
-    const r = await fetch("/api/guard"); const g = await r.json();
-    if(g.locked && !g.unlocked){
-      $("#gate").classList.remove("hide");
-      $("#gateGo").onclick = unlock;
-      $("#gateCode").addEventListener("keydown",(e)=>{ if(e.key==="Enter") unlock(); });
-      $("#gateCode").focus();
-      return; // 未解锁不拉数据，避免一堆 401
-    }
-  }catch(e){ /* 守卫探测失败时按公开实例处理，后续请求会给出明确错误 */ }
-  health(); examples();
-}
-async function unlock(){
-  const code = $("#gateCode").value.trim();
-  if(!code){ $("#gateErr").textContent = "请输入访问码"; return; }
-  $("#gateGo").disabled = true; $("#gateErr").textContent = "";
-  try{
-    const r = await fetch("/api/unlock",{method:"POST",headers:{"Content-Type":"application/json"},
-      body:JSON.stringify({code})});
-    const d = await r.json();
-    if(!r.ok || !d.ok){ $("#gateErr").textContent = d.why || "访问码不对"; return; }
-    $("#gate").classList.add("hide");
-    health(); examples();
-  }catch(e){ $("#gateErr").textContent = "网络错误，请重试"; }
-  finally{ $("#gateGo").disabled = false; }
-}
-boot();
+/* ---------- 启动：公开实例，直接拉数据（无访问码）---------- */
+health(); examples();
 </script>
 </body>
 </html>
