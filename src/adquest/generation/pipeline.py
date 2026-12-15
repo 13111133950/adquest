@@ -370,6 +370,11 @@ def ask(
             ans.decision = "refuse"
             if not ans.reason:
                 ans.reason = "模型判定无法回答"
+            # 对账式质疑：业务方 2026-12-15 拍板「给不了」——BI 侧数据不在本层。
+            # 不许模型把理由写成「请提供 principle_id」：那是让业务方替系统补输入。
+            ext = refuse.external_dispute_advice(question, schema)
+            if ext is not None:
+                ans.reason, ans.suggest = ext
             if rd > 0:
                 ans.refused_after_repair = True
                 ans.reason = f"[修复 {rd} 轮后转拒答] {ans.reason}"

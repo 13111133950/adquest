@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import re
 
+from . import clarify
 from .select import blocked_advice, grain_cn
 
 # 结构不可达：键/基数不成立，换写法也出不来
@@ -138,3 +139,29 @@ def from_violations(violations, sel=None, schema=None) -> tuple[str, list[str]] 
     reason = f"{_LEAD[kind]}：{body}" if body else _LEAD[kind]
     left_right = [(str(a or ""), str(b or "")) for a, b in pairs]
     return reason, _suggest(schema or {}, codes, left_right, sel)
+
+
+# 对账式质疑（2026-12-15 业务方拍板：拒答，不是反问）。
+# 「和 BI 跟我说的不一致」——BI 侧的数与口径都不在本层，问清对哪个数也核不了，
+# 属「给不了」。话术必须自己说清这一点，**不许**让模型回「请提供 principle_id」：
+# 那是把系统视角的要求推给业务方，业务方只会说「g1 那个包」，不知道 ID 是什么（坑 55）。
+_EXTERNAL_REASON = (
+    "本层只有投放侧的数据，BI 那边的数与口径不在这里，没法核对差异；"
+    "可以按本层口径重算一版供你对照，归因窗口与分母口径会一并标出"
+)
+_EXTERNAL_SUGGEST = (
+    "最近7天投放消耗是多少",
+    "最近7天买变比 ROI 是多少",
+    "最近7天合计 LTV 是多少",
+)
+
+
+def external_dispute_advice(q: str, schema: dict) -> tuple[str, list[str]] | None:
+    """对账式质疑命中时，返回**固定**拒答话术 + 三条可算的替代问法。
+
+    只给「本层能算」的三件套：反问一个本层算不出的口径，等于把问题原样退回。
+    判据在 `clarify.is_external_dispute`（只此一份），两处不会各自漂移。
+    """
+    if not clarify.is_external_dispute(q, schema or {}):
+        return None
+    return _EXTERNAL_REASON, list(_EXTERNAL_SUGGEST)

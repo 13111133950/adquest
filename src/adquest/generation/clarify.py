@@ -65,6 +65,12 @@ _BARE_QTY = "量"
 # 排名/最值：自带比较口径，此时「量」只是占位，反问收益低于直接拒答或按要求排名（见模块头 2）。
 _RANK_RE = re.compile(r"最[大小高低多少强弱长短快慢好坏]|排名|排行|前十|前\d+|top", re.I)
 
+# 趋势词：「掉了吗 / 降了 / 涨了」问的是**变化**，光给一个绝对值答不了。
+# r49「昨天量掉了吗」业务方 2026-12-15 拍板：反问「量指哪个」，默认跟前天比——
+# 不是默认给「曝光量」的昨天数（那样答不出「掉没掉」）。
+# 收紧到「变化动词 + 了/吗」，不认孤立的「比」（占比 / 买变比里太常见）。
+_TREND_RE = re.compile(r"(掉|降|涨|跌|升|减少|增加|下滑|上升|下降)[了吗]|掉了多少|涨了多少")
+
 # 「量」在业务口语里指哪几个口径。**顺序就是业务口语的常见度**，用来给选项排序：
 # 「昨天跑的量咋样」里排在前面的应该是消耗 / 曝光，而不是检索碰巧先召回的「新增用户数」。
 _QTY_CANON = ("投放消耗", "曝光量", "点击量", "激活量")
@@ -279,42 +285,24 @@ def _hit_followup(q: str, schema: dict) -> Hit | None:
     )
 
 
-# 对账式质疑（2026-12-15 业务方原话触发）。
-# 「和 bi 跟我说的不一致」改之前落到 **refuse**，回的是「请提供 principle_id / industry_id /
-# 归因窗口」——业务方只会说「g1 那个包」，要他报 ID 等于把「你没说清」说成「我给不了」，
-# 与 5g 那五条承接型追问是同一种降级（坑 46）。
-# 正确出口是反问：对的是哪个数；默认重算并**附口径说明**——跟 BI 对不上，
-# 差异多半落在归因窗口与分母口径两处，而不是数算错。
-_DISPUTE_RE = re.compile(r"(跟|和|与|比)[^，。；]{0,12}(不一致|对不上|不一样|不符|不匹配)")
-_DISPUTE_OPTIONS = ("投放消耗", "买变比 / ROI", "合计 LTV")
+# 对账式质疑的**判据**留在这里，**出口**在 refuse.py（2026-12-15 业务方拍板）。
+# 曾经把它判成反问（「对的是哪个数？」），业务方否了：BI 侧的数根本不在本层，
+# 问清对哪个也核不了——这不是「没说清」，是「给不了」，正确出口是拒答 + 替代口径。
+# 判据只留一份：refuse.external_dispute_advice 调 is_external_dispute，两处不会各写一遍正则。
+EXTERNAL_DISPUTE_RE = re.compile(r"(跟|和|与|比)[^，。；]{0,12}(不一致|对不上|不一样|不符|不匹配)")
 
 
-def _hit_dispute(q: str, schema: dict) -> Hit | None:
-    """对账式质疑：拿外面的数来对，但没说对哪个（「和 bi 跟我说的不一致」）。
+def is_external_dispute(q: str, schema: dict) -> bool:
+    """是不是「拿外面的数来对账」：带对照方、没点名本层指标、句子短。
 
-    先抹掉已点名的指标：「这周消耗和上周不一致」是完整句——它说清了对账的是消耗，
-    反问它等于打断一个说清楚了的人（同 `_hit_followup` 的判据）。
-    也刻意不认孤立的「不一致」：得带「跟 / 和 / 与 / 比」这个对照方，
-    否则「哪些包的数据不一致」这种要清单的完整问句会被反问掉。
+    带对照方是为了不认孤立的「不一致」（「哪些包的数据不一致」是要清单）；
+    先抹掉已点名指标是为了不误伤「这周消耗和上周不一致」——那句话在本层能重算，
+    不是要 BI 的数。两个反例都在 `test_refuse` 里守着。
     """
-    sq = re.sub(r"\s+", "", q)
-    if len(sq) > _FOLLOW_MAX:
-        return None
-    if not _DISPUTE_RE.search(sq):
-        return None
-    if _strip_declared_names(sq, schema) != sq:
-        return None
-    have = {m.get("cn", "") for m in schema.get("metrics") or []}
-    opts = tuple(c for c in _DISPUTE_OPTIONS if c in have) or _DISPUTE_OPTIONS
-    return Hit(
-        slot="dispute",
-        word=sq[:10],
-        ask="这句是拿外面的数来对账——对的是哪个数？我按本层口径重算，并附口径说明",
-        default="默认按投放消耗、最近 7 天重算，并列出归因窗口与分母口径"
-                "（跟 BI 对不上，差异多半在这两处，不是数算错）",
-        options=opts,
-        accept="投放消耗",
-    )
+    sq = re.sub(r"\s+", "", q or "")
+    if len(sq) > _FOLLOW_MAX or not EXTERNAL_DISPUTE_RE.search(sq):
+        return False
+    return _strip_declared_names(sq, schema) == sq
 
 
 def _hit_jargon(q: str, schema: dict) -> Hit | None:
@@ -376,7 +364,7 @@ def _hit_window(q: str, window: dict) -> Hit | None:
     )
 
 
-def _hit_metric(q: str, sel: Selection | None, schema: dict) -> Hit | None:
+def _hit_metric(q: str, sel: Selection | None, schema: dict, window: dict | None = None) -> Hit | None:
     if _RANK_RE.search(q):
         return None
     stripped = _strip_declared_names(q, schema)
@@ -388,15 +376,29 @@ def _hit_metric(q: str, sel: Selection | None, schema: dict) -> Hit | None:
     opts = _metric_options(sel, schema)
     if not opts:
         return None  # 连候选都没有，问出来也是空问题
+    # 趋势问法 + 单日窗口：默认口径必须带「跟前天比」，且 accept 要真能触发 compare_window。
+    # 否则卡上写「默认按曝光量给」、业务方点了「就按默认」拿到的却是昨天的绝对值——
+    # 「掉了吗」问的是变化，绝对值答不了（r49，2026-12-15 业务方拍板）。
+    trend = bool(_TREND_RE.search(q)) and bool(window) and int(window.get("days") or 0) == 1
+    if trend:
+        default = (f"「{word}」默认按「{opts[0]}」给，并跟前天比"
+                   f"（本期 {window['start']} vs 上期前一天，看变化率）")
+        # accept 不写「跟前天比」：resolve_window 的相对单日把「前天」优先于「昨天」，
+        # 补进去会把本期偷换成前天（20261210）、上期再退一天，SQL 变 dt 颠倒被 R6 拦。
+        # 「跟前一天比」同样命中 _COMPARE_RE（跟…比），但不含「前天」字面，本期仍是昨天。
+        accept = f"{opts[0]}，跟前一天比"
+    else:
+        # 默认只给**一个**口径：旧版把前两个拼成「投放消耗+曝光量」，
+        # 那是两个不同量纲的数相加，业务方照着念会得到一个没意义的和。
+        default = f"「{word}」默认按「{opts[0]}」给（要别的说一声）"
+        accept = opts[0]
     return Hit(
         slot="metric",
         word=word,
         ask=f"「{word}」指哪个：{'、'.join(opts)}？",
-        # 默认只给**一个**口径：旧版把前两个拼成「投放消耗+曝光量」，
-        # 那是两个不同量纲的数相加，业务方照着念会得到一个没意义的和。
-        default=f"「{word}」默认按「{opts[0]}」给（要别的说一声）",
+        default=default,
         options=opts,
-        accept=opts[0],
+        accept=accept,
     )
 
 
@@ -464,8 +466,8 @@ def detect(question: str, sel: Selection | None, schema: dict, window: dict) -> 
     q = (question or "").strip()
     if not q:
         return Clarify()
-    hits = [h for h in (_hit_window(q, window), _hit_dispute(q, schema),
+    hits = [h for h in (_hit_window(q, window),
                         _hit_followup(q, schema), _hit_jargon(q, schema),
-                        _hit_referent(q), _hit_metric(q, sel, schema),
+                        _hit_referent(q), _hit_metric(q, sel, schema, window),
                         _hit_entity(q), _hit_measure(q, schema)) if askable(h)]
     return Clarify(hits=hits)

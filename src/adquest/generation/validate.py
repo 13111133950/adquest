@@ -301,9 +301,15 @@ def check_sql(sql: str, schema: dict, whitelist: dict | None = None, denylist: d
         literals = DATE8_RE.findall(sql)
         if not literals:
             out.violations.append(Violation("R6_DT", "dt 条件里没有 8 位 yyyyMMdd 字面量"))
-        elif len(literals) >= 2 and literals[0] > literals[1]:
-            # 起止写反的后果是「静默空结果」：不报错，只是没数，最容易被当成数据缺失
-            out.violations.append(Violation("R6_DT", f"dt 起止颠倒：{literals[0]} > {literals[1]}"))
+        # 起止颠倒只看 `dt between X and Y` 的两个捕获组，**不取全文前两个日期**。
+        # 对比类 SQL 用 `sum(case when dt='本期' … else '上期' …)`，全文前两个是本期/上期（天然逆序），
+        # 而真正的 where 是 `dt between '上期' and '本期'`（正序）。取全文前两个会把合法的对比
+        # 误判成颠倒（r49「昨天量掉了吗」点默认后实测撞上，2026-12-15）。
+        # 单日 `dt =` 没有起止概念，不参与这项检查。
+        for m in DT_LITERAL_RE.finditer(sql):
+            lo, hi = m.group(1), m.group(2)
+            if lo and hi and lo > hi:
+                out.violations.append(Violation("R6_DT", f"dt 起止颠倒：{lo} > {hi}"))
         # 逐个数「跟着 dt 的字面量」：少一位/多一位都不报错，只是范围错
         dt_vals: list[str] = []
         for m in DT_LITERAL_RE.finditer(sql):

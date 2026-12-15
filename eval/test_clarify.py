@@ -50,13 +50,10 @@ CASES: list[tuple[str, str, list[str]]] = [
     ("P1 承接：那前天呢", "那前天呢", ["followup"]),
     ("P2 行话：打不正（ROI 还是成本）", "打不正", ["jargon"]),
     ("P4 指代：老链路（哪条链路）", "老链路", ["referent"]),
-    # ---- 该问：对账式质疑（2026-12-15 业务方第 11 条原话）----
-    # 改之前落到 refuse，回「请提供 principle_id」——业务方只会说「g1 那个包」，
-    # 要他报 ID 等于把「你没说清」说成「我给不了」。
-    ("对账：和 bi 跟我说的不一致（对的是哪个数）", "和bi跟我说的不一致", ["dispute"]),
-    ("对账：跟后台报表对不上", "跟后台报表对不上", ["dispute"]),
-    # ---- 不该问：对账族的反例 ----
-    ("对账反例：已经说清楚对的是消耗", "这周消耗和上周不一致", []),
+    # 对账式质疑（「和bi跟我说的不一致」）2026-12-15 业务方拍板走**拒答**：
+    # BI 侧数据不在本层，问清对哪个数也核不了。判据与正反例移到 test_refuse.py，
+    # 这里只留一条「不许反问」的守卫，防止有人把它改回 clarify。
+    ("对账不走反问：和bi跟我说的不一致", "和bi跟我说的不一致", []),
     ("对账反例：要清单的完整问句，不是对账", "哪些包的数据不一致", ["entity"]),
     # ---- 不该问 ----
     ("「花了多少」在业务口语里就是消耗，不是「量」", "昨天花了多少", []),
@@ -263,6 +260,24 @@ def _quality_guard() -> tuple[int, int]:
         d = _detect(q)
         cases.append((f"「{q}」必须给默认口径", q, bool(d.assume())))
         cases.append((f"「{q}」选项 ≥2", q, all(len(h.options) >= 2 for h in d.hits)))
+
+    # r49「昨天量掉了吗」：业务方 2026-12-15 拍板「反问量指哪个 + 默认跟前天比」。
+    # 「掉了吗」问的是变化，只给昨天的绝对值答不了——所以要验两件事：
+    # ① default 里写明跟前天比（卡上承诺）；② accept 补进去真触发 compare_window（按钮兑现）。
+    # 原来 accept 只有「曝光量」，compare 返回 None，卡上写「默认给曝光量」却答不出「掉没掉」。
+    d = _detect("昨天量掉了吗")
+    cases.append(("r49 默认口径写明跟前天比", "r49",
+                  "前天" in "".join(d.assume())))
+    if d.hits and d.hits[0].accept:
+        back = f"昨天量掉了吗；{d.hits[0].accept}"
+        start, end, days, _ = timewin.resolve_window(back, AS_OF)
+        cp = timewin.compare_window(back, start, end, days)
+        # 本期必须是昨天、上期是前一天。只验 compare 非空不够：
+        # accept 写「跟前天比」时 compare 也非空，但本期被偷换成前天，SQL 会 dt 颠倒被 R6 拦。
+        yesterday = timewin.shift(AS_OF, -1)
+        cases.append(("r49 就按默认补进去仍是昨天 vs 前天两段", "r49",
+                      bool(cp) and start == yesterday and end == yesterday
+                      and cp.get("prev_end") == timewin.shift(yesterday, -1)))
 
     fails = 0
     for desc, tag, ok in cases:

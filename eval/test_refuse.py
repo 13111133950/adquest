@@ -18,7 +18,9 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 
-from adquest.generation.refuse import CONVERTIBLE, from_violations  # noqa: E402
+from adquest.generation.refuse import (  # noqa: E402
+    CONVERTIBLE, external_dispute_advice, from_violations,
+)
 from adquest.generation.validate import Violation  # noqa: E402
 from adquest.retrieval import load_schema  # noqa: E402
 
@@ -182,11 +184,23 @@ def main() -> int:
         fails += 1
         print(f"✗ CONVERTIBLE 变了：{sorted(CONVERTIBLE)} —— 加规则前先补这里的正反例")
 
+    # 对账式质疑（2026-12-15 业务方拍板：拒答，不是反问）。三个方向都钉住：
+    ext = external_dispute_advice("和bi跟我说的不一致", SCHEMA)
+    if (ext is None or "BI" not in ext[0] or "principle_id" in ext[0]
+            or len(ext[1]) != 3):
+        fails += 1
+        print(f"✗ 对账：应给固定拒答话术 + 三条本层可算的替代问法，实得 {ext}")
+    for bad_q in ("这周消耗和上周不一致", "哪些包的数据不一致"):
+        if external_dispute_advice(bad_q, SCHEMA) is not None:
+            fails += 1
+            print(f"✗ 对账反例「{bad_q}」：前者点名了消耗可重算、后者是要清单，都不该走拒答话术")
+    n_dispute = 3
+
     n_pipe = 2
     fails += _pipeline_checks()
 
-    total = len(CASES) + 2 + n_pipe
-    print(f"\n拒答话术自测：{total} 条（单元 {len(CASES)} + 退化 2 + 管道 {n_pipe}）→ "
+    total = len(CASES) + 2 + n_pipe + n_dispute
+    print(f"\n拒答话术自测：{total} 条（单元 {len(CASES)} + 退化 2 + 管道 {n_pipe} + 对账 {n_dispute}）→ "
           f"{'全部符合预期' if fails == 0 else f'{fails} 条不符合预期'}")
     return 1 if fails else 0
 

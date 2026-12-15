@@ -101,6 +101,32 @@ def main() -> int:
             print(f"✗ R19 {desc}：期望 {'放行' if want else '拦下'}，实得 {got.errors()}")
     print(f"R19 窗口越界：{len(r19) - r19fail}/{len(r19)} 条符合预期")
     fails += r19fail
+
+    # 第四段：R6 起止颠倒只该看 `dt between` 的捕获组，不该取全文前两个 8 位日期。
+    # 对比类 SQL 用 `case when dt='本期' … dt='上期' … where dt between '上期' and '本期'`：
+    # 全文前两个是本期/上期（逆序），between 本身是正序。旧实现把这种合法对比误判成颠倒
+    # （r49「昨天量掉了吗」点默认后实测撞上，2026-12-15）。正反都要测：不能修完变成放行一切。
+    r6 = [
+        ("对比 SQL：case when 本期在前、where between 上期..本期",
+         "select sum(case when dt = '20261211' then ad_expo_cnt else 0 end) as cur,"
+         " sum(case when dt = '20261210' then ad_expo_cnt else 0 end) as prev"
+         " from adadm.mid_buy_convert_1d where dt between '20261210' and '20261211'", True),
+        ("真颠倒：between 20261212..20261211",
+         "select sum(ad_cost) from adadm.mid_buy_convert_1d where dt between '20261212' and '20261211'", False),
+        ("单日 between 起止相等不算颠倒",
+         "select sum(ad_cost) from adadm.mid_buy_convert_1d where dt between '20261211' and '20261211'", True),
+        ("反例护栏：case when 乱序不能掩盖 where 的真颠倒",
+         "select sum(case when dt = '20261210' then ad_expo_cnt else 0 end)"
+         " from adadm.mid_buy_convert_1d where dt between '20261212' and '20261211'", False),
+    ]
+    r6fail = 0
+    for desc, sql, want in r6:
+        got = check_sql(sql, schema)
+        if got.ok is not want:
+            r6fail += 1
+            print(f"✗ R6 {desc}：期望 {'放行' if want else '拦下'}，实得 {got.errors()}")
+    print(f"R6 对比 SQL 起止：{len(r6) - r6fail}/{len(r6)} 条符合预期")
+    fails += r6fail
     return 1 if fails else 0
 
 
