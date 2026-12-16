@@ -50,7 +50,8 @@ from . import guard
 from ..generation import llm, pipeline, timewin
 from ..retrieval import build_units, corpus_text, load_schema
 from ..retrieval.embedding import (
-    EMBED_BACKEND, OLLAMA_BASE, active_embed_model, api_key,
+    EMBED_BACKEND, OLLAMA_BASE, active_embed_model, api_key, effective_backend,
+    siliconflow_api_key,
 )
 from ..retrieval.hybrid import HybridSearcher, load_or_build_vectors
 
@@ -119,12 +120,15 @@ def _jsonable(v: Any) -> Any:
 def _vectors_live(timeout: float = 1.5) -> bool:
     """向量后端可不可用。不可用就退化纯 BM25，并在 /health 与页面上明说。
 
-    cloud 后端只要有 key 就认为可用（真正的连通性在建索引时验证，失败会回退）；
+    siliconflow / cloud 后端只要有 key 就认为可用（真正的连通性在建索引时验证，失败会回退）；
     ollama 后端要真探活。不静默退化的理由：混合检索 vs 纯 BM25 是
     0.991 vs 0.955 的召回差（阶段 2），一次「查不到想要的表」若被当成模型不行，
     后面的判断就全错了。
     """
-    if EMBED_BACKEND == "cloud":
+    backend = effective_backend()
+    if backend == "siliconflow":
+        return bool(siliconflow_api_key())
+    if backend == "cloud":
         return bool(api_key())
     try:
         with urllib.request.urlopen(f"{OLLAMA_BASE}/api/tags", timeout=timeout) as r:
@@ -154,8 +158,14 @@ def _degrade_reason() -> str:
     """为什么退化成纯 BM25。**分开说**：变量显式关的，别甩锅给后端没起。"""
     if w_vec_target() <= 0:
         return "ADQUEST_W_VEC=0，按键配置关闭向量召回"
-    if EMBED_BACKEND == "cloud":
+    backend = effective_backend()
+    if backend == "siliconflow":
+        return "缺 SILICONFLOW_API_KEY，硅基流动 bge 向量召回关闭"
+    if backend == "cloud":
         return "缺 DASHSCOPE_API_KEY，云端向量召回关闭"
+    if EMBED_BACKEND == "siliconflow":
+        return (f"缺 SILICONFLOW_API_KEY（bge 未启用，已退回本地 ollama），"
+                f"且未连上 ollama（{OLLAMA_BASE}），向量召回关闭")
     return f"未连上 ollama（{OLLAMA_BASE}），向量召回关闭"
 
 
@@ -300,7 +310,7 @@ def health() -> JSONResponse:
             "mode": "hybrid" if rt["vectors_live"] else "bm25-only",
             "w_vec": rt["w_vec"],
             "embed_model": active_embed_model(),
-            "embed_backend": EMBED_BACKEND,
+            "embed_backend": effective_backend(),
             "why": "" if rt["vectors_live"] else _degrade_reason(),
         },
         "uptime_s": int(time.time() - _STARTED),

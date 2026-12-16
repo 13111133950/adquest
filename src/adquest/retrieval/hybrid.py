@@ -1,4 +1,4 @@
-"""混合检索：BM25 + 向量 → RRF 融合 →（可选）gte-rerank-v2 精排。
+"""混合检索：BM25 + 向量 → RRF 融合 →（可选）bge-reranker-v2-m3 精排。
 
 为什么用 RRF 而不是分数加权：
   BM25 分数无界、余弦在 [-1,1]，直接加权需要归一化，而归一化参数会随查询漂移。
@@ -7,7 +7,7 @@
 三档（对应阶段 2 的三组对照数）：
   1. bm25       —— 零模型基线
   2. hybrid     —— BM25 + 向量，RRF 融合
-  3. hybrid+rr  —— 再叠 gte-rerank-v2 精排（只在缺口仍大时开，多一个外部依赖）
+  3. hybrid+rr  —— 再叠 bge-reranker-v2-m3 精排（只在缺口仍大时开，多一个外部依赖）
 
 向量缓存文件名带模型名与维度：换模型必然换文件，符合 no_mixed_vectors 纪律。
 """
@@ -20,7 +20,7 @@ import os
 from pathlib import Path
 
 from .bm25 import BM25
-from .embedding import EMBED_DIM, active_embed_model, dashscope_rerank, embed
+from .embedding import EMBED_DIM, active_embed_model, embed, rerank as rerank_docs
 
 ROOT = Path(__file__).resolve().parents[3]
 
@@ -119,7 +119,7 @@ class HybridSearcher:
         if rerank and ranked:
             docs = [self.texts[i] for i, _ in ranked]
             try:
-                rr = dashscope_rerank(query, docs, top_n=len(docs))
+                rr = rerank_docs(query, docs, top_n=len(docs))
                 # rerank 只改顺序，分数用它自己的，便于观察相关度分布
                 return [(ranked[i][0], score) for i, score in rr]
             except SystemExit as e:

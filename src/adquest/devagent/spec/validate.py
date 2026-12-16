@@ -1,0 +1,366 @@
+#!/usr/bin/env python
+# -*- coding: utf-8 -*-
+"""任务规格 spec.json 校验器（阶段 1）。
+
+判据先行：规格契约不冻结，后面每个 Agent 都会把歧义往下传；而「冻结」不能只是一句话——
+本文件把 spec.schema.json 的字段约束 + 与语义层 / 任务集的对照写成可执行断言，
+任一条不满足即拒绝推进（validate_spec 返回非空错误列表）：
+
+  1. 字段齐全且无多余字段（required / additionalProperties: false）
+  2. 表名命名合规（mid_/adm_/dim_ 前缀 + _1d/_ds/_df 后缀）且与目标层一致
+  3. 引用的上游表必须存在于 semantic/tables.yaml
+  4. 指标引用只允许 semantic/metrics.yaml 的 31 个名字；C 类新增指标必须标 new: true
+  5. refresh_range 形状合法（full / last_n / range）且与任务集缺省规则一致
+  6. restricted_columns 只能列真 real 的 restricted 列（PII 永不允许出现）
+  7. 与 eval/tasks.yaml 对照：task_id 存在、raw 原文一致、目标表 / 粒度 / 回刷一致
+  8. mapping（原话 → 语义层）里的 target 必须能在语义层查到
+
+用法：python -m adquest.devagent.spec.validate <spec.json> [...]
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import re
+import sys
+from pathlib import Path
+
+import yaml
+
+ROOT = Path(__file__).resolve().parents[4]
+SEMANTIC = ROOT / "semantic"
+TASKS = Path(__file__).resolve().parents[1] / "eval" / "tasks.yaml"
+
+SCHEMA_VERSION = "1"
+TASK_ID_RE = re.compile(r"^[A-D][1-5]$")
+TABLE_RE = re.compile(r"^(mid|adm|dim)_[a-z0-9_]+(_1d|_ds|_df)$")
+LAYERS = {"mid", "adm", "dim"}
+DT_RE = re.compile(r"^\d{8}$")
+
+TOP_KEYS = {
+    "schema_version", "task_id", "raw", "target", "partition", "source_tables",
+    "joins", "metrics", "output_columns", "refresh_range", "restricted_columns",
+    "acceptance", "mapping",
+}
+REQUIRED_TOP = {"schema_version", "task_id", "raw", "target", "refresh_range", "acceptance"}
+
+
+def load_semantics() -> dict:
+    """从 semantic/{tables,metrics}.yaml 建校验所需的索引（每次现读，保持单一真相源）。"""
+    t = yaml.safe_load((SEMANTIC / "tables.yaml").read_text(encoding="utf-8"))
+    m = yaml.safe_load((SEMANTIC / "metrics.yaml").read_text(encoding="utf-8"))
+    tables = {}
+    query_cols, restricted_cols, pii_cols = set(), set(), set()
+    field_type = {}
+    field_cn = {}
+    for tab in t["tables"]:
+        tables[tab["name"]] = tab
+        for c in tab["columns"]:
+            n = c["n"]
+            field_type[(tab["name"], n)] = c.get("type", "")
+            field_type.setdefault(n, c.get("type", ""))
+            field_cn[n] = c.get("cn", "")
+            lv = c.get("exposure", "query")
+            (restricted_cols if lv == "restricted" else pii_cols if lv == "pii" else query_cols).add(n)
+    metrics = {x["name"]: x for x in m["metrics"]}
+    return {
+        "tables": tables,
+        "metrics": metrics,
+        "query_cols": query_cols,
+        "restricted_cols": restricted_cols,
+        "pii_cols": pii_cols,
+        "field_type": field_type,
+        "field_cn": field_cn,
+    }
+
+
+def load_tasks() -> dict:
+    """tasks.yaml 的 entries 以 id 为键（缺失时返回空，便于独立校验单份 spec）。"""
+    path = TASKS
+    if not path.exists():
+        return {}
+    data = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+    return {e["id"]: e for e in data.get("entries", [])}
+
+
+def _is_nonempty_str(v) -> bool:
+    return isinstance(v, str) and bool(v.strip())
+
+
+def _refresh_of_task(entry: dict) -> dict | None:
+    rr = entry.get("refresh_range")
+    if rr == "full":
+        return {"mode": "full"}
+    if isinstance(rr, dict):
+        return dict(rr)
+    return None
+
+
+def validate_spec(spec, *, sem: dict | None = None, tasks: dict | None = None) -> list[str]:
+    """返回错误列表，空表示通过。"""
+    if not isinstance(spec, dict):
+        return ["spec 不是 JSON 对象"]
+    sem = sem or load_semantics()
+    tasks = tasks if tasks is not None else load_tasks()
+    errs: list[str] = []
+
+    # ---- 顶层字段 ----
+    extra = set(spec) - TOP_KEYS
+    if extra:
+        errs.append(f"顶层出现未定义字段：{sorted(extra)}")
+    missing = REQUIRED_TOP - set(spec)
+    if missing:
+        errs.append(f"缺必填字段：{sorted(missing)}")
+        return errs  # 缺核心字段后面对照无意义
+
+    if spec.get("schema_version") != SCHEMA_VERSION:
+        errs.append(f"schema_version 必须为 '1'，得到 {spec.get('schema_version')!r}")
+
+    tid = spec.get("task_id")
+    if not isinstance(tid, str) or not TASK_ID_RE.match(tid):
+        errs.append(f"task_id 不合规：{tid!r}（应匹配 ^[A-D][1-5]$）")
+        tid = None
+
+    # ---- raw ----
+    raw = spec.get("raw")
+    if not isinstance(raw, dict):
+        errs.append("raw 必须是对象")
+    else:
+        if set(raw) - {"business_ask", "source"}:
+            errs.append(f"raw 出现未定义字段：{sorted(set(raw) - {'business_ask', 'source'})}")
+        for k in ("business_ask", "source"):
+            if not _is_nonempty_str(raw.get(k)):
+                errs.append(f"raw.{k} 必须是非空字符串")
+
+    # ---- target ----
+    target = spec.get("target")
+    layer = None
+    if not isinstance(target, dict):
+        errs.append("target 必须是对象")
+    else:
+        if set(target) - {"layer", "table", "grain"}:
+            errs.append(f"target 出现未定义字段：{sorted(set(target) - {'layer', 'table', 'grain'})}")
+        layer = target.get("layer")
+        table = target.get("table")
+        if layer not in LAYERS:
+            errs.append(f"target.layer 非法：{layer!r}（应 {'/'.join(sorted(LAYERS))}）")
+        if not isinstance(table, str) or not TABLE_RE.match(table):
+            errs.append(f"target.table 命名不合规：{table!r}（应 (mid|adm|dim)_xxx_1d|_ds|_df）")
+        elif layer in LAYERS and not table.startswith(layer + "_"):
+            errs.append(f"target.table 前缀与层不一致：layer={layer} table={table}")
+        if not _is_nonempty_str(target.get("grain")):
+            errs.append("target.grain 必须是非空字符串")
+
+    # ---- partition ----
+    part = spec.get("partition")
+    if part is not None:
+        if not isinstance(part, dict):
+            errs.append("partition 必须是对象")
+        else:
+            if set(part) - {"column", "format"}:
+                errs.append(f"partition 出现未定义字段：{sorted(set(part) - {'column', 'format'})}")
+            if part.get("column") != "dt":
+                errs.append(f"partition.column 必须是 dt，得到 {part.get('column')!r}")
+            if part.get("format") != "yyyyMMdd":
+                errs.append(f"partition.format 必须是 yyyyMMdd，得到 {part.get('format')!r}")
+
+    # ---- source_tables ----
+    st = spec.get("source_tables")
+    if st is not None:
+        if not isinstance(st, list) or not all(isinstance(x, str) for x in st):
+            errs.append("source_tables 必须是字符串数组")
+        else:
+            miss = [x for x in st if x not in sem["tables"]]
+            if miss:
+                errs.append(f"source_tables 引用了语义层不存在的表：{miss}")
+
+    # ---- joins ----
+    joins = spec.get("joins")
+    if joins is not None:
+        if not isinstance(joins, list):
+            errs.append("joins 必须是数组")
+        else:
+            for i, j in enumerate(joins):
+                if not isinstance(j, dict) or set(j) != {"left", "right", "on"}:
+                    errs.append(f"joins[{i}] 必须且只能有 left/right/on")
+                elif not all(_is_nonempty_str(j.get(k)) for k in ("left", "right", "on")):
+                    errs.append(f"joins[{i}] 的 left/right/on 必须是非空字符串")
+
+    # ---- metrics ----
+    category = None
+    if tid and tid in tasks:
+        category = tasks[tid].get("category")
+    metric_items = spec.get("metrics")
+    new_metric_names: set[str] = set()
+    if metric_items is not None:
+        if not isinstance(metric_items, list):
+            errs.append("metrics 必须是数组")
+        else:
+            for i, m in enumerate(metric_items):
+                if not isinstance(m, dict):
+                    errs.append(f"metrics[{i}] 必须是对象")
+                    continue
+                bad_keys = set(m) - {"name", "window", "new"}
+                if bad_keys:
+                    errs.append(f"metrics[{i}] 出现未定义字段：{sorted(bad_keys)}")
+                name = m.get("name")
+                if not _is_nonempty_str(name):
+                    errs.append(f"metrics[{i}].name 必须是非空字符串")
+                    continue
+                if m.get("new") is True:
+                    if category != "C":
+                        errs.append(f"metrics[{i}]：只有 C 类新增指标任务允许 new: true（当前任务类别 {category}）")
+                    if name in sem["metrics"]:
+                        errs.append(f"metrics[{i}]：{name} 已存在于 metrics.yaml，不应标 new: true")
+                    new_metric_names.add(name)
+                elif name not in sem["metrics"]:
+                    errs.append(f"metrics[{i}]：指标 {name!r} 不在 semantic/metrics.yaml 的 31 个指标里")
+                if "window" in m and not _is_nonempty_str(m.get("window")):
+                    errs.append(f"metrics[{i}].window 必须是非空字符串")
+                if "new" in m and not isinstance(m.get("new"), bool):
+                    errs.append(f"metrics[{i}].new 必须是布尔值")
+
+    # ---- output_columns ----
+    ocs = spec.get("output_columns")
+    if ocs is not None:
+        if not isinstance(ocs, list):
+            errs.append("output_columns 必须是数组")
+        else:
+            for i, c in enumerate(ocs):
+                if not isinstance(c, dict) or not {"name", "type"} <= set(c):
+                    errs.append(f"output_columns[{i}] 必须包含 name/type")
+                    continue
+                if set(c) - {"name", "type", "cn", "note"}:
+                    errs.append(f"output_columns[{i}] 出现未定义字段")
+                if not _is_nonempty_str(c.get("name")) or not _is_nonempty_str(c.get("type")):
+                    errs.append(f"output_columns[{i}] name/type 必须是非空字符串")
+
+    # ---- refresh_range ----
+    rr = spec.get("refresh_range")
+    if not isinstance(rr, dict):
+        errs.append("refresh_range 必须是对象")
+    else:
+        if set(rr) - {"mode", "n", "start_dt", "end_dt"}:
+            errs.append(f"refresh_range 出现未定义字段：{sorted(set(rr) - {'mode', 'n', 'start_dt', 'end_dt'})}")
+        mode = rr.get("mode")
+        if mode not in {"full", "last_n", "range"}:
+            errs.append(f"refresh_range.mode 非法：{mode!r}")
+        elif mode == "full":
+            if set(rr) - {"mode"}:
+                errs.append("refresh_range mode=full 时不应带 n/start_dt/end_dt")
+        elif mode == "last_n":
+            n = rr.get("n")
+            if not isinstance(n, int) or isinstance(n, bool) or n < 1:
+                errs.append(f"refresh_range mode=last_n 需要正整数 n，得到 {n!r}")
+            if "start_dt" in rr or "end_dt" in rr:
+                errs.append("refresh_range mode=last_n 不应带 start_dt/end_dt")
+        elif mode == "range":
+            sd, ed = rr.get("start_dt"), rr.get("end_dt")
+            if not (isinstance(sd, str) and DT_RE.match(sd)):
+                errs.append(f"refresh_range mode=range 需要 8 位 start_dt，得到 {sd!r}")
+            if not (isinstance(ed, str) and DT_RE.match(ed)):
+                errs.append(f"refresh_range mode=range 需要 8 位 end_dt，得到 {ed!r}")
+            if isinstance(sd, str) and isinstance(ed, str) and DT_RE.match(sd) and DT_RE.match(ed) and sd > ed:
+                errs.append(f"refresh_range start_dt 晚于 end_dt：{sd} > {ed}")
+            if "n" in rr:
+                errs.append("refresh_range mode=range 不应带 n")
+
+    # ---- restricted_columns ----
+    rcols = spec.get("restricted_columns")
+    if rcols is not None:
+        if not isinstance(rcols, list) or not all(isinstance(x, str) for x in rcols):
+            errs.append("restricted_columns 必须是字符串数组")
+        else:
+            for x in rcols:
+                if x in sem["pii_cols"]:
+                    errs.append(f"restricted_columns 出现 PII 列：{x}（PII 永不允许进规格 / SQL）")
+                elif x not in sem["restricted_cols"]:
+                    errs.append(f"restricted_columns 里的 {x!r} 不是语义层声明的 restricted 列")
+
+    # ---- acceptance ----
+    acc = spec.get("acceptance")
+    if not isinstance(acc, list) or not acc:
+        errs.append("acceptance 必须是非空数组")
+    else:
+        for i, x in enumerate(acc):
+            if not _is_nonempty_str(x):
+                errs.append(f"acceptance[{i}] 必须是非空字符串")
+
+    # ---- mapping ----
+    mp = spec.get("mapping")
+    if mp is not None:
+        if not isinstance(mp, list):
+            errs.append("mapping 必须是数组")
+        else:
+            for i, x in enumerate(mp):
+                if not isinstance(x, dict) or set(x) != {"term", "kind", "target"}:
+                    errs.append(f"mapping[{i}] 必须且只能有 term/kind/target")
+                    continue
+                if x.get("kind") not in {"table", "field", "metric"}:
+                    errs.append(f"mapping[{i}].kind 非法：{x.get('kind')!r}")
+                    continue
+                tgt = x.get("target")
+                if x["kind"] == "table" and tgt not in sem["tables"]:
+                    errs.append(f"mapping[{i}] 指向不存在的表：{tgt!r}")
+                elif x["kind"] == "field" and tgt not in sem["query_cols"]:
+                    errs.append(f"mapping[{i}] 指向不存在或不可查询的字段：{tgt!r}")
+                elif x["kind"] == "metric" and tgt not in sem["metrics"]:
+                    errs.append(f"mapping[{i}] 指向不存在的指标：{tgt!r}")
+                if not _is_nonempty_str(x.get("term")):
+                    errs.append(f"mapping[{i}].term 必须是非空字符串")
+
+    # ---- 与任务集 tasks.yaml 对照 ----
+    if tid and tid in tasks:
+        task = tasks[tid]
+        if isinstance(raw, dict) and _is_nonempty_str(task.get("raw")) and raw.get("business_ask") != task["raw"]:
+            errs.append(f"raw.business_ask 与 tasks.yaml[{tid}].raw 不一致（原文留档必须逐字可回溯）")
+        if isinstance(target, dict):
+            want_table = task.get("target_table")
+            if isinstance(want_table, str) and TABLE_RE.match(want_table) and target.get("table") != want_table:
+                errs.append(f"target.table 与 tasks.yaml[{tid}] 不一致：{target.get('table')!r} != {want_table!r}")
+            if _is_nonempty_str(task.get("target_grain")) and target.get("grain") != task["target_grain"]:
+                errs.append(f"target.grain 与 tasks.yaml[{tid}] 不一致：{target.get('grain')!r} != {task['target_grain']!r}")
+        if isinstance(st, list) and task.get("source_tables") is not None and st != task["source_tables"]:
+            errs.append(f"source_tables 与 tasks.yaml[{tid}] 不一致：{st} != {task['source_tables']}")
+        want_rr = _refresh_of_task(task)
+        if want_rr is not None and isinstance(rr, dict):
+            if {k: v for k, v in rr.items()} != want_rr:
+                errs.append(f"refresh_range 与 tasks.yaml[{tid}] 不一致：{rr} != {want_rr}")
+    elif tid and tasks:
+        errs.append(f"task_id {tid} 不在 tasks.yaml 里")
+
+    return errs
+
+
+def validate_file(path: Path, *, sem: dict | None = None, tasks: dict | None = None) -> list[str]:
+    try:
+        spec = json.loads(path.read_text(encoding="utf-8"))
+    except Exception as e:  # noqa: BLE001
+        return [f"JSON 解析失败：{e}"]
+    return validate_spec(spec, sem=sem, tasks=tasks)
+
+
+def main(argv=None) -> int:
+    ap = argparse.ArgumentParser(description="校验任务规格 spec.json")
+    ap.add_argument("paths", nargs="*", type=Path)
+    args = ap.parse_args(argv)
+    if not args.paths:
+        print("用法：python -m adquest.devagent.spec.validate <spec.json> [...]")
+        return 2
+    sem, tasks = load_semantics(), load_tasks()
+    bad = 0
+    for p in args.paths:
+        errs = validate_file(p, sem=sem, tasks=tasks)
+        if errs:
+            bad += 1
+            print(f"FAIL {p}")
+            for e in errs:
+                print("  -", e)
+        else:
+            print(f"PASS {p}")
+    return 1 if bad else 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

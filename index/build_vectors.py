@@ -24,14 +24,14 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 
 from adquest.retrieval import build_units, corpus_text, load_schema  # noqa: E402
-from adquest.retrieval.embedding import EMBED_DIM, EMBED_MODEL, ollama_embed  # noqa: E402
+from adquest.retrieval.embedding import EMBED_DIM, active_embed_model, embed  # noqa: E402
 from adquest.retrieval.hybrid import _cache_path  # noqa: E402
 
 
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--force", action="store_true", help="忽略缓存，强制重算")
-    ap.add_argument("--model", default=EMBED_MODEL)
+    ap.add_argument("--model", default=active_embed_model())
     ap.add_argument("--dim", type=int, default=EMBED_DIM)
     args = ap.parse_args()
 
@@ -46,7 +46,7 @@ def main() -> int:
     import hashlib
     import json
 
-    vectors = ollama_embed(texts, model=args.model)
+    vectors = embed(texts, model=args.model)
     got_dim = len(vectors[0])
     if got_dim != args.dim:
         print(f"FAIL 维度不符：模型返回 {got_dim}，配置 {args.dim}")

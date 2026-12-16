@@ -253,6 +253,30 @@ vs `eval/bad_sql.yaml`（50 条 + gold 33/33 回归，只测 `validate.py` 规�
 **改任何校验规则必须先跑 `eval/test_validator.py`**，否则校验器自己错了没人兜
 （s08 就抓到一次误判：R7 曾把「按 dt 分组的日内汇总」也拦了）。
 
+**2026-12-16：项目一 devagent 阶段 0–2 落地 + 向量化/重排改硅基流动 bge（以《项目一》文档第五节为准）。**
+- 新包 `src/adquest/devagent/`：`eval/tasks.yaml`（20 条，A/B/C/D 各 5，来源 A / paraphrase）、
+  `spec/spec.schema.json`（v1 冻结版，`refresh_range` 必填、`mapping` 留档）、
+  `spec/validate.py`（字段 / 命名 / 语义层 / 回刷范围 / 原文对照，任一不合规拒绝推进）、
+  `spec/analyst.py`（Analyst：14 条单表任务出 spec 草案、D 类走反问/拒答/转项目二、
+  冻结需 `confirm=True` 并写 `manifest.json` 记 sha256；下游 `load_frozen` 校验，改一字节即拒）、
+  `sandbox.py`（每 run 复制 `runs/<run_id>/work.duckdb`；工具白名单 execute_sql/read_file/write_file；
+  `adadm` 只读、写只落工作 schema `dev`（不是 work，避免与 duckdb catalog 名 work 冲突）；
+  PII 列永禁、restricted 列需 `allowed_restricted` 授权、含 restricted 的表不许 `SELECT *`；
+  semantic/config/sql 路径禁读写；`reset()` 删 run 目录）。
+- 自测：`eval/test_devagent_stage1.py` **27/27**、`eval/test_devagent_stage2.py` **29/29**、
+  `eval/test_embedding_backend.py` **8/8**；`eval/gate.py --offline` **14 套全 PASS（47s）**；
+  `scripts/check_models.py` PASS；`eval/test_service.py` 57/57。
+- 模型：`config/models.yaml` embedding 改 `BAAI/bge-m3`（siliconflow，1024 维，免费）+ rerank
+  `BAAI/bge-reranker-v2-m3`；代码 `retrieval/embedding.py` 新增 siliconflow 后端（`SILICONFLOW_API_KEY`
+  经 env 注入）。**缺 key 时 `effective_backend()` 退回本地 ollama qwen3-embedding:0.6b**
+  （/health 报实际 backend；`ADQUEST_EMBED_STRICT=1` 可强制只用 bge）。
+- **bge 实测（2026-12-16 补 key 后，`build/vectors_BAAI-bge-m3_1024.json` 202×1024）**：L1 混合
+  Recall@5 **0.977** / 全覆盖 **0.964** / MRR **0.932** / Hit@5 0.991；纯 BM25 0.955 / 0.937 / 0.949；
+  门禁 0.90 / 0.70 PASS。对比旧 qwen3-embedding 档 0.991/0.982/0.938 略降（-0.5pp recall / -0.6pp MRR），
+  仍过线；以文档选型为准沿用 bge。`config/.env` 默认 `ADQUEST_EMBED_BACKEND=siliconflow`、本地回退模型仍写 qwen。
+- 环境坑：duckdb 副本文件名 `work.duckdb` 的 catalog 名就是 `work`，schema 再叫 `work` 会报
+  `Ambiguous reference to catalog or schema "work"`；工作 schema 用 `dev`。
+
 ## 3. 已锁定纪律（不回退）
 
 1. **库（项目名）`adadm`，表名不带项目前缀**：`mid_*_1d` / `adm_*_ds` / `dim_*_df`；SQL 一律全限定 `adadm.<表名>`。由 `check_naming.py` 守卫。
@@ -408,7 +432,9 @@ vs `eval/bad_sql.yaml`（50 条 + gold 33/33 回归，只测 `validate.py` 规�
 
 | 文档 | 用途 |
 |---|---|
-| [执行计划](https://xcnpn1e74awe.feishu.cn/docx/CpcVd5t9ZonwiOxKnGxcBr97nPd) | 9 阶段详解、里程碑、待确认项 |
+| [项目二 自助取数 执行计划](https://xcnpn1e74awe.feishu.cn/docx/CpcVd5t9ZonwiOxKnGxcBr97nPd) | 9 阶段详解、里程碑、待确认项（2026-12-15 由《项目一 自助取数 Agent 执行计划 v2》改名，内容未变） |
+| [项目一 数据研发全链路多 Agent 执行计划](https://xcnpn1e74awe.feishu.cn/docx/AYZgdDysToNoRYxkD0ocVYTGnjb) | 项目一：五角色 + harness 六要件、20 条任务集、阶段 0–8（未开工，独立立项，不在本仓库） |
+| [项目二 游戏广告业务问答知识库 执行计划](https://xcnpn1e74awe.feishu.cn/docx/JQ9HdiTQKoiYdfxbyyGcwhHtn3C) | 项目二另一条路径（RAG 知识库），未开工 |
 | [模型选型 四角色](https://xcnpn1e74awe.feishu.cn/docx/PGxsdT7D8o432yxInaWcxdfvn3f) | 四角色判据、价格、门禁 |
 | [地基材料 v3](https://xcnpn1e74awe.feishu.cn/docx/L9fad0NiBoEbgGxpD0Sc7ZJsnHf) | 22 表设计、30 指标、五类题样例 |
 | [阶段 7 报告](docs/stage7-service.md) | 服务化：端点/SSE/页面/Docker，联调暴露的七个缺陷 |

@@ -189,7 +189,7 @@ def main() -> int:
     ap.add_argument("--src", default="", help="只跑某个来源：template / hard")
     ap.add_argument("--backend", default="bm25", choices=["bm25", "hybrid"])
     ap.add_argument("--w-vec", type=float, default=1.0, help="RRF 里向量的权重（BM25 恒为 1.0）")
-    ap.add_argument("--rerank", action="store_true", help="叠加百炼 gte-rerank-v2 精排")
+    ap.add_argument("--rerank", action="store_true", help="叠加 bge-reranker-v2-m3 精排（旧档 gte-rerank-v2）")
     args = ap.parse_args()
 
     schema = load_schema(ROOT)

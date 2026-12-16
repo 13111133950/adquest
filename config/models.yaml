@@ -1,4 +1,4 @@
-# 四角色模型配置（2026-12-13 定稿，2026-12-13 晚改选 Qwen4）
+# 四角色模型配置（2026-12-13 定稿，2026-12-16 向量化/重排改硅基流动 bge）
 # 价格单位：元 / 百万 tokens；均来自 2026-12 公开价目，投用前以百炼控制台当日价核对。
 # 关键约束：四角色判据不同，不可用同一模型兼任「生成」与「裁判」。
 
@@ -58,31 +58,28 @@ roles:
       exec_pass_rate_min: 0.95
       result_accuracy_min: 0.70
 
-  # ② 向量化：建索引时用，量小；换模型必须全量重建索引
-  # 本地与云端两套并存，默认值服务本地；云端用 startCmd 的 ADQUEST_EMBED_BACKEND=cloud 显式切
+  # ② 向量化 + 重排：硅基流动免费模型（2026-12-16 定，文档《项目一》第五节为准）
+  # 模型：BAAI/bge-m3（1024 维，向量化）+ BAAI/bge-reranker-v2-m3（重排）；免费档，Key 经环境变量注入
+  # 换模型必须全量重建索引（build/vectors_<model>_<dim>.json 文件名带模型与维度）
   embedding:
-    purpose: 22 表 / 184 字段的 Schema 语义检索
+    purpose: 22 表 / 184 字段的 Schema 语义检索（复用项目二 202 单元索引）
     primary:
-      model: qwen3-embedding:0.6b
-      family: qwen
-      provider: ollama
+      model: BAAI/bge-m3
+      family: bge
+      provider: siliconflow
       dim: 1024
       max_input_tokens: 8192
       input: 0
-      note: 本地默认，零成本、断网可用，用 config/.env 原有 key；换模型须全量重建索引
-    cloud:
-      model: text-embedding-v4
-      family: qwen
-      provider: dashscope
-      dim: 1024
-      max_input_tokens: 8192
-      input: 0.5
-      note: 云端专用：设 ADQUEST_EMBED_BACKEND=cloud 自动启用，小额专用 key 由 startCmd 注入；沙箱无 ollama，保住混合检索 0.991 召回；单批上限 10 条
-      requires_env: ADQUEST_EMBED_BACKEND=cloud
-    rerank_optional:
-      model: gte-rerank-v2
-      provider: dashscope
-      condition: 阶段 2 实测有害（MRR -6pp），默认关闭，仅在检索形态变更后复测
+      requires_env: SILICONFLOW_API_KEY
+      api_base: https://api.siliconflow.cn/v1
+      note: 硅基流动免费向量模型，1024 维（2026-12-16 实测可用）；Key 经环境变量 SILICONFLOW_API_KEY 注入，不落代码；换模型须全量重建索引
+    rerank:
+      model: BAAI/bge-reranker-v2-m3
+      family: bge
+      provider: siliconflow
+      input: 0
+      requires_env: SILICONFLOW_API_KEY
+      note: 硅基流动免费重排模型；与向量化同源免费档，按需开启（检索形态变更后复测）
     rules:
       - reindex_required_on_model_change
       - no_mixed_vectors

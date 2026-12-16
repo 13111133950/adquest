@@ -12,3 +12,6 @@ config/.env
 
 # 架构图：SVG 与生成脚本入库，PNG 是给飞书用的中间产物
 docs/assets/*.png
+
+# devagent 沙箱运行目录（每 run 一份 work.duckdb 副本，跑完即弃）
+runs/

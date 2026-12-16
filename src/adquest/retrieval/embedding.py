@@ -1,19 +1,17 @@
-"""外部模型调用：两套 embedding 后端 + 百炼 rerank。
+"""外部模型调用：向量化 + 重排（2026-12-16 起默认硅基流动免费 bge 模型）。
+
+后端清单（`ADQUEST_EMBED_BACKEND` 切换，默认 siliconflow）：
+  - **siliconflow（默认）**：硅基流动免费 `BAAI/bge-m3`（1024 维，向量化）
+    + `BAAI/bge-reranker-v2-m3`（重排）；Key 经环境变量 `SILICONFLOW_API_KEY` 注入，
+    绝不落代码；配置与 `config/models.yaml` 的 embedding 角色对应。
+  - **ollama（旧本地档，保留兼容）**：`qwen3-embedding:0.6b`，零成本、断网可用。
+  - **cloud（旧云端档，保留兼容）**：`text-embedding-v4`（1024 维，百炼 OpenAI 兼容）。
 
 两条与项目纪律相关的约定：
   1. **换 embedding 必须全量重建索引**（no_mixed_vectors）：缓存文件名带模型与维度，
      不同模型的向量不可能混进同一个索引文件。
-  2. **密钥不落代码**：从 `config/.env` 或环境变量读 `DASHSCOPE_API_KEY`，
-     `config/.env` 已在 .gitignore 里；日志与报错都不回显密钥。
-
-两套配置（2026-12-15 定稿，本地与云端互不干扰）：
-  - **本地（默认）**：ollama `qwen3-embedding:0.6b`，零成本、断网可用；
-    key 用 `config/.env` 里原有的那把。
-  - **云端（显式切换）**：设 `ADQUEST_EMBED_BACKEND=cloud`，自动用
-    `text-embedding-v4`（1024 维，百炼 OpenAI 兼容 /embeddings）；
-    key 由 startCmd 注入小额专用 key，靠 setdefault 覆盖 .env，不落盘。
-  沙箱没有 ollama，云端必须切 cloud 才能保住混合检索（0.991 vs BM25-only 0.955）。
-  rerank —— 百炼 `gte-rerank-v2`，仅在混合检索仍不够时启用
+  2. **密钥不落代码**：从 `config/.env` 或环境变量读 `SILICONFLOW_API_KEY` /
+     `DASHSCOPE_API_KEY`，`config/.env` 已在 .gitignore 里；日志与报错都不回显密钥。
 """
 
 from __future__ import annotations
@@ -26,20 +24,40 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[3]
 
+# 2026-12-16：默认硅基流动免费 bge 模型（以《项目一》文档第五节为准）；
+# ollama / cloud 是旧档，只在显式设 ADQUEST_EMBED_BACKEND 时启用。
+DEFAULT_BACKEND = "siliconflow"
+EMBED_BACKEND = os.environ.get("ADQUEST_EMBED_BACKEND", DEFAULT_BACKEND).strip().lower()
+
+# --- 硅基流动（默认）---
+SILICONFLOW_BASE = os.environ.get(
+    "SILICONFLOW_BASE", "https://api.siliconflow.cn/v1"
+).rstrip("/")
+SILICONFLOW_EMBED_MODEL = os.environ.get(
+    "ADQUEST_SILICONFLOW_EMBED_MODEL", "BAAI/bge-m3"
+)
+SILICONFLOW_RERANK_MODEL = os.environ.get(
+    "ADQUEST_SILICONFLOW_RERANK_MODEL", "BAAI/bge-reranker-v2-m3"
+)
+
+# --- 旧本地档（ollama）---
 OLLAMA_BASE = os.environ.get("OLLAMA_BASE", "http://127.0.0.1:11434")
-# 本地默认 ollama；云端在 startCmd 显式设 ADQUEST_EMBED_BACKEND=cloud。
-EMBED_BACKEND = os.environ.get("ADQUEST_EMBED_BACKEND", "ollama").strip().lower()
 LOCAL_EMBED_MODEL = "qwen3-embedding:0.6b"
-# 云端模型独立变量，避免 .env 里的本地模型名在沙箱里被 setdefault 带进云端
+
+# --- 旧云端档（百炼）---
 CLOUD_EMBED_MODEL = os.environ.get("ADQUEST_CLOUD_EMBED_MODEL", "text-embedding-v4")
-EMBED_MODEL = os.environ.get("ADQUEST_EMBED_MODEL", LOCAL_EMBED_MODEL)
 EMBED_DIM = int(os.environ.get("ADQUEST_EMBED_DIM", "1024"))
 EMBED_BASE = os.environ.get(
     "DASHSCOPE_BASE", "https://dashscope.aliyuncs.com/compatible-mode/v1"
 ).rstrip("/")
-
 RERANK_URL = "https://dashscope.aliyuncs.com/api/v1/services/rerank/text-rerank/text-rerank"
 RERANK_MODEL = "gte-rerank-v2"
+
+# 兼容旧引用：新代码请用 active_embed_model()
+EMBED_MODEL = os.environ.get(
+    "ADQUEST_EMBED_MODEL",
+    SILICONFLOW_EMBED_MODEL if EMBED_BACKEND == "siliconflow" else LOCAL_EMBED_MODEL,
+)
 
 
 def load_env(path: Path | None = None) -> None:
@@ -58,6 +76,12 @@ def load_env(path: Path | None = None) -> None:
 def api_key() -> str | None:
     load_env()
     return os.environ.get("DASHSCOPE_API_KEY") or os.environ.get("BAILIAN_API_KEY")
+
+
+def siliconflow_api_key() -> str | None:
+    """硅基流动 Key：只从环境变量 / config/.env 读，报错不回显。"""
+    load_env()
+    return os.environ.get("SILICONFLOW_API_KEY")
 
 
 def _post(url: str, payload: dict, headers: dict | None = None, timeout: int = 60,
@@ -131,15 +155,70 @@ def ollama_embed(texts: list[str], model: str = LOCAL_EMBED_MODEL) -> list[list[
     return vecs
 
 
+def effective_backend() -> str:
+    """实际可用后端：配置为 siliconflow 但缺 SILICONFLOW_API_KEY 时退回本地 ollama。
+
+    这不是静默混用：退回后 active_embed_model() 也会变成 qwen3-embedding:0.6b，
+    缓存文件按模型名区分（no_mixed_vectors）；/health 会报出实际 backend。
+    要强制只用 bge，设 ADQUEST_EMBED_STRICT=1（缺 key 时调用直接报错）。
+    """
+    load_env()
+    b = os.environ.get("ADQUEST_EMBED_BACKEND", EMBED_BACKEND or DEFAULT_BACKEND).strip().lower()
+    if b == "siliconflow" and not os.environ.get("SILICONFLOW_API_KEY"):
+        if os.environ.get("ADQUEST_EMBED_STRICT", "") in ("1", "true", "yes"):
+            return b
+        return "ollama"
+    return b
+
+
 def active_embed_model() -> str:
-    """当前生效的向量模型名：由 backend 决定，不是由 .env 里的本地值乱入。"""
-    return CLOUD_EMBED_MODEL if EMBED_BACKEND == "cloud" else EMBED_MODEL
+    """当前生效的向量模型名：由实际后端决定，不是由 .env 里的旧值乱入。"""
+    load_env()
+    backend = effective_backend()
+    if backend == "siliconflow":
+        return os.environ.get("ADQUEST_SILICONFLOW_EMBED_MODEL", SILICONFLOW_EMBED_MODEL)
+    if backend == "cloud":
+        return os.environ.get("ADQUEST_CLOUD_EMBED_MODEL", CLOUD_EMBED_MODEL)
+    return os.environ.get("ADQUEST_EMBED_MODEL", LOCAL_EMBED_MODEL)
+
+
+def siliconflow_embed(texts: list[str], model: str = SILICONFLOW_EMBED_MODEL) -> list[list[float]]:
+    """硅基流动 OpenAI 兼容 /embeddings（BAAI/bge-m3，1024 维，免费档）。
+
+    分批送（默认 10 条一批，保守）；响应按 index 排回原顺序，缺条直接报错不静默截断。
+    """
+    key = siliconflow_api_key()
+    if not key:
+        raise SystemExit("缺 SILICONFLOW_API_KEY（放 config/.env 或环境变量）")
+    headers = {"Authorization": f"Bearer {key}"}
+    out: list[list[float]] = []
+    for start in range(0, len(texts), 10):
+        batch = texts[start:start + 10]
+        resp = _post(
+            f"{SILICONFLOW_BASE}/embeddings",
+            {"model": model, "input": batch, "encoding_format": "float"},
+            headers=headers,
+            timeout=180,
+        )
+        data = resp.get("data") or []
+        if len(data) != len(batch):
+            raise SystemExit(
+                f"硅基流动向量返回不齐：第 {start // 10 + 1} 批请求 {len(batch)} 条，收到 {len(data)} 条"
+            )
+        out.extend(row["embedding"] for row in sorted(data, key=lambda r: r.get("index", 0)))
+    return out
 
 
 def embed(texts: list[str], model: str | None = None) -> list[list[float]]:
-    """统一入口：按 ADQUEST_EMBED_BACKEND 选云端 / 本地，各自带正确的默认模型。"""
+    """统一入口：按 ADQUEST_EMBED_BACKEND 选 siliconflow / cloud / ollama。"""
+    load_env()
+    backend = effective_backend()
     model = model or active_embed_model()
-    return cloud_embed(texts, model=model) if EMBED_BACKEND == "cloud" else ollama_embed(texts, model=model)
+    if backend == "siliconflow":
+        return siliconflow_embed(texts, model=model)
+    if backend == "cloud":
+        return cloud_embed(texts, model=model)
+    return ollama_embed(texts, model=model)
 
 
 def dashscope_rerank(query: str, documents: list[str], top_n: int = 20) -> list[tuple[int, float]]:
@@ -159,3 +238,36 @@ def dashscope_rerank(query: str, documents: list[str], top_n: int = 20) -> list[
     )
     results = resp.get("output", {}).get("results", [])
     return [(r["index"], float(r["relevance_score"])) for r in results]
+
+
+def siliconflow_rerank(query: str, documents: list[str], top_n: int = 20) -> list[tuple[int, float]]:
+    """硅基流动 /rerank（BAAI/bge-reranker-v2-m3，免费档）。返回 [(原下标, 相关度)]。"""
+    key = siliconflow_api_key()
+    if not key:
+        raise SystemExit("缺 SILICONFLOW_API_KEY（放 config/.env 或环境变量）")
+    resp = _post(
+        f"{SILICONFLOW_BASE}/rerank",
+        {
+            "model": os.environ.get("ADQUEST_SILICONFLOW_RERANK_MODEL", SILICONFLOW_RERANK_MODEL),
+            "query": query,
+            "documents": documents,
+            "top_n": min(top_n, len(documents)),
+            "return_documents": False,
+        },
+        headers={"Authorization": f"Bearer {key}"},
+        timeout=60,
+    )
+    rows = resp.get("results") or resp.get("data") or []
+    return [
+        (int(r["index"]), float(r.get("relevance_score", r.get("score", 0.0))))
+        for r in rows
+    ]
+
+
+def rerank(query: str, documents: list[str], top_n: int = 20) -> list[tuple[int, float]]:
+    """重排统一入口：siliconflow 走 bge-reranker-v2-m3，旧档沿用百炼 gte-rerank-v2。"""
+    load_env()
+    backend = effective_backend()
+    if backend == "siliconflow":
+        return siliconflow_rerank(query, documents, top_n=top_n)
+    return dashscope_rerank(query, documents, top_n=top_n)

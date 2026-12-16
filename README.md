@@ -1,6 +1,8 @@
 # adquest · 语义层驱动的自助取数 Agent
 
 > 领域样例：游戏广告域（22 表 / 184 字段 / 31 指标）
+>
+> 作品集归属：本仓库是项目二「游戏广告业务知识库与自助取数」的**受控取数路径**（语义层驱动的 NL2SQL）；项目二的另一条路径是业务知识库（RAG）。项目一「数据研发全链路多 Agent」另立项（2026-12-15 编号口径）。
 
 把「业务方一句口语」变成「可信数字 + 口径说明 + 不敢答就拒答」。
 
@@ -53,7 +55,7 @@ flowchart TD
 |-|-|-|-|
 | 语义层 | 覆盖 | 22 表 / 184 字段 / 31 指标；**可查 20 表 / 171 字段**（2 张整表不暴露） | ✅ |
 | 语义层 | 与 DDL 强一致 | 表名 / 字段名 / **顺序** / 类型逐项对账 + 反向自测 **16/16** | ✅ |
-| 检索 | Recall@5 / 全覆盖 / MRR | **0.991 / 0.982 / 0.938**（纯 BM25 0.955 / 0.949），111 条评测集 | ✅ |
+| 检索 | Recall@5 / 全覆盖 / MRR | **0.977 / 0.964 / 0.932**（硅基流动 bge-m3 混合，2026-12-16 重建 202 单元索引；纯 BM25 0.955 / 0.937 / 0.949），111 条评测集 | ✅ |
 | 生成 | 41 条合成题库 ×3 | 执行 **1.000** / 准确 **1.000** / 拒答 **1.000** / 端到端 **1.000** / 稳定 **1.000**（2026-12-15 11:17 这轮；上轮 0.976） | ⚠️ 必须说「合成」 |
 | 生成 | 真实问法 **62** 条 ×3 | 准确 **1.000（37/37 全部业务确认）** / 该拒 **13/13** / 该反问 **11/11** / 误反问 **0** / 稳定 **1.000** / p50 **1.621 s** | ✅ 样本只有 37 条 |
 | 出口 | 三个出口 | 判据是确定性词表 + 槽位，**零模型调用** | ✅ |
@@ -116,11 +118,11 @@ docker compose up --build            # → http://127.0.0.1:8000
 ```
 
 页面顶部会自己说明状态（数据到哪天 / 表数 / 检索是 `hybrid` 还是退了 `bm25-only`）。
-**本地默认 ollama** `qwen3-embedding:0.6b`（零成本、断网可用，key 用 `config/.env` 原有那把）；
-镜像里没有 ollama 时会退成纯 BM25，`/api/health` 明说原因，不静默降级
-（混合 vs 纯 BM25 是 0.991 vs 0.955 的召回差）。
-上云时才显式切云端向量：`ADQUEST_EMBED_BACKEND=cloud`，自动用 `text-embedding-v4`。
-**本地与云端是两套配置**：本地 key 留在 `.env`，云端 key 由 startCmd 环境变量注入覆盖（见「上云」）。
+**向量化 / 重排默认走硅基流动免费 `BAAI/bge-m3` + `BAAI/bge-reranker-v2-m3`**（1024 维，
+key 经 `SILICONFLOW_API_KEY` 注入）；缺 key 时自动退回本地 ollama `qwen3-embedding:0.6b`
+（旧默认档；`/api/health` 报实际 `embed_backend`，不静默降级）。两者都没有时会退成纯 BM25，
+`/health` 明说原因（bge 档混合 0.977 vs 纯 BM25 0.955 的召回差；旧 qwen3-embedding 档曾为 0.991 vs 0.955）。
+旧云端档仍兼容：`ADQUEST_EMBED_BACKEND=cloud` + `DASHSCOPE_API_KEY` → `text-embedding-v4`。
 
 **② 本机跑一遍，不调模型（一键 33 s，零成本）**
 
@@ -184,8 +186,9 @@ ADQUEST_PORT=8010 ADQUEST_W_VEC=0 uv run adquest-serve   # 换端口 / 显式关
 3. **端口写死 `$PORT` 的值**：平台把端口注入到 Python 进程环境，但**不注入 startCmd 的 shell**——
    `--port "$PORT"` 会展开成空串。分配的端口固定是 `3000`，startCmd 直接写 `--host 0.0.0.0 --port 3000`，
    绕开 `main()` 内部的 PORT 逻辑。
-4. **两套模型配置**：本地默认 ollama + `.env` 原有 key；云端在 startCmd 设
-   `ADQUEST_EMBED_BACKEND=cloud` + 小额专用 key，生成与向量都走云端。
+4. **模型配置**：向量化/重排默认硅基流动 bge（startCmd 注入 `SILICONFLOW_API_KEY`）；
+   缺 key 会退回本地 ollama（镜像里通常没有，则退成 BM25，`/health` 会说明）。
+   旧云端档仍兼容：`ADQUEST_EMBED_BACKEND=cloud` + `DASHSCOPE_API_KEY` → `text-embedding-v4`。
 
 `installCmd`：`pip install -e '.[service]'`（确保 fastapi/uvicorn 装上）。
 
@@ -193,7 +196,7 @@ ADQUEST_PORT=8010 ADQUEST_W_VEC=0 uv run adquest-serve   # 换端口 / 显式关
 
 ```bash
 mkdir -p build && cp deploy_data/*.json build/ && cp deploy_data/adquest.duckdb . && \
-export ADQUEST_EMBED_BACKEND=cloud DASHSCOPE_API_KEY=... && \
+export ADQUEST_EMBED_BACKEND=siliconflow SILICONFLOW_API_KEY=... DASHSCOPE_API_KEY=... && \
 python -m uvicorn adquest.service.app:app --host 0.0.0.0 --port 3000 --workers 1
 ```
 
@@ -332,7 +335,7 @@ adquest/
 | 角色 | 选定 | 单价（元/百万） | 判据 |
 | - | - | - | - |
 | ① 代码生成（NL2SQL） | **Qwen4-35B-A3B**（Apache 2.0，35B 总参 / 3B 激活）→ 失败升级 Qwen4-Max | 0.4 / 2.4（缓存 0.02）<br>升级档 10.7 / 32 | 高频调用 + 结果可硬校验，便宜模型 + 重试更划算；**本机 18GB 内存可跑同一权重**，断网演示不换模型 |
-| ② 向量化 | **本地默认 ollama `qwen3-embedding:0.6b`**（零成本、断网可跑）；云端显式设 `ADQUEST_EMBED_BACKEND=cloud` 后自动切 `text-embedding-v4`（1024 维，单批上限 10 条，小额专用 key 注入） | 0（本地）/ 0.5（云端） | 202 条单元全量索引，看 Recall@5；本地基线 0.991 / MRR 0.938，云端实测 0.991 / 0.920；换后端须全量重建缓存 |
+| ② 向量化 + 重排 | **硅基流动免费 `BAAI/bge-m3`（1024 维）+ `BAAI/bge-reranker-v2-m3`**（2026-12-16 定；key 经 `SILICONFLOW_API_KEY` 注入）；缺 key 退回本地 ollama `qwen3-embedding:0.6b`；旧云端档 `text-embedding-v4` 仍兼容 | 0（免费档） | 202 条单元全量索引看 Recall@5 / MRR ≥ 0.90 / 0.70；**bge-m3 实测 2026-12-16：Recall@5 0.977 / 全覆盖 0.964 / MRR 0.932（纯 BM25 0.955 / 0.937 / 0.949）**，门禁 PASS（旧 qwen3-embedding 基线 0.991/0.982/0.938）；换模型须全量重建缓存 |
 | ③ 评测集生成 | DeepSeek-v4-pro | 12 / 24 | **必须与生成侧异族**，防「自产自证」 |
 | ④ 评测裁判 | DeepSeek-v4-pro 主 + GLM 副 | 12 / 24 | 能力高于被测 + 异族 + **换序双判** |
 
@@ -415,7 +418,7 @@ adquest/
 所以现在的做法是**承认看不到上一句**，而不是假装记得。
 
 **检索已接近上限，向量贡献有限。**
-纯 BM25 0.955 / 混合 0.991——向量只补了 0.9pp，而且 rerank 实测**有害**（掉了 1pp），干脆不引入。
+纯 BM25 0.955 / 混合 0.977（bge-m3，2026-12-16）——向量只补了 2.2pp，而且 rerank 实测**有害**（旧档 0.991→0.968），干脆不引入。
 剩下的丢分是「维度槽位」（问了渠道、但语义层没有这一维），检索救不了，只能靠反问。
 
 **口径还有四个没定死。**

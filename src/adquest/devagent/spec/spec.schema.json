@@ -1,0 +1,254 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://adquest.local/devagent/spec.schema.json",
+  "title": "任务规格契约 spec.json（v1 冻结版，2026-12-16）",
+  "description": "Analyst 把业务需求原文翻成数据语言后的冻结产物；人工确认后由 adquest.devagent.spec.analyst.freeze 落盘并记 sha256，下游（Developer/Tester/Reviewer）只读。校验器 adquest.devagent.spec.validate：字段缺失 / 引用不存在的指标 / 命名不合规 / refresh_range 违规 → 拒绝推进。指标引用只允许写 semantic/metrics.yaml 的 31 个指标名，不重写口径表达式（C 类新增指标须标 new:true 并同轮写 metrics.yaml）。回刷范围 refresh_range 必填（缺省规则见飞书第二节：A/B 默认全量，C 默认最长窗口区间，推不出边界应反问）。",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "task_id",
+    "raw",
+    "target",
+    "refresh_range",
+    "acceptance"
+  ],
+  "properties": {
+    "schema_version": {
+      "type": "string",
+      "const": "1",
+      "description": "规格契约版本"
+    },
+    "task_id": {
+      "type": "string",
+      "pattern": "^[A-D][1-5]$",
+      "description": "对应 eval/tasks.yaml 的任务编号（A1–D5）"
+    },
+    "raw": {
+      "type": "object",
+      "description": "需求原文，业务口吻，留档可回溯",
+      "required": [
+        "business_ask",
+        "source"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "business_ask": {
+          "type": "string",
+          "description": "业务方原话（需求文档片段或一句话），照抄不改通顺"
+        },
+        "source": {
+          "type": "string",
+          "description": "需求来源（业务方 / 数仓内部）"
+        }
+      }
+    },
+    "target": {
+      "type": "object",
+      "description": "目标表契约（输出表，落工作 schema，不碰 adadm 只读库）",
+      "required": [
+        "layer",
+        "table",
+        "grain"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "layer": {
+          "type": "string",
+          "enum": [
+            "mid",
+            "adm",
+            "dim"
+          ],
+          "description": "目标层"
+        },
+        "table": {
+          "type": "string",
+          "pattern": "^(mid|adm|dim)_[a-z0-9_]+(_1d|_ds|_df)$",
+          "description": "表名，命名守卫（check_naming.py）强制前缀与后缀"
+        },
+        "grain": {
+          "type": "string",
+          "description": "主键粒度，如 group_id × dt"
+        }
+      }
+    },
+    "partition": {
+      "type": "object",
+      "description": "分区定义：dt 8 位定长字符串 yyyyMMdd，按字典序比较即日期序",
+      "additionalProperties": false,
+      "properties": {
+        "column": {
+          "type": "string",
+          "const": "dt"
+        },
+        "format": {
+          "type": "string",
+          "const": "yyyyMMdd"
+        }
+      }
+    },
+    "source_tables": {
+      "type": "array",
+      "description": "涉及的上游表（须在 semantic/tables.yaml 可查白名单内）",
+      "items": {
+        "type": "string"
+      }
+    },
+    "joins": {
+      "type": "array",
+      "description": "涉及表之间的 join 关系与键（N:1 才允许参与聚合，防扇出）",
+      "items": {
+        "type": "object",
+        "required": [
+          "left",
+          "right",
+          "on"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "left": {
+            "type": "string"
+          },
+          "right": {
+            "type": "string"
+          },
+          "on": {
+            "type": "string",
+            "description": "join 键，如 a.policy_id = b.policy_id"
+          }
+        }
+      }
+    },
+    "metrics": {
+      "type": "array",
+      "description": "指标引用：只允许 semantic/metrics.yaml 的 31 个指标名，不重写口径表达式",
+      "items": {
+        "type": "object",
+        "required": [
+          "name"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "name": {
+            "type": "string",
+            "description": "指标名，须存在于 metrics.yaml（如 ad_cost / ltv_total / roi / attrib_rate）"
+          },
+          "window": {
+            "type": "string",
+            "description": "窗口后缀（1d / 24h / 3d / 7d / 30d / 90d / 180d 等）"
+          },
+          "new": {
+            "type": "boolean",
+            "description": "待新增指标（仅 C 类新增指标任务允许；须同轮写入 semantic/metrics.yaml，验收判据含同步校验）"
+          }
+        }
+      }
+    },
+    "output_columns": {
+      "type": "array",
+      "description": "目标表输出列清单",
+      "items": {
+        "type": "object",
+        "required": [
+          "name",
+          "type"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "type": {
+            "type": "string"
+          },
+          "cn": {
+            "type": "string",
+            "description": "中文名"
+          },
+          "note": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "refresh_range": {
+      "type": "object",
+      "description": "回刷范围（必填；缺省规则：A/B 建表默认 full，C 改口径默认最长窗口区间，推不出边界应反问 HITL）",
+      "required": [
+        "mode"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "mode": {
+          "type": "string",
+          "enum": [
+            "full",
+            "last_n",
+            "range"
+          ],
+          "description": "full=全量回刷到上游底表可用 dt 跨度；last_n=近 n 个分区；range=起止 dt"
+        },
+        "n": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "mode=last_n 时的分区数（如 30）"
+        },
+        "start_dt": {
+          "type": "string",
+          "description": "mode=range 时起始 dt（8 位 yyyyMMdd）"
+        },
+        "end_dt": {
+          "type": "string",
+          "description": "mode=range 时结束 dt（8 位 yyyyMMdd）"
+        }
+      }
+    },
+    "restricted_columns": {
+      "type": "array",
+      "description": "涉 restricted 列时显式声明（权限白名单授权钩子；PII 列永远禁入 denylist，不在其列）",
+      "items": {
+        "type": "string"
+      }
+    },
+    "acceptance": {
+      "type": "array",
+      "description": "可执行验收判据（能在 DuckDB 沙箱里跑出 pass/fail，不靠模型自评）",
+      "items": {
+        "type": "string"
+      },
+      "minItems": 1
+    },
+    "mapping": {
+      "type": "array",
+      "description": "「业务原话 → 语义层表 / 字段 / 指标」映射留档（冻结后可回溯到原话；term 是原话里的词，target 是语义层里的名字）",
+      "items": {
+        "type": "object",
+        "required": [
+          "term",
+          "kind",
+          "target"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "term": {
+            "type": "string",
+            "description": "业务原话命中的词（照抄原文）"
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "table",
+              "field",
+              "metric"
+            ]
+          },
+          "target": {
+            "type": "string",
+            "description": "语义层里的表名 / 字段名 / 指标名"
+          }
+        }
+      }
+    }
+  }
+}

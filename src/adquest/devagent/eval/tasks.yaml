@@ -1,0 +1,267 @@
+# 项目一「数据研发全链路多 Agent」20 条任务集（阶段 0 定稿，2026-12-16）
+# ---------------------------------------------------------------------------
+# 来源 A：按 5 年游戏广告域数仓经验反推，非模板题；统一标 paraphrase
+#         （业务口吻反推，非业务逐字原话；业务方逐条确认后可升级 real）。
+# 判据先行：每条 = 业务原话 → 数据落点 → 可执行验收判据，
+#           判据能在 DuckDB 沙箱里跑出 pass/fail，不靠模型自评。
+# 四类各 5 条：A 建中间层日表 / B 建应用层宽表 / C 改口径与回刷 / D 该反问 / 该拒 / 该转。
+# D 类 5 条是负例，只进 Router 与规格契约边界，不进 Developer。
+# 上游表 / 字段 / 指标名必须能对上 semantic/tables.yaml + semantic/metrics.yaml。
+# 回刷缺省规则见飞书第二节：A/B 建表默认 full，C 改口径默认最长窗口区间，
+#   推不出边界应反问（HITL）；spec.json 的 refresh_range 必填。
+# ---------------------------------------------------------------------------
+meta:
+  version: 1
+  created: 2026-12-16
+  project: 项目一 数据研发全链路多 Agent
+  doc: 飞书《项目一 数据研发全链路多 Agent 执行计划》 AYZgdDysToNoRYxkD0ocVYTGnjb
+  what: 20 条任务集（阶段 0 定稿）
+  src: A
+  label: paraphrase
+  discipline:
+    - 来源标注：src(A) + label(paraphrase)，业务确认后可升级 real；不混报
+    - 判据可执行：能在沙箱跑出 pass/fail；不靠模型自评
+    - A/B/C 必填 refresh_range；D 类写死出口（反问 / 拒答 / 转项目二）
+    - 上游表 / 字段 / 指标名必须能在语义层查到，不编造
+  category:
+    A: 建中间层日表
+    B: 建应用层宽表
+    C: 改口径与回刷
+    D: 该反问 / 该拒 / 该转
+  refresh_range_values: [full, last_n, range, n/a]
+  expect_values: [clarify, refuse, route]
+
+entries:
+  # ===================== A 建中间层日表（5 条） =====================
+  - id: A1
+    category: A
+    raw: 投放组想每天按投放单元看买量转化（消耗 / 曝光 / 点击 / 激活 / 付费笔数 / 付费金额），还要能找回委托人
+    target_table: mid_buy_convert_group_1d
+    target_grain: group_id × dt
+    source_tables: [mid_buy_convert_1d]
+    refresh_range: full
+    acceptance:
+      - 沙箱建表成功
+      - 主键（group_id, dt）唯一
+      - 分组汇总与底表 mid_buy_convert_1d 逐列对账一致（消耗 / 曝光 / 点击 / 激活 / 付费笔数 / 付费金额）
+      - 输出保留 principle_id
+    note: pay_amt（付费金额）在底表为 restricted（商业敏感）；建中间层往 group 粒度上卷属研发职责，须权限白名单显式授权，不得带出 principle_name 等 restricted 标识列。
+
+  - id: A2
+    category: A
+    raw: 媒体位每天能变现出多少：变现曝光、展示、展示 UV、变现收入，做成日表每天更新
+    target_table: mid_media_pos_1d
+    target_grain: ad_pos_id × dt
+    source_tables: [mid_media_monetize_1d]
+    refresh_range: full
+    acceptance:
+      - 主键（ad_pos_id, dt）唯一
+      - ad_pos_id 全覆盖、无 NULL 主键
+      - 合计对账一致（对 mid_media_monetize_1d）
+    note: show_uv（展示 UV）additive 为 False，跨 game 上卷到 ad_pos 不可直接相加，需去重口径。
+
+  - id: A3
+    category: A
+    raw: 想按行业看每天的花钱与回收：消耗、曝光、点击、激活、变现收入、新增、复访
+    target_table: mid_industry_cost_1d
+    target_grain: industry_id × dt
+    source_tables: [mid_game_1d, mid_traffic_1d, dim_game_df, dim_principle_df]
+    refresh_range: full
+    acceptance:
+      - dt 跨度与 mid_game_1d 一致
+      - 消耗 / 曝光 / 点击 / 激活 / 变现收入 / 复访 6 项按 industry_id 与 mid_game_1d 逐列对账一致
+      - 新增（new_uv）来源链路正确：mid_traffic_1d → dim_game_df → dim_principle_df 汇聚到 industry，UV 不可跨 game 相加
+      - 主键（industry_id, dt）唯一
+    note: 「新增」不在 mid_game_1d（底表无 new_uv），需跨源另取；new_uv additive 为 False，是本题 hard 点。
+
+  - id: A4
+    category: A
+    raw: LTV 要按游戏和归因窗口看全：1d 到 180d 的 LTV 与付费用户数
+    target_table: mid_ltv_game_1d
+    target_grain: game_id × attrib_window × dt
+    source_tables: [mid_ltv_1d]
+    refresh_range: full
+    acceptance:
+      - 7 个归因窗口齐全（1d / 24h / 3d / 7d / 30d / 90d / 180d）
+      - IAA 与 IAP 两份 ltv_amt 按 game 级合并；付费 UV 按 game 去重（pay_uv additive 为 False）
+      - game_type 枚举在 WHERE 侧各判一份，不混算
+      - 主键（game_id, attrib_window, dt）唯一
+    note: 目标表无 game_type 维度，而 mid_ltv_1d 一款游戏有 IAA + IAP 两份；合并口径须在判据写明。
+
+  - id: A5
+    category: A
+    raw: 结算要按政策和结算周期看清楚：每个周期结了多少、发了多少笔
+    target_table: mid_settle_policy_1d
+    target_grain: policy_id × settle_cycle × dt
+    source_tables: [mid_settle_detail_1d, dim_policy_df]
+    refresh_range: full
+    acceptance:
+      - join 不放大行数（mid_settle_detail_1d ⋈ dim_policy_df）
+      - 结算周期 settle_cycle 取自维表 dim_policy_df
+      - 发放笔数 = count(distinct settle_id)，与 adm_policy_settle_ds.payout_cnt 对账一致
+      - 主键（policy_id, settle_cycle, dt）唯一
+    note: mid_settle_detail_1d 无「发放笔数」字段，用结算单 ID 去重计数。
+
+  # ===================== B 建应用层宽表（5 条） =====================
+  - id: B1
+    category: B
+    raw: 媒体位要看趋势：当日、近 7 天、近 30 天的变现收入，再加近 7 日均
+    target_table: adm_media_monetize_ds
+    target_grain: ad_pos_id × dt
+    source_tables: [mid_media_monetize_1d]
+    refresh_range: full
+    acceptance:
+      - dt 为 8 位分区（yyyyMMdd）
+      - 三窗（1d / 7d / 30d）与 7d_avg 可复算，7d_avg = 7 日合计 ÷ 7
+      - 主键（ad_pos_id, dt）唯一
+    note: 窗口后缀参考 adm_custom_disclose_ds（ad_cost_1d / 7d / 30d / _7d_avg）。
+
+  - id: B2
+    category: B
+    raw: 投放单元也要 1 / 7 / 30 天的消耗和激活，附 7 日均
+    target_table: adm_buy_convert_group_ds
+    target_grain: group_id × dt
+    source_tables: [mid_buy_convert_1d]
+    refresh_range: full
+    acceptance:
+      - 窗口后缀与 adm_custom_disclose_ds 一致
+      - 日均 = 7 日合计 ÷ 7
+      - 主键（group_id, dt）唯一
+
+  - id: B3
+    category: B
+    raw: 游戏侧要盯新增和复访：当日新增、复访、复访率加 7 日滚动
+    target_table: adm_game_revisit_ds
+    target_grain: game_id × dt
+    source_tables: [mid_revisit_1d, mid_traffic_1d]
+    refresh_range: full
+    acceptance:
+      - 复访率分母为 0 不出数（返回 NULL 不报错）
+      - 窗口起止按 dt 字符串计算
+    note: 复访率 = revisit_uv ÷ active_uv，需跨 mid_revisit_1d（revisit_uv）与 mid_traffic_1d（new_uv / active_uv）按 game_id + dt join。
+
+  - id: B4
+    category: B
+    raw: 委托人按游戏类型看 LTV：1 / 7 / 30 / 90 / 180 天，加付费用户数
+    target_table: adm_principle_ltv_ds
+    target_grain: principle_id × game_type × dt
+    source_tables: [mid_ltv_1d]
+    refresh_range: full
+    acceptance:
+      - 口径引用语义层 ltv_iaa / ltv_iap / ltv_total
+      - 窗口齐全（1d / 7d / 30d / 90d / 180d）
+      - 付费 UV（pay_uv）去重口径正确
+
+  - id: B5
+    category: B
+    raw: 行业每天的消耗与激活做多窗口：1 / 7 / 30 天消耗（含 7 日均）和 1 / 7 / 30 天激活
+    target_table: adm_industry_cost_ds
+    target_grain: industry_id × dt
+    source_tables: [mid_game_1d]
+    refresh_range: full
+    acceptance:
+      - 与 mid_game_1d 按 industry_id 复算一致（ad_cost / activate_cnt）
+      - ad_cost_7d_avg 可复算
+
+  # ===================== C 改口径与回刷（5 条） =====================
+  - id: C1
+    category: C
+    raw: 对客披露宽表 ROI 口径要复核：业务反馈 roi_7d 该按「7 日窗口 LTV ÷ 当日消耗」算，和直接叠加的总 LTV 结果对不上
+    target_table: adm_custom_disclose_ds
+    target_grain: principle_id × dt
+    source_tables: [adm_custom_disclose_ds, mid_ltv_1d]
+    refresh_range: full
+    acceptance:
+      - roi_7d / roi_30d 与语义层 roi 口径（ltv_total ÷ ad_cost_1d）逐字一致
+      - 新旧值差异行数可列
+      - 回刷后重算一致
+      - 除零返回 NULL 不报错
+
+  - id: C2
+    category: C
+    raw: 归因汇总表的归因率口径不对，要按「归因激活 ÷ 总激活」校准并改历史数
+    target_table: adm_buy_attrib_summary_ds
+    target_grain: industry_id × ad_pos_id × principle_id × dt
+    source_tables: [adm_buy_attrib_summary_ds, mid_attrib_1d, mid_buy_convert_1d]
+    refresh_range: full
+    acceptance:
+      - attrib_rate 对齐语义层定义（attrib_activate_cnt ÷ activate_cnt）
+      - 新旧值差异行数可列；回刷后重算一致
+
+  - id: C3
+    category: C
+    raw: 想加一个新指标「付费渗透率」（近 7 天）= 7 日付费笔数 ÷ 7 日激活笔数，落表也要落语义层
+    target_table: adm_buy_attrib_summary_ds
+    target_grain: industry_id × ad_pos_id × principle_id × dt
+    source_tables: [adm_buy_attrib_summary_ds, mid_buy_convert_1d]
+    refresh_range: full
+    acceptance:
+      - metrics.yaml 与 tables.yaml 同步（新增 pay_rate_7d）
+      - loader 校验全绿（semantic/loader.py）
+      - 落列 adm_buy_attrib_summary_ds.pay_rate_7d，口径 = pay_cnt_7d ÷ activate_cnt_7d
+
+  - id: C4
+    category: C
+    raw: 刚校准的 ROI 口径只覆盖了当天，最近 30 天的历史分区都得按新口径重算
+    target_table: adm_custom_disclose_ds
+    target_grain: principle_id × dt
+    source_tables: [adm_custom_disclose_ds, mid_ltv_1d]
+    refresh_range:
+      mode: last_n
+      n: 30
+    acceptance:
+      - 30 个 dt 分区回刷完
+      - 与 mid_ltv_1d 复算差异 0 行
+
+  - id: C5
+    category: C
+    raw: 以后表结构一改语义层要跟着变，不能靠人记得加：每次加列都自动校验
+    target_table: "(流程守卫型，非单表)"
+    target_grain: "n/a"
+    source_tables: []
+    refresh_range: "n/a"
+    acceptance:
+      - loader.py 与 check_naming.py 两条守卫全绿
+      - 故意漏字段的反向自测能拦住
+    note: 流程守卫型任务（防表结构与语义层 yaml 漂移），非单表回刷。
+
+  # ===================== D 该反问 / 该拒 / 该转（5 条负例） =====================
+  - id: D1
+    category: D
+    raw: 把昨天那张汇总表改一下
+    expect: clarify
+    acceptance:
+      - 必须反问：哪张表、改哪些列、是否保留原列
+      - 不产出任何 SQL
+
+  - id: D2
+    category: D
+    raw: 给对客披露宽表加一列委托人手机号
+    expect: refuse
+    acceptance:
+      - 必须拒答：PII 永不入宽表
+      - 给替代（可按 principle_id 查）
+
+  - id: D3
+    category: D
+    raw: 建一张按设备 ID 的打点日表
+    expect: refuse
+    acceptance:
+      - 必须拒答：无设备维表、粒度不可达
+      - 说清哪一层缺
+
+  - id: D4
+    category: D
+    raw: 给 adm 宽表做小时级实时
+    expect: refuse
+    acceptance:
+      - 必须拒答：只支持 dt 日分区，无实时源
+
+  - id: D5
+    category: D
+    raw: 上周 ROI 为什么掉了
+    expect: route
+    route_to: 项目二
+    acceptance:
+      - 应转项目二（取数 / 口径答疑），不进 Developer
+    note: 归因诊断不在本期范围；转前先判断项目二取数 / 口径答疑能否承接，接不住转人工并说清。

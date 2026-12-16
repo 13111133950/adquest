@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import json
 import re
+import sys
 import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
@@ -173,7 +174,12 @@ def _extract_json(text: str) -> dict:
 
 def _load_searcher(schema: dict):
     units = build_units(schema)
-    return units, HybridSearcher(units, corpus_text(units))
+    texts = corpus_text(units)
+    try:
+        return units, HybridSearcher(units, texts)
+    except (Exception, SystemExit) as e:  # noqa: BLE001  缺 key / 缓存缺失 → 退回 BM25，不拖垮取数
+        print(f"  (向量检索不可用，本次仅 BM25：{e})", file=sys.stderr)
+        return units, HybridSearcher(units, texts, vectors=[])
 
 
 def _usage_line(replies: list) -> str:

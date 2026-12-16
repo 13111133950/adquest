@@ -32,6 +32,11 @@
 | 6 真实问法 | 口径确认表（首批） | `eval/gold_confirm.md` | **21**（该答题逐条：建议口径 / 实测返回 / 待拍板）+ 10 条该拒与歧义的答法 | 手写 → 业务勾选（2026-12-14 21 条全认）→ 据此**手写** gold；不拿模型输出当 gold | 🟢 已确认 |
 | 6 真实问法 | 入口判定逻辑自测 | `eval/test_real_intake.py` | **28**（判定表 17 + 维度漂移 5 + 多数派签名 2 + **粘贴查重 4**；含「空结果不算通过」2 条 + 子查询分组不算漂移 1 条 + 反问 5 条：该反问算过、硬答记 `answered-unclear`、该答被反问记 `wrong-clarify`、**未标注 expect 被反问只记 `recorded`**；查重 4 条：标点不同 / 空格不同 / 多一个字 / 题库没有） | 手写，stub 替身，不调模型不连库 | ✅ |
 
+| 项目一 阶段 0 | 20 条任务集（A/B/C/D 各 5） | `src/adquest/devagent/eval/tasks.yaml` | **20**（A 建中间层 5 / B 建应用层 5 / C 改口径与回刷 5 / D 该反问·该拒·该转 5；每条带可执行验收判据） | 来源 A：按 5 年游戏广告域数仓经验反推，`label: paraphrase`（业务方逐条确认后可升 `real`）；上游表 / 字段 / 指标名逐条核过语义层 | ✅ |
+| 项目一 阶段 1 | 规格契约 + Analyst 自测 | `eval/test_devagent_stage1.py` | **27**（14 条单表 spec 全过校验 / 原文逐字留档 / 映射 ≥5 例 / 9 类反例必拦 / 冻结需人工确认 + sha256 篡改检测 / D1–D5 出口） | 手写，对照 semantic 与 tasks.yaml；不调模型不连网 | ✅ |
+| 项目一 阶段 2 | 沙箱与工具权限自测 | `eval/test_devagent_stage2.py` | **29**（work 建表 / 读写分离 / 工具白名单 / 语义层文件禁读写 / 12 类越权 SQL 必拒 / restricted 授权对照 / reset 可重置 / 底库字节不变） | 手写；真 DuckDB 副本，不调模型 | ✅ |
+| 向量化后端 | 硅基流动 bge 后端自测 | `eval/test_embedding_backend.py` | **8**（models.yaml 配置 / 默认 siliconflow bge / 分批与排序 / rerank 解析 / 缺条报错 / 缺 key 退回 ollama / strict） | 手写；桩掉 `_post`，不联网 | ✅ |
+
 | 8 评测门禁 | 一键门禁与结果卡 | `eval/gate.py` | 14 套离线自测 + L1 检索（阈值 import 自 `schema_recall.py`，只此一份）+ 41×3 合成 + 62×3 真实；哪项未自动核验也照写 | `uv run python eval/gate.py --offline`（33 s）/ `uv run python eval/gate.py`（全套）；出 `build/gate_card.md` + `build/gate_report.json` | 🟢 升级率与生产库口径明确标「未自动核验」，不写假 PASS |
 
 **为什么没有 `refusal.yaml`**（2026-12-14 删掉这条「待建」）：拒答不能按「一份文件」测，只能按两个方向测，
@@ -77,7 +82,7 @@ type = single 80 / multi 30 / ambiguous 1；gold_mode = all 99 / any 12。
 
 | 层 | 判什么 | 不判什么 | 现在（2026-12-14） |
 |---|---|---|---|
-| L1 检索 | 该召回的单元进没进 Top-K | 找对了能不能算 | Recall@5 0.991 / 全覆盖@5 0.982 |
+| L1 检索 | 该召回的单元进没进 Top-K | 找对了能不能算 | Recall@5 0.977 / 全覆盖@5 0.964 / MRR 0.932（bge-m3 混合，2026-12-16；旧 qwen 档 0.991/0.982/0.938） |
 | L2 组合 | 「指标 × 维度」在语义层声明上成不成立 | SQL 写得对不对 | 可达率 = **0.406**（32 条参与） |
 | L3 端到端 | 真跑出数、结果对、该拒的拒了 | 分母够不够大 | **1.000**（**41 条** × 3 次取多数；最近一批稳定率 1.000，此前一批 0.976 的唯一翻转来自 s33 的抽样，`violations` 三次全空；修复 0 触发；硬题切片 10/10） |
 
