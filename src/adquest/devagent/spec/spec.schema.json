@@ -21,8 +21,8 @@
     },
     "task_id": {
       "type": "string",
-      "pattern": "^[A-D][1-5]$",
-      "description": "对应 eval/tasks.yaml 的任务编号（A1–D5）"
+      "pattern": "^(?:[A-D][1-5]|N\\d{6}_[a-z0-9]{4})$",
+      "description": "对应 eval/tasks.yaml 的任务编号（A1–D5）；新需求由 LLM 起草时用 N<yymmdd>_<4位hex>"
     },
     "raw": {
       "type": "object",

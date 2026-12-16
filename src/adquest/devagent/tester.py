@@ -847,12 +847,18 @@ def _write_text(path: Path, text: str) -> None:
 
 
 def generate_tests(task_id: str, out_dir: Path | str = DEFAULT_TESTS,
-                   specs_dir: Path | str | None = None) -> Path:
-    """生成单条任务的 tests.yaml；单表任务只从冻结规格读。"""
+                   specs_dir: Path | str | None = None,
+                   entry: dict | None = None) -> Path:
+    """生成单条任务的 tests.yaml；单表任务只从冻结规格读。
+
+    ``entry``：新需求（task_id 为 N<yymmdd>_<hex>，不在 tasks.yaml 里）由调用方传入最小条目
+    （id / category / raw / target_table / target_grain / source_tables / refresh_range / acceptance），
+    其余校验与用例派生仍只读冻结 spec + 语义层。
+    """
     entries = {e["id"]: e for e in analyst.load_tasks()}
-    if task_id not in entries:
+    entry = entries.get(task_id) or entry
+    if entry is None:
         raise TesterError(f"未知任务：{task_id}")
-    entry = entries[task_id]
     sem = spec_validate.load_semantics()
     if analyst.is_spec_task(entry):
         spec = analyst.load_frozen(task_id, specs_dir or analyst.DEFAULT_OUT)

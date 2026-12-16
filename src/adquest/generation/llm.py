@@ -14,10 +14,12 @@ from __future__ import annotations
 
 import json
 import os
+import threading
 import time
 import urllib.error
 import urllib.request
 from dataclasses import dataclass
+from datetime import datetime, timezone
 
 from ..retrieval.embedding import api_key
 
@@ -28,6 +30,28 @@ ESCALATE_MODEL = "qwen4-max"
 
 class NeedsApproval(RuntimeError):
     """升级到 Max 档被拦下。调用方只能走拒答分支，不许自己换模型。"""
+
+
+_AUDIT_LOCK = threading.Lock()
+
+
+def audit(event: str, **fields) -> None:
+    """把一次模型调用 / 升级请求追加到调用台账（仅当设置 ADQUEST_LLM_AUDIT 时）。
+
+    只记「发生了什么」，不改任何调用决策——是否升级仍由 request_escalation 的
+    NeedsApproval 拦下。门禁脚本用这份台账自动统计升级率（升级请求 / 总调用）。
+    """
+    path = os.environ.get("ADQUEST_LLM_AUDIT")
+    if not path:
+        return
+    rec = {"ts": datetime.now(timezone.utc).isoformat(timespec="seconds"), "event": event}
+    rec.update(fields)
+    try:
+        with _AUDIT_LOCK:
+            with open(path, "a", encoding="utf-8") as fh:
+                fh.write(json.dumps(rec, ensure_ascii=False, default=str) + "\n")
+    except OSError:
+        pass
 
 
 class EmptyContent(RuntimeError):
@@ -77,12 +101,14 @@ def chat(
     content 返回空串（见 EmptyContent）。
     """
     if model == ESCALATE_MODEL:
+        audit("escalation_request", model=model, source="chat")
         raise NeedsApproval(
             "调用 Qwen4-Max 需要用户明确确认（config/models.yaml: policies.escalation_requires_user_approval）"
         )
     key = api_key()
     if not key:
         raise SystemExit("缺 DASHSCOPE_API_KEY（放 config/.env 或环境变量）")
+    audit("call_request", model=model, temperature=temperature, max_tokens=max_tokens)
 
     payload = {
         "model": model,
@@ -134,7 +160,7 @@ def chat(
             f"推理 {thinking_tokens} tok / 输出上限 {max_tokens}）；"
             f"思考型模型的推理计入 max_tokens，需抬高上限或关掉 thinking"
         )
-    return Reply(
+    reply = Reply(
         text=text,
         model=body.get("model", model),
         prompt_tokens=usage.get("prompt_tokens", 0),
@@ -143,10 +169,15 @@ def chat(
         reasoning_tokens=thinking_tokens,
         latency_ms=latency,
     )
+    audit("call_done", model=reply.model, prompt_tokens=reply.prompt_tokens,
+          completion_tokens=reply.completion_tokens, cached_tokens=reply.cached_tokens,
+          latency_ms=reply.latency_ms)
+    return reply
 
 
 def request_escalation(reason: str) -> None:
     """升级入口：只有人类能批准。永远抛，不会返回一个模型句柄。"""
+    audit("escalation_request", model=ESCALATE_MODEL, source="request_escalation", reason=reason)
     raise NeedsApproval(
         f"需要升级到 {ESCALATE_MODEL}，必须先取得用户确认。原因：{reason}。"
         f"未确认前按 policies.fallback_on_approval_denied 拒答。"

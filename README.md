@@ -181,7 +181,19 @@ uv run python -m adquest.devagent.harness --replay runs/stage7_A1/trace.jsonl   
 uv run python eval/test_devagent_stage8.py        # 跑批口径 / 单 Agent 判分正反例 / --offline 门禁 / 本地服务端点自测（55 条）
 uv run python eval/devagent_gate.py               # 20 条 ×3 多 Agent + 单 Agent 真调 qwen4-35b-a3b 同题对照 → build/devagent_gate_card.md + report.json
 uv run python eval/devagent_gate.py --offline     # 只跑多 Agent×3，单 Agent 项标「未自动核验」（不调模型）
-uv run python -m adquest.devagent.webapp          # 本地 HTML 演示服务 → http://127.0.0.1:8760（现场跑单条任务）
+uv run python eval/devagent_gate.py --offline --prod-db /path/prod.duckdb   # 附加真实库口径核验（caliber 7 项）
+uv run python -m adquest.devagent.caliber --db adquest.duckdb   # 口径核验器单跑（合成库 7/7）
+uv run python -m adquest.devagent.webapp          # 本地 HTML 演示服务 → http://127.0.0.1:8760（两页签：交互工作台 + 评测看板）
+
+# 项目一 devagent（阶段 8.5/8.6：交互工作台：输入需求 → 逐环执行 + 人工审批 + 口语重起草 + 归档删除）
+uv run python eval/test_devagent_console.py       # 逐环推进 / 自然语言重起草 / 三个审批卡点 / 打回重修 / 修复上限 / 归档删除 / DDL 预览 / HTTP 全端点自测（74 条）
+uv run python eval/test_devagent_gate_auto.py     # 门禁边界自动核验：LLM 调用台账 / 升级率判据 / caliber 正反例 / --prod-db 集成（15 条）
+
+# 项目一 devagent（阶段 8.7：相似度 >90% 推荐已上线表 + 查询 SQL / 全新需求 LLM 起草 + 校验器预演 + 审批冻结）
+uv run python eval/test_devagent_new_demand.py    # 推荐 / 查询 SQL 实测 / 新需求规范化与校验拒绝 / mock LLM 重试红线 / 新需求端到端交付 / HTTP 与页面（42 条）
+uv run python -m adquest.devagent.demand "从 mid_game_1d 看每天各行业的投放消耗与激活量"   # 推荐已上线表 + 可执行查询 SQL（--task-id A1 等）
+uv run python -m adquest.devagent.spec.new_demand --text "按游戏和渠道看每天各渠道的流量表现（DAU、新增、活跃、付费用户）"  # 新需求 LLM 起草（真实调 qwen4-35b-a3b）
+uv run python -m adquest.devagent.webapp          # 默认「交互工作台」页签（浅色界面）：输入需求 → Router(推荐已有表/查询 SQL 或新需求起草)→Analyst→审批冻结(含 DDL 预览)→Developer→Tester→Reviewer→终审
 
 # 阶段 7 服务化（多两个 web 依赖）
 uv sync --extra service --group dev
@@ -197,24 +209,38 @@ ADQUEST_PORT=8010 ADQUEST_W_VEC=0 uv run adquest-serve   # 换端口 / 显式关
 
 ## 项目一 devagent · 阶段 8 结果（2026-12-16）
 
-`uv run python eval/devagent_gate.py` 一次跑完 20 条 ×3（多 Agent + 单 Agent 真调生成档同题对照），
+`uv run python eval/devagent_gate.py --prod-db build/snapshots/adadm_snapshot_20261216.duckdb`
+一次跑完 20 条 ×3（多 Agent + 单 Agent 真调生成档同题对照 + 边界两项），
 产 `build/devagent_gate_card.md` / `build/devagent_gate_report.json`（与项目二 `build/gate_card.md` **分开，不混报**）：
 
 | 指标 | 多 Agent（确定性规格驱动，不调 LLM） | 单 Agent（qwen4-35b-a3b，真调，×3） |
 | --- | --- | --- |
-| 一次通过率 | **1.0000**（60/60） | **0.5667**（34/60；单表 16/42、流程守卫 3/3、出口 15/15） |
-| 结论一致率（×3） | **1.0000**（20 条全一致） | 0.8500 |
+| 一次通过率 | **1.0000**（60/60） | **0.5333**（32/60；单表 14/42、流程守卫 3/3、出口 15/15） |
+| 结论一致率（×3） | **1.0000**（20 条全一致） | 0.9000 |
 | 平均人工干预次数 | **0.0000**（只计开发链路异常介入） | —（一次 prompt 无修复轮） |
 | 自修一次成功率 | **N/A**（首轮失败 0 次，分母 0 不报 1.0） | — |
-| 成本 / tokens | ¥0（规则与模板，不调模型） | ¥0.049454 / 125,862+18,395（约 2.16 s/条） |
-| 对照差值 | 多 Agent − 单 Agent = **+0.4333** | — |
+| 成本 / tokens | ¥0（规则与模板，不调模型） | ¥0.046968 / 125,862+17,562（约 3.07 s/条、max 8.32 s） |
+| 对照差值 | 多 Agent − 单 Agent = **+0.4667** | — |
 
-门禁结论 **PASS，另有 2 项未自动核验**（升级率 <20%、生产库口径——要人工查日志 / 拿真实数据另验）。
+门禁结论（2026-12-16 22:19 全量重跑，162.6 s）：**PASS，另有 0 项未自动核验**——
+升级率 **0.0000**（升级请求 0 / 模型调用 60 + 升级请求 0；来自 LLM 调用台账 `build/devagent_gate_report_llm_audit.jsonl`）；
+`--prod-db` 指定快照 `adadm_snapshot_20261216.duckdb` 经 `caliber.py` 核验 **7/7 通过**。
+该快照是本地 `adquest.duckdb` 的副本（测试快照），**不等于真实生产库已核验**：真正生产口径仍需用真实生产库快照加 `--prod-db` 重跑；
+未接入时门禁仍标「未自动核验」并写明合成库口径自洽 7/7；离线模式升级率也仍标「未自动核验」（无模型调用不写假 0）。
+注：单 Agent `temperature=0` 不保证逐字复现，同代码多轮实测 0.5667 / 0.5167 / 0.5333；成绩按单轮抽样照报、并另报一致率（0.90）。
 限制照写：多 Agent 侧当前是确定性规格驱动（不调 LLM），不是「同模型换架构」的纯对照；
 单 Agent 判分仍用既有 `tests.yaml` 作尺子（不喂给模型）；样本为合成数据 + 反推任务集（`label: paraphrase`）。
-本地演示服务：`uv run python -m adquest.devagent.webapp` → http://127.0.0.1:8760
-（`/` 单页、`/health`、`/api/report`、`/api/tasks`、`/api/task/<id>`、`POST /api/run/<id>` 现场跑一条；
-详见 [阶段 8 说明](docs/devagent-demo.md)）。
+本地演示服务：`uv run python -m adquest.devagent.webapp` → http://127.0.0.1:8760（1.4.0，浅色玻璃拟态视觉，两页签）：
+- **交互工作台**（阶段 8.5/8.6/8.7）：输入业务需求 → ① Router 分诊（同时判断是否已有需求：相似度 **>90%** 且目标表已上线 → **优先推荐已有表**并直接给只读实测过的**查询 SQL** + 样例行可复制；点名已上线表也直接推荐；命中但表未上线提示按任务开发；都不命中 → **按新需求起草**：生成档 `qwen4-35b-a3b` 起草新规格（任务号 `N<yymmdd>_<4位hex>`）+ 校验器严格预演（语义层白名单 / build 计划 / PII·restricted / Developer 预演 / 测试覆盖）+ 失败带错误重试 1 次，绝不升 Max）→ ② Analyst 起草规格 → **人工审批① 口语重起草 / 快捷 chips / 目标表+源表 DDL 预览 / 来源标记（新需求 · LLM 起草 或 采用已上线表推荐）/ 确认冻结 / 驳回** →
+  ③ Developer → ④ Tester → ⑤ Reviewer → **人工审批② 打回重修/转人工** 或 **人工审批③ 终审放行**；
+  提交身份固定为数据研发工程师（拥有全流程权限，页面不设角色选择入口）；
+  每步人工点击推进一环（会话态自动折叠 Hero 与输入卡，点「＋ 新需求」再展开；需求框 Enter/Ctrl+Enter 提交，错误右下角 toast），
+  会话条支持归档 / 取消归档 / 显示已归档 / 删除，会话落 `runs/console/<sid>/`，接口 `/api/console/*`
+  （详见 [演示说明](docs/devagent-demo.md) 第五节）；审批① 的 DDL 预览随 JSON 编辑实时刷新（`POST .../ddl-preview`）；
+  界面：左侧导航（品牌 / 页签 / 6 Agent 编队 / 引擎在线卡）+
+  顶栏 + Hero + 渐变边框输入卡 + 6 节点执行链路 + 审批面板（spec 摘要 tiles + DDL 预览）+ 产物卡 + trace 日志；
+- **评测看板**：`/api/report`、`/api/tasks`、`/api/task/<id>`、`POST /api/run/<id>` 现场跑一条。
+详见 [阶段 8 说明](docs/devagent-demo.md)。
 
 <details>
 <summary><b>上云（平台一键发布 / 公网链接）</b></summary>
@@ -263,7 +289,7 @@ adquest/
 ├── uv.lock               # 锁定版本（入库，保证可复现）
 ├── HANDOFF.md            # 交接说明：恢复现场、当前进度、已锁定纪律
 ├── src/adquest/          # 包本体：generation/（生成·校验·修复·三个出口）、retrieval/（BM25+向量）、service/（阶段 7 HTTP 层 + 单页）
-├── src/adquest/devagent/ # 项目一 数据研发多 Agent（阶段 0–8）：Analyst 规格冻结（读前审批）/ Developer 最小闭环 + build 计划 / Tester 测试 YAML+报告 / Reviewer 七类规则 + 有限次修复循环 / Router 入口 / harness（状态图·检查点续跑·上下文契约·预算硬上限·逐跳 trace）/ batch（20 条×3 跑批 + 单 Agent 同题对照）/ webapp（本地 HTML 演示服务）
+├── src/adquest/devagent/ # 项目一 数据研发多 Agent（阶段 0–8.7）：Analyst 规格冻结（读前审批）+ 新需求 LLM 起草（spec/new_demand.py）/ Developer 最小闭环 + build 计划 / Tester 测试 YAML+报告 / Reviewer 七类规则 + 有限次修复循环 / Router 入口 / demand（相似度 >90% 推荐已上线表 + 查询 SQL）/ harness（状态图·检查点续跑·上下文契约·预算硬上限·逐跳 trace）/ batch（20 条×3 跑批 + 单 Agent 同题对照）/ workflow（交互工作台会话引擎：逐环执行 + 三个审批卡点 + 口语重起草 + 推荐采用 + 新需求留档 + 归档删除）/ caliber（真实库口径 7 项核验）/ webapp + webapp_page（本地 HTML 两页签：浅色玻璃拟态交互工作台 + 评测看板，1.4.0）
 ├── Dockerfile            # 镜像内自己造数建库；无 ollama 时退 BM25（/api/health 会明说）
 ├── docker-compose.yml    # docker compose up --build → :8000
 ├── sql/schema.sql        # 22 张表 DDL（DuckDB，本地可执行 / 唯一来源）
@@ -483,6 +509,8 @@ adquest/
 
 **还没做的。**
 项目二阶段 8 作品化（3 分钟演示录屏 + 对外结果卡）尚未做。项目一阶段 8 已有结果卡
-`build/devagent_gate_card.md` 与本地演示服务（`python -m adquest.devagent.webapp`），但演示录屏与云端部署未做。
-另外两项门禁结果卡明确标了「未自动核验」：升级率 <20% 要人工查日志；
-合成数据的口径要在生产库上另验一次才算数。
+`build/devagent_gate_card.md` 与本地演示服务（`python -m adquest.devagent.webapp`，1.4.0 浅色界面，含「交互工作台」逐环执行 + 人工审批
++ 口语重起草 + 权限固定为数据研发工程师 + 审批① DDL 预览 + 相似度 >90% 推荐已上线表与查询 SQL + 全新需求 LLM 起草 + 归档删除，与「评测看板」两页签），但演示录屏与云端部署按要求暂停、未做。
+项目一的门禁边界两项已改为自动核验（升级率走 LLM 调用台账；真实库口径接 `--prod-db` 跑 `caliber.py`）——
+前者有模型调用才是真判据（离线仍标未自动核验），后者要对**生产库快照**接 `--prod-db` 才算 PASS
+（未接入仍标未自动核验并写明合成库自洽 7/7）；项目二 `eval/gate.py` 这两项仍照旧标「未自动核验」。

@@ -58,7 +58,65 @@ token AYZgdDysToNoRYxkD0ocVYTGnjb）。与项目二（generation / retrieval / s
                              build/devagent_gate_card.md + report.json（与项目二 build/gate_card.md 分开）
 - eval/test_devagent_stage8.py —— 阶段 8 自测 55/55（口径/判分/门禁离线端到端/服务端点）
 
-阶段 0–8 已收口（2026-12-16）。
+阶段 8.5（2026-12-16 交互工作台）：
+- workflow.py            —— 交互工作台会话状态机：输入需求 → ① Router → ② Analyst 起草 →
+                              人工审批① 自然语言重起草（redraft_spec：换任务 / 输出列与指标增删 / 追加验收）+
+                              确认冻结（approve_spec / reject_spec）→ ③ Developer → ④ Tester →
+                              ⑤ Reviewer → 人工审批② 打回重修 / 转人工（decide_repair）→
+                              人工审批③ 终审放行（final_approve）→ done；每步只跑一环，会话产物落
+                              runs/console/<sid>/（session.json / trace.jsonl / specs / tests / attempts / sandboxes）
+- webapp_page.py         —— 本地服务单页（两页签：默认「交互工作台」+「评测看板」；需求框 Enter 提交 + 错误 toast）
+- webapp.py              —— 1.2.0：新增 /api/console/tasks、/api/console/sessions、/api/console/sessions/<sid>、
+                              POST /api/console/sessions、POST /api/console/sessions/<sid>/<action> 十个动作；/health 增 console
+- eval/test_devagent_console.py —— 阶段 8.5 自测 60/60（状态机各卡点 / 自然语言重起草 / 打回重修 / 修复上限 / 真服务端点端到端）
+
+阶段 8.6（2026-12-16 门禁自动核验 + 工作台缺口 + 云端前视觉改版）：
+- `generation/llm.py` 新增 LLM 调用台账 `audit()`（环境变量 `ADQUEST_LLM_AUDIT` 设置时追加 JSONL）：
+  `call_request` / `call_done` / `escalation_request`；`model == ESCALATE_MODEL` 仍先记台账再抛
+  `NeedsApproval`，不改变任何调用决策
+- `src/adquest/devagent/caliber.py` —— 口径核验器（read_only 打开 DuckDB，7 项：表集合 / 字段名·顺序·类型 /
+  唯一键 count distinct 对账 / dt 非空且分区连续 / known_gaps 全 NULL↔登记 / 指标 formal 字段·窗口可解析 /
+  指标 grains ↔ 表 *_id 列）；CLI `python -m adquest.devagent.caliber --db <path> [--json]`；合成库 7/7
+- `eval/devagent_gate.py` —— 门禁边界两项自动核验：升级率（LLM 调用台账，升级请求/(调用+升级请求) ≤
+  `config/models.yaml` `sql_generation.gates.escalation_rate_max`）、真实库口径（`--prod-db` /
+  `ADQUEST_PROD_DB` 接入生产库快照跑 caliber）；无调用/未接入仍标「未自动核验」并写明合成库自洽 N/N；
+  报告新增 `boundary` 块
+- `workflow.py` —— 重起草口语写法扩展（把字句 / 后置定语 / 删除验收 等）；会话归档 / 取消归档 / 删除；
+  `list_sessions(include_archived=)`；`ddl_preview(spec)` 生成目标表建表 DDL（与 Developer 实际生成一致）+
+  源表结构 DDL，会话详情带 `ddl_preview`；`webapp.py` 1.3.0 增 archive / delete / ddl-preview 端点与列表过滤；
+  新建会话省略 role 默认 data_engineer（拥有全流程权限）
+- `webapp_page.py` —— 浅色玻璃拟态 + 柔和渐变背景 + 左侧导航（品牌 / 页签 / 6 Agent 编队 / 引擎在线卡）+
+  顶栏 + Hero + 渐变边框输入卡（不设角色选择入口，固定数据研发工程师身份）+ 会话条（＋新需求 / 归档 / 删除 /
+  显示已归档）+ 6 节点执行链路 + 审批① spec 摘要 tiles + 目标表/源表 DDL 预览（随 JSON 编辑实时刷新）+
+  快捷指令 chips + 产物卡 + trace 日志 + 浅色重样式评测看板（纯手写无外链）
+- 自测：`eval/test_devagent_gate_auto.py` 15/15、`eval/test_devagent_console.py` 74/74、
+  `eval/test_devagent_stage8.py` 55/55
+
+阶段 8.7（2026-12-16 新需求 LLM 起草（方案 A）+ 已有需求相似度推荐已上线表与查询 SQL）：
+- `spec/new_demand.py` —— 新需求起草：生成档 `qwen4-35b-a3b`（绝不升 Max，`NeedsApproval` 透传）按语义层目录
+  起草精简 JSON（target / source_tables / metrics / refresh_range / build / restricted_columns?）；
+  `normalize_spec` 补全 task_id（`N<yymmdd>_<4位hex>`）/ output_columns（类型中文名从语义层派生）/
+  acceptance（按 build 生成，对齐 tester 覆盖关键词）；`validate_new_spec` = `validate_spec` +
+  Developer 预演（`plan_build/build_ddl/_source_span/resolve_window/build_load_sql`，不执行）+
+  `tester.derive_tests` 固定判据无 manual；失败带错误回喂重试（默认 2 次，temperature=0），仍失败
+  `NewDemandError` 草案不落盘；留档 usage/log
+- `spec/validate.py` / `spec.schema.json` —— 任务号正则放行 `N\d{6}_[a-z0-9]{4}`，新任务号跳过 tasks.yaml 对照
+- `demand.py` —— 已有需求相似度命中（SequenceMatcher 归一化相似度 > 90%，精确命中/点名表名 = 1.0）+
+  已上线表推荐：`table_status` 只读查 `adadm.<table>`（有数据才算上线）；命中且上线 → 推荐已有表 +
+  只选 `exposure=query` 列、近 7 分区、LIMIT 200 的查询 SQL，并只读实测返回行数与前 3 行样例；
+  命中未上线不推荐直查；未命中但点名已上线表也推荐；都不命中提示按新需求起草
+- `tester.py` —— `generate_tests(..., entry=)` 支持新任务号（由调用方传最小 entry）
+- `analyst.py` —— `_build_output_columns` 增维表 join 带入列类型元数据查找
+- `workflow.py` —— 会话增 `recommendation / draft_source / new_demand`；`step_router` 算推荐并写日志；
+  `step_analyst(sid, task_id=None, new=False)` 新需求走 LLM 起草，否则优先采用推荐任务（`via_recommend`）；
+  `redraft_spec` 支持新需求「重新起草」重置回 LLM 初稿；`approve_spec` 对新需求生成 tests.yaml + manifest 确认
+- `webapp.py` 1.4.0 —— `POST /api/console/sessions/<sid>/analyst` 支持 `{task_id?}` 或 `{new: true}`
+- `webapp_page.py` —— 推荐已有表卡（SQL / 复制 / 实测结果与样例行 / 用推荐表起草规格 / 按新需求起草（LLM））、
+  新需求入口与候选目标表上线徽标、审批① 来源标记（新需求 · LLM 起草 或 采用已上线表推荐）、结果卡来源 pill
+- 自测：`eval/test_devagent_new_demand.py` 42/42；回归 `test_devagent_console.py` 74/74、
+  `test_devagent_stage8.py` 55/55、`test_devagent_gate_auto.py` 15/15
+
+阶段 0–8.7 已收口（2026-12-16）。
 """
 
-__version__ = "0.10.0"
+__version__ = "0.14.0"

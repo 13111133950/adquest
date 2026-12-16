@@ -1,19 +1,40 @@
 #!/usr/bin/env python
 # -*- coding: utf-8 -*-
-"""阶段 8：项目一演示服务（真实本地 HTML 服务，后续可做云端化）。
+"""阶段 8 + 8.5：项目一演示服务（真实本地 HTML 服务，后续可做云端化）。
 
-零外部依赖（标准库 http.server + 内嵌单页），只做展示与现场跑一条闭环：
-  GET  /                  —— 单页：指标卡 / 流水线 / 20 条任务表 / 逐条详情
-  GET  /health            —— 存活探针（云端部署用）
-  GET  /api/report        —— 读 build/devagent_gate_report.json（门禁结果）
-  GET  /api/tasks         —— 20 条任务汇总
-  GET  /api/task/<id>     —— 单条任务详情（冻结 spec / 多 Agent 产物 / trace / 单 Agent 对照）
-  POST /api/run/<id>      —— 现场跑一条多 Agent 闭环（真实执行，返回结论与新产物）
+零外部依赖（标准库 http.server + 内嵌单页 webapp_page.py），两块能力：
+  1) 交互工作台（阶段 8.5，默认页签）：输入业务需求 → 逐环点击执行 + 人工审批
+       POST /api/console/sessions                    —— 新建会话 {text, role?}（页面默认 data_engineer，全流程权限）
+       GET  /api/console/sessions                    —— 会话列表（默认隐藏已归档；?include_archived=1 含归档）
+       GET  /api/console/sessions/<sid>              —— 会话详情（含当前轮产物 + spec 的 DDL 预览 + 已有表推荐 recommendation）
+       POST /api/console/sessions/<sid>/router       —— ① Router 分诊（develop 后算已有需求相似度命中 / 已上线表推荐 + 查询 SQL）
+       POST /api/console/sessions/<sid>/analyst      —— ② Analyst 起草规格 {task_id?} 或 {new: true} 走新需求 LLM 起草
+       POST /api/console/sessions/<sid>/ddl-preview  —— 审批① 辅助：按传入/当前 spec 生成建表 DDL 预览 {spec?}
+       POST /api/console/sessions/<sid>/approve-spec —— 人工审批① 确认冻结 {spec?, confirmed_by?}
+       POST /api/console/sessions/<sid>/redraft-spec —— 人工审批① 按自然语言重起草草案 {instruction, task_id?, by?}
+       POST /api/console/sessions/<sid>/reject-spec  —— 人工审批① 驳回终止 {reason?}
+       POST /api/console/sessions/<sid>/developer    —— ③ Developer 生成 DDL / 装载 SQL
+       POST /api/console/sessions/<sid>/tester       —— ④ Tester 独立沙箱跑 tests.yaml
+       POST /api/console/sessions/<sid>/reviewer     —— ⑤ Reviewer 七规则审阅
+       POST /api/console/sessions/<sid>/repair       —— 人工审批② 打回重修 / 转人工 {approve}
+       POST /api/console/sessions/<sid>/final-approve —— 人工审批③ 终审放行 {by?}
+       POST /api/console/sessions/<sid>/archive      —— 归档 / 取消归档 {archived?: true}
+       POST /api/console/sessions/<sid>/delete       —— 删除会话（删会话目录）
+       GET  /api/console/tasks                       —— 20 条任务目录（含 kind / is_spec）
+  2) 评测看板（阶段 8）：
+       GET  /                  —— 单页：交互工作台 + 评测看板两页签
+       GET  /health            —— 存活探针（云端部署用）
+       GET  /api/report        —— 读 build/devagent_gate_report.json（门禁结果）
+       GET  /api/tasks         —— 20 条任务汇总
+       GET  /api/task/<id>     —— 单条任务详情（冻结 spec / 多 Agent 产物 / trace / 单 Agent 对照）
+       POST /api/run/<id>      —— 现场跑一条多 Agent 闭环（真实执行，返回结论与新产物）
+
+交互会话产物落 runs/console/<sid>/，不写 build/devagent/ 下的冻结规格与结果卡。
 
 启动：
     uv run python -m adquest.devagent.webapp               # http://127.0.0.1:8760
     uv run python -m adquest.devagent.webapp --port 9000
-云端映射（后续）：把 host 绑到 0.0.0.0 / 读 $PORT；无状态读文件 + 按需运行 loop，
+云端映射（后续）：把 host 绑到 0.0.0.0 / 读 $PORT；会话落盘 + 按需运行，
 容器化见 docs/devagent-demo.md。
 """
 
@@ -27,7 +48,9 @@ import time
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from urllib.parse import unquote, urlparse
+from urllib.parse import parse_qs, unquote, urlparse
+
+from .webapp_page import PAGE_HTML
 
 ROOT = Path(__file__).resolve().parents[3]
 BUILD = ROOT / "build"
@@ -36,8 +59,9 @@ DEFAULT_RUNS = ROOT / "runs"
 DEFAULT_SPECS = BUILD / "devagent" / "specs"
 DEFAULT_TESTS = BUILD / "devagent" / "tests"
 DEFAULT_SINGLE = ROOT / "runs" / "stage8_single"
+DEFAULT_CONSOLE = ROOT / "runs" / "console"
 SERVICE = "adquest-devagent-demo"
-VERSION = "1.0.0"
+VERSION = "1.4.0"
 
 
 def _read_json(path: Path, default=None):
@@ -218,312 +242,6 @@ def run_task_now(tid: str, *, runs_dir: Path, specs_dir: Path, tests_dir: Path) 
     return {"ok": True, "result": res}
 
 
-PAGE_HTML = r"""<!DOCTYPE html>
-<html lang="zh-CN">
-<head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>项目一 · 数据研发全链路多 Agent</title>
-<style>
-  :root { --bg:#f6f8fb; --card:#ffffff; --ink:#172033; --muted:#667085; --line:#e4e9f2;
-          --accent:#2f5bea; --ok:#0f9d58; --bad:#d93025; --warn:#b26a00; --soft:#eef3ff; }
-  * { box-sizing: border-box; }
-  body { margin:0; background:var(--bg); color:var(--ink);
-         font-family: -apple-system, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif; }
-  header { background:#101a33; color:#fff; padding:22px 28px 18px; }
-  header h1 { margin:0 0 6px; font-size:21px; font-weight:650; letter-spacing:.3px; }
-  header p { margin:0; color:#b9c6e6; font-size:13px; }
-  .wrap { max-width:1320px; margin:0 auto; padding:20px 24px 48px; }
-  .grid { display:grid; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); gap:12px; }
-  .card { background:var(--card); border:1px solid var(--line); border-radius:12px; padding:14px 16px; }
-  .metric .k { color:var(--muted); font-size:12px; margin-bottom:6px; }
-  .metric .v { font-size:23px; font-weight:700; }
-  .metric .s { color:var(--muted); font-size:12px; margin-top:4px; }
-  .section-title { margin:22px 0 10px; font-size:15px; font-weight:650; display:flex;
-                   align-items:center; gap:10px; }
-  .section-title small { color:var(--muted); font-weight:400; font-size:12px; }
-  .flow { display:flex; flex-wrap:wrap; align-items:stretch; gap:6px; }
-  .node { flex:1 1 150px; background:var(--card); border:1px solid var(--line);
-          border-radius:10px; padding:10px 12px; min-width:130px; }
-  .node b { display:block; font-size:13px; margin-bottom:3px; }
-  .node span { color:var(--muted); font-size:11.5px; line-height:1.45; display:block; }
-  .arrow { align-self:center; color:#9fb0d0; font-size:18px; }
-  .toolbar { display:flex; flex-wrap:wrap; gap:8px; align-items:center; margin:6px 0 10px; }
-  button, select { border:1px solid var(--line); background:#fff; border-radius:8px;
-                   padding:7px 12px; font-size:13px; cursor:pointer; color:var(--ink); }
-  button.primary { background:var(--accent); border-color:var(--accent); color:#fff; }
-  button:disabled { opacity:.55; cursor:default; }
-  table { width:100%; border-collapse:collapse; background:var(--card);
-          border:1px solid var(--line); border-radius:12px; overflow:hidden; font-size:13px; }
-  th, td { text-align:left; padding:9px 10px; border-bottom:1px solid var(--line); vertical-align:top; }
-  th { background:#f0f4fb; font-size:12px; color:#44506a; font-weight:600; white-space:nowrap; }
-  tr.task-row { cursor:pointer; }
-  tr.task-row:hover { background:#f8faff; }
-  tr.task-row.active { background:var(--soft); }
-  .pill { display:inline-block; padding:2px 7px; border-radius:999px; font-size:11.5px;
-          border:1px solid var(--line); background:#f7f9fe; white-space:nowrap; }
-  .pill.ok { color:var(--ok); border-color:#bfe6cf; background:#eefaf3; }
-  .pill.bad { color:var(--bad); border-color:#f3c4c0; background:#fdf1f0; }
-  .pill.warn { color:var(--warn); border-color:#f0d7a6; background:#fff8e8; }
-  .raw { color:#39445a; max-width:420px; }
-  .detail { margin-top:14px; }
-  .detail h3 { margin:0 0 8px; font-size:15px; }
-  .cols { display:grid; grid-template-columns: 1.15fr .85fr; gap:14px; }
-  @media (max-width: 980px) { .cols { grid-template-columns: 1fr; } }
-  pre { background:#0f172a; color:#dbe6ff; padding:12px 14px; border-radius:10px;
-        overflow:auto; font-size:12px; line-height:1.5; max-height:340px; white-space:pre;
-        font-family: ui-monospace, "Cascadia Code", Consolas, monospace; }
-  .kv { display:flex; flex-wrap:wrap; gap:6px 16px; font-size:12.5px; color:#44506a; margin:6px 0; }
-  .trace-item { display:flex; gap:8px; padding:5px 0; border-bottom:1px dashed var(--line);
-                font-size:12px; }
-  .trace-item b { min-width:74px; }
-  .muted { color:var(--muted); font-size:12px; }
-  .banner { background:#fff8e8; border:1px solid #f0d7a6; color:#6b4700; border-radius:10px;
-            padding:10px 14px; font-size:12.5px; margin-bottom:12px; }
-  footer { color:var(--muted); font-size:12px; margin-top:26px; line-height:1.7; }
-  a { color:var(--accent); }
-</style>
-</head>
-<body>
-<header>
-  <h1>项目一 · 数据研发全链路多 Agent</h1>
-  <p>Analyst 规格冻结 → Developer 建表/装载 → Tester 测试报告 → Reviewer 七规则 → 有限修复循环 ｜ 20 条任务集 ×3 跑批 + 单 Agent 同题对照</p>
-</header>
-<div class="wrap">
-  <div id="banner" class="banner" style="display:none"></div>
-  <div id="metrics" class="grid"></div>
-
-  <div class="section-title">执行链路 <small>Router 入口 · 读前审批 · 产物文件传递 · 检查点续跑 · trace 逐跳</small></div>
-  <div class="flow">
-    <div class="node"><b>Router</b><span>六类意图 + 主体鉴权 + D 类出口，不产 SQL</span></div>
-    <div class="arrow">→</div>
-    <div class="node"><b>Analyst</b><span>业务原话 → 冻结 spec.json（sha256 + 人工确认）</span></div>
-    <div class="arrow">→</div>
-    <div class="node"><b>Developer</b><span>冻结 spec + 语义层片段 → DDL + 装载 SQL → 静态校验</span></div>
-    <div class="arrow">→</div>
-    <div class="node"><b>Tester</b><span>tests.yaml（固定判据原样留档）→ 独立沙箱重放 → report</span></div>
-    <div class="arrow">→</div>
-    <div class="node"><b>Reviewer</b><span>七类确定性规则 → verdict；限 2 次打回后转人工</span></div>
-  </div>
-
-  <div class="section-title">20 条任务集 <small>点任意一行看冻结规格 / DDL / 装载 SQL / trace / 单 Agent 对照</small></div>
-  <div class="toolbar">
-    <button id="refresh">刷新结果</button>
-    <select id="run-select"></select>
-    <button id="run-btn" class="primary">现场运行所选任务</button>
-    <span id="run-status" class="muted"></span>
-  </div>
-  <div style="overflow:auto; border-radius:12px;">
-    <table id="task-table">
-      <thead><tr>
-        <th>任务</th><th>类</th><th>需求原话</th><th>多 Agent（一次通过 / 通过）</th>
-        <th>单 Agent</th><th>一致</th><th>说明</th>
-      </tr></thead>
-      <tbody id="task-body"><tr><td colspan="7" class="muted">加载中…</td></tr></tbody>
-    </table>
-  </div>
-
-  <div id="detail" class="detail"></div>
-
-  <footer>
-    本地演示服务（标准库 HTTP，无外链 CDN；数据为合成数据，由 <code>scripts/gen_data.py</code> 固定种子生成）。
-    结果卡与报告：<code>build/devagent_gate_card.md</code> / <code>build/devagent_gate_report.json</code>。
-    口径：一次通过 = 冻结规格后无打回、Tester 全过 + Reviewer 放行；人工干预只计开发链路异常介入；
-    多 Agent 侧为确定性规格驱动实现，单 Agent 侧真调生成档模型，两者不是同模型换架构的纯对照。
-  </footer>
-</div>
-<script>
-const state = { report: null, tasks: [], active: null };
-
-function esc(s) {
-  return String(s == null ? '' : s).replace(/[&<>"']/g, c => (
-    {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
-}
-function pct(x) { return (x == null) ? '—' : (Number(x) * 100).toFixed(1) + '%'; }
-
-async function loadAll() {
-  const [repRes, taskRes] = await Promise.all([
-    fetch('/api/report').then(r => r.json()),
-    fetch('/api/tasks').then(r => r.json()),
-  ]);
-  state.report = repRes.ready ? repRes : null;
-  state.tasks = taskRes.tasks || [];
-  renderBanner();
-  renderMetrics();
-  renderTable();
-  renderRunSelect();
-}
-
-function renderBanner() {
-  const b = document.getElementById('banner');
-  if (!state.report) {
-    b.style.display = 'block';
-    b.innerHTML = '还没有门禁结果：先运行 <code>uv run python eval/devagent_gate.py</code>（或 <code>--offline</code>），再点「刷新结果」。';
-  } else if (state.report.offline) {
-    b.style.display = 'block';
-    b.innerHTML = '本结果卡是 <b>--offline</b> 模式：单 Agent 对照未自动核验。';
-  } else { b.style.display = 'none'; }
-}
-
-function renderMetrics() {
-  const el = document.getElementById('metrics');
-  const rep = state.report;
-  if (!rep) { el.innerHTML = ''; return; }
-  const m = rep.multi_summary || {}, s = rep.single_summary || null, c = rep.comparison || {};
-  const cards = [
-    ['任务 / 采样', (m.n_tasks || 20) + ' 条 × ' + rep.repeat, '多 Agent：' + (m.n_runs || 0) + ' 次运行'],
-    ['端到端一次通过率', pct(m.first_pass_rate), '运行级；任务级 ' + pct(m.task_first_pass_rate)],
-    [rep.repeat + ' 次一致率', pct(m.stability), '三/多次结论完全相同'],
-    ['平均人工干预', m.avg_interventions == null ? '—' : Number(m.avg_interventions).toFixed(3), '只计开发链路异常介入'],
-    ['单 Agent 一次通过率', s ? pct(s.first_pass_rate) : '未跑', s ? ('对照模型 ' + esc(rep.model)) : '--offline 未自动核验'],
-    ['对照差值', c.delta == null ? '—' : ((c.delta >= 0 ? '+' : '') + (c.delta * 100).toFixed(1) + 'pp'), '多 Agent − 单 Agent，不预设'],
-  ];
-  el.innerHTML = cards.map(([k, v, sub]) => (
-    '<div class="card metric"><div class="k">' + esc(k) + '</div><div class="v">' + v +
-    '</div><div class="s">' + sub + '</div></div>')).join('');
-}
-
-function renderTable() {
-  const body = document.getElementById('task-body');
-  if (!state.tasks.length) { body.innerHTML = '<tr><td colspan="7" class="muted">无任务</td></tr>'; return; }
-  body.innerHTML = state.tasks.map(t => {
-    const m = t.multi || {}, s = t.single || null;
-    const mfp = m.runs ? (m.first_pass_runs + '/' + m.runs) : '—';
-    const mp = m.runs ? (m.passed_runs + '/' + m.runs) : '—';
-    const sp = s ? (s.passed_runs + '/' + s.runs) : '—';
-    const okFail = (x, total) => (x === total && total) ? 'ok' : 'bad';
-    const mCls = m.runs ? okFail(m.first_pass_runs, m.runs) : '';
-    const sCls = s ? ((s.passed_runs === s.runs) ? 'ok' : 'bad') : 'warn';
-    const cons = m.runs ? (m.consistent ? '<span class="pill ok">一致</span>'
-                                         : '<span class="pill bad">漂移</span>') : '—';
-    return '<tr class="task-row' + (state.active === t.id ? ' active' : '') + '" data-id="' + t.id + '">' +
-      '<td><b>' + t.id + '</b></td>' +
-      '<td>' + t.category + ' · ' + t.kind + '</td>' +
-      '<td class="raw">' + esc(t.raw) + '</td>' +
-      '<td><span class="pill ' + mCls + '">' + mfp + '</span> <span class="muted">/ ' + mp + '</span></td>' +
-      '<td><span class="pill ' + sCls + '">' + sp + '</span></td>' +
-      '<td>' + cons + '</td>' +
-      '<td class="muted">' + esc(t.note || '') + '</td></tr>';
-  }).join('');
-  body.querySelectorAll('tr.task-row').forEach(tr => {
-    tr.addEventListener('click', () => openDetail(tr.dataset.id));
-  });
-}
-
-function renderRunSelect() {
-  const sel = document.getElementById('run-select');
-  sel.innerHTML = state.tasks.map(t => '<option value="' + t.id + '">' + t.id + '</option>').join('');
-}
-
-async function openDetail(tid) {
-  state.active = tid;
-  renderTable();
-  const box = document.getElementById('detail');
-  box.innerHTML = '<div class="card muted">加载 ' + esc(tid) + ' …</div>';
-  const d = await fetch('/api/task/' + encodeURIComponent(tid)).then(r => r.json());
-  if (!d || d.error) { box.innerHTML = '<div class="card">' + esc((d && d.error) || '加载失败') + '</div>'; return; }
-  const ml = d.multi_latest || {};
-  const runs = d.multi_runs || [];
-  const sRuns = d.single_runs || [];
-  let left = '<div class="card"><h3>' + d.task.id + ' · ' + d.kind + '</h3>' +
-    '<div class="muted">' + esc(d.task.raw) + '</div>' +
-    '<div class="kv"><span>目标表：' + esc(d.task.target_table || '—') + '</span>' +
-    '<span>粒度：' + esc(d.task.target_grain || '—') + '</span>' +
-    '<span>回刷：' + esc(JSON.stringify(d.task.refresh_range || '—')) + '</span>' +
-    '<span>用例数：' + (d.tests_cases || 0) + '</span></div>';
-
-  if (runs.length) {
-    left += '<div class="kv"><b>多 Agent 运行：</b>' + runs.map(r =>
-      '<span class="pill ' + (r.passed ? 'ok' : 'bad') + '">' +
-      (r.repeat_idx < 0 ? '现场' : 'r' + (r.repeat_idx + 1)) + ' ' +
-      (r.first_pass ? '一次通过' : (r.passed ? '通过' : '未过')) + '</span>').join(' ') + '</div>';
-  }
-  if (d.kind === 'sql_build' && ml.ddl_sql) {
-    left += '<div class="muted" style="margin-top:8px">DDL</div><pre>' + esc(ml.ddl_sql) + '</pre>' +
-            '<div class="muted">LOAD SQL</div><pre>' + esc(ml.load_sql) + '</pre>';
-    const rep = ml.tester_report || {};
-    const sum = rep.summary || {};
-    const ver = ml.verdict || {};
-    left += '<div class="kv"><span>Tester：' + esc(rep.verdict || '—') + ' ' +
-      (sum.passed || 0) + '/' + (sum.total || 0) + '</span>' +
-      '<span>Reviewer：' + esc(ver.verdict || '—') + '（规则 ' +
-      ((ver.summary || {}).rules_passed || 0) + '/' + ((ver.summary || {}).rules_total || 0) + '）</span>' +
-      '<span>attempts：' + esc((ml.run || {}).attempts_used) + '</span></div>';
-  }
-  if (d.kind === 'process_guard' && ml.checks) {
-    left += '<div style="margin-top:8px">' + ml.checks.map(c =>
-      '<div class="kv"><span class="pill ' + (c.ok ? 'ok' : 'bad') + '">' + esc(c.id) + '</span>' +
-      '<span class="muted">' + esc(c.tail) + '</span></div>').join('') + '</div>';
-  }
-  if (d.kind === 'negative_route' && ml.route_record) {
-    const rr = ml.route_record;
-    left += '<div class="kv"><span>route：<b>' + esc(rr.route) + '</b></span>' +
-      '<span>expect：' + esc(d.task.expect) + '</span>' +
-      '<span>reason：' + esc((rr.reason || {}).code) + '</span>' +
-      '<span>sql：' + esc(JSON.stringify(rr.sql)) + '</span></div>' +
-      '<div class="muted">' + esc((rr.reason || {}).message || '') + '</div>';
-  }
-  if (ml.trace && ml.trace.length) {
-    left += '<div class="muted" style="margin-top:8px">trace（最近 ' + ml.trace.length + ' 条）</div>' +
-      ml.trace.map(e => '<div class="trace-item"><b>' + esc(e.role) + '</b><span>' +
-        esc(e.action) + ' · ' + esc(e.status) + (e.attempt != null ? ' · a' + e.attempt : '') +
-        '</span></div>').join('');
-  }
-  left += '</div>';
-
-  let right = '<div class="card"><h3>单 Agent 对照</h3>';
-  if (!sRuns.length) {
-    right += '<div class="muted">未跑（--offline）或尚无结果。</div>';
-  } else {
-    right += '<div class="kv">' + sRuns.map(r => '<span class="pill ' + (r.passed ? 'ok' : 'bad') + '">r' +
-      ((r.repeat_idx || 0) + 1) + ' ' + (r.passed ? '通过' : '未过') + ' · ' +
-      esc(r.decision || r.error || '?') + '</span>').join(' ') + '</div>';
-    const sl = d.single_latest || {};
-    if (sl.reasons && sl.reasons.length) {
-      right += '<div class="muted">未过原因（最近一次）：</div><ul style="margin:6px 0 10px;padding-left:18px;font-size:12.5px">' +
-        sl.reasons.map(x => '<li>' + esc(x) + '</li>').join('') + '</ul>';
-    }
-    if (sl.tokens) {
-      right += '<div class="kv"><span>tokens：' + (sl.tokens.prompt || 0) + '+' + (sl.tokens.completion || 0) +
-        '</span><span>耗时：' + esc(sl.latency_ms) + ' ms</span><span>成本：¥' + esc(sl.cost_cny) + '</span></div>';
-    }
-    if (sl.raw) right += '<pre>' + esc(sl.raw) + '</pre>';
-  }
-  right += '</div>';
-
-  let specBlock = '';
-  if (d.spec) {
-    specBlock = '<div class="card" style="margin-top:12px"><h3>冻结 spec.json（验收判据 / 粒度 / 回刷 / build 计划）</h3>' +
-      '<pre>' + esc(JSON.stringify(d.spec, null, 2)) + '</pre></div>';
-  }
-  box.innerHTML = '<div class="cols">' + left + right + '</div>' + specBlock;
-}
-
-document.getElementById('refresh').addEventListener('click', loadAll);
-document.getElementById('run-btn').addEventListener('click', async () => {
-  const tid = document.getElementById('run-select').value;
-  const btn = document.getElementById('run-btn');
-  const st = document.getElementById('run-status');
-  btn.disabled = true; st.textContent = '现场运行 ' + tid + ' 中（真实执行闭环）…';
-  try {
-    const res = await fetch('/api/run/' + encodeURIComponent(tid), {method: 'POST'}).then(r => r.json());
-    if (!res.ok) { st.textContent = '失败：' + (res.error || ''); }
-    else {
-      const r = res.result || {};
-      st.textContent = tid + '：' + (r.first_pass ? '一次通过' : (r.passed ? '通过' : '未通过')) +
-        '（attempts=' + r.attempts_used + '，用 ' + r.latency_ms + ' ms）';
-      await openDetail(tid);
-    }
-  } catch (e) { st.textContent = '请求失败：' + e; }
-  btn.disabled = false;
-});
-loadAll();
-</script>
-</body>
-</html>
-"""
-
-
 class Handler(BaseHTTPRequestHandler):
     server_version = f"{SERVICE}/{VERSION}"
 
@@ -551,6 +269,25 @@ class Handler(BaseHTTPRequestHandler):
     def _html(self, html: str, code: int = 200) -> None:
         self._send(code, html.encode("utf-8"), "text/html; charset=utf-8")
 
+    def _body(self) -> dict:
+        """读取 JSON 请求体（空 / 非法 JSON → {}）。"""
+        try:
+            n = int(self.headers.get("Content-Length") or 0)
+        except (TypeError, ValueError):
+            n = 0
+        if n <= 0:
+            return {}
+        try:
+            doc = json.loads(self.rfile.read(n).decode("utf-8"))
+        except Exception:  # noqa: BLE001
+            return {}
+        return doc if isinstance(doc, dict) else {}
+
+    def _console_error(self, exc) -> None:
+        code = getattr(exc, "code", "bad_request")
+        status = {"not_found": 404, "stage": 409}.get(code, 400)
+        self._json({"ok": False, "error": str(exc), "code": code}, code=status)
+
     def do_GET(self) -> None:  # noqa: N802
         path = urlparse(self.path).path
         cfg = self.cfg
@@ -562,7 +299,33 @@ class Handler(BaseHTTPRequestHandler):
             self._json({"ok": True, "service": SERVICE, "version": VERSION,
                         "report_ready": bool(rep),
                         "report_at": (rep or {}).get("at"),
-                        "tasks": 20})
+                        "tasks": 20, "console": True})
+            return
+        if path == "/api/console/tasks":
+            from . import workflow
+            self._json({"tasks": workflow.task_catalog()})
+            return
+        if path == "/api/console/sessions":
+            from . import workflow
+            q = parse_qs(urlparse(self.path).query)
+            inc = str((q.get("include_archived") or ["0"])[0]).lower() in ("1", "true", "yes")
+            try:
+                limit = int((q.get("limit") or ["50"])[0])
+            except (TypeError, ValueError):
+                limit = 50
+            self._json({"ok": True,
+                        "sessions": workflow.list_sessions(
+                            console_dir=cfg["console_dir"], limit=limit,
+                            include_archived=inc)})
+            return
+        if path.startswith("/api/console/sessions/"):
+            from . import workflow
+            sid = unquote(path[len("/api/console/sessions/"):]).strip("/")
+            sess = workflow.get_session(sid, console_dir=cfg["console_dir"])
+            if sess is None:
+                self._json({"ok": False, "error": f"会话不存在：{sid}"}, code=404)
+            else:
+                self._json({"ok": True, "session": sess})
             return
         if path == "/api/report":
             rep = _load_report(cfg["report_path"])
@@ -602,6 +365,91 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self) -> None:  # noqa: N802
         path = urlparse(self.path).path
         cfg = self.cfg
+        if path == "/api/console/sessions":
+            from . import workflow
+            body = self._body()
+            try:
+                sess = workflow.create_session(
+                    body.get("text", ""), body.get("role", "data_engineer"),
+                    console_dir=cfg["console_dir"])
+            except workflow.WorkflowError as exc:
+                self._console_error(exc)
+                return
+            except Exception as exc:  # noqa: BLE001
+                self._json({"ok": False, "error": f"{type(exc).__name__}: {exc}"}, code=500)
+                return
+            self._json({"ok": True, "session": sess})
+            return
+        if path.startswith("/api/console/sessions/"):
+            from . import workflow
+            rest = path[len("/api/console/sessions/"):].strip("/")
+            if "/" not in rest:
+                self._json({"ok": False, "error": "缺少动作（/api/console/sessions/<sid>/<action>）"},
+                           code=404)
+                return
+            sid, action = rest.split("/", 1)
+            sid = unquote(sid)
+            body = self._body()
+            cd = cfg["console_dir"]
+            try:
+                if action == "router":
+                    sess = workflow.step_router(sid, console_dir=cd)
+                elif action == "analyst":
+                    sess = workflow.step_analyst(
+                        sid, task_id=body.get("task_id"), new=bool(body.get("new")),
+                        console_dir=cd)
+                elif action == "approve-spec":
+                    sess = workflow.approve_spec(
+                        sid, spec=body.get("spec"),
+                        confirmed_by=body.get("confirmed_by") or "owner", console_dir=cd)
+                elif action == "redraft-spec":
+                    sess = workflow.redraft_spec(
+                        sid, instruction=body.get("instruction") or "",
+                        task_id=body.get("task_id"), by=body.get("by") or "owner",
+                        console_dir=cd)
+                elif action == "reject-spec":
+                    sess = workflow.reject_spec(
+                        sid, reason=body.get("reason") or "",
+                        confirmed_by=body.get("confirmed_by") or "owner", console_dir=cd)
+                elif action == "developer":
+                    sess = workflow.step_developer(sid, console_dir=cd)
+                elif action == "tester":
+                    sess = workflow.step_tester(sid, console_dir=cd)
+                elif action == "reviewer":
+                    sess = workflow.step_reviewer(sid, console_dir=cd)
+                elif action == "repair":
+                    sess = workflow.decide_repair(
+                        sid, approve=bool(body.get("approve", True)),
+                        reason=body.get("reason") or "", by=body.get("by") or "owner",
+                        console_dir=cd)
+                elif action == "final-approve":
+                    sess = workflow.final_approve(
+                        sid, by=body.get("by") or "owner", console_dir=cd)
+                elif action == "archive":
+                    sess = workflow.archive_session(
+                        sid, archived=bool(body.get("archived", True)), console_dir=cd)
+                elif action == "ddl-preview":
+                    cur = workflow.get_session(sid, console_dir=cd)
+                    if cur is None:
+                        self._json({"ok": False, "error": f"会话不存在：{sid}"}, code=404)
+                        return
+                    spec = body.get("spec") if "spec" in body else cur.get("spec")
+                    self._json({"ok": True, "preview": workflow.ddl_preview(spec)})
+                    return
+                elif action == "delete":
+                    self._json(workflow.delete_session(sid, console_dir=cd))
+                    return
+                else:
+                    self._json({"ok": False, "error": f"未知动作：{action}"}, code=404)
+                    return
+            except workflow.WorkflowError as exc:
+                self._console_error(exc)
+                return
+            except Exception as exc:  # noqa: BLE001
+                self._json({"ok": False, "error": f"{type(exc).__name__}: {exc}"}, code=500)
+                return
+            self._json({"ok": True, "session": sess})
+            return
         if path.startswith("/api/run/"):
             tid = unquote(path[len("/api/run/"):]).strip("/")
             try:
@@ -621,6 +469,7 @@ def make_server(host: str = "127.0.0.1", port: int = 8760, *,
                 specs_dir: Path | str | None = None,
                 tests_dir: Path | str | None = None,
                 single_dir: Path | str | None = None,
+                console_dir: Path | str | None = None,
                 verbose: bool = False) -> ThreadingHTTPServer:
     """构造服务（测试可直接用 port=0 拿随机端口）。"""
     srv = ThreadingHTTPServer((host, int(port)), Handler)
@@ -630,6 +479,7 @@ def make_server(host: str = "127.0.0.1", port: int = 8760, *,
         "specs_dir": Path(specs_dir) if specs_dir else DEFAULT_SPECS,
         "tests_dir": Path(tests_dir) if tests_dir else DEFAULT_TESTS,
         "single_dir": Path(single_dir) if single_dir else DEFAULT_SINGLE,
+        "console_dir": Path(console_dir) if console_dir else DEFAULT_CONSOLE,
     }
     srv.verbose = verbose  # type: ignore[attr-defined]
     return srv
@@ -644,11 +494,13 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--specs-dir", default=str(DEFAULT_SPECS))
     ap.add_argument("--tests-dir", default=str(DEFAULT_TESTS))
     ap.add_argument("--single-dir", default=str(DEFAULT_SINGLE))
+    ap.add_argument("--console-dir", default=str(DEFAULT_CONSOLE))
     ap.add_argument("--verbose", action="store_true")
     args = ap.parse_args(argv)
     srv = make_server(args.host, args.port, report_path=args.report, runs_dir=args.runs_dir,
                       specs_dir=args.specs_dir, tests_dir=args.tests_dir,
-                      single_dir=args.single_dir, verbose=args.verbose)
+                      single_dir=args.single_dir, console_dir=args.console_dir,
+                      verbose=args.verbose)
     host, port = srv.server_address[0], srv.server_address[1]
     print(f"项目一演示服务已启动：http://{host}:{port}  （Ctrl+C 停止）", flush=True)
     try:

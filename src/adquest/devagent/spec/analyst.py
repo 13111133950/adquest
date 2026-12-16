@@ -517,6 +517,16 @@ def _build_output_columns(entry: dict, sem: dict, build: dict) -> list[dict]:
         if not typ:
             typ = col_meta.get(a["terms"][0], ("", "decimal(18,2)"))[1]
         col_meta[a["name"]] = (cn, typ)
+    # 维表 join 带入的列（新需求起草可能把维表列作为粒度键 / join 键带入）：类型与中文名仍从语义层取
+    for j in build.get("joins") or []:
+        rt = aliases.get(j.get("right"))
+        tab = sem["tables"].get(rt) if rt else None
+        if not tab:
+            continue
+        for c in j.get("columns") or []:
+            cm = next((x for x in tab["columns"] if x["n"] == c), None)
+            if cm is not None and c not in col_meta:
+                col_meta[c] = (cm.get("cn") or c, cm.get("type") or "string")
     keys = [x.strip() for x in re.split(r"\s*×\s*|\s+[xX]\s+", entry["target_grain"]) if x.strip()]
     out: list[dict] = []
     for name in build["output_columns"]:

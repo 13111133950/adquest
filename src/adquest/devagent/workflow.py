@@ -1,0 +1,1267 @@
+#!/usr/bin/env python
+# -*- coding: utf-8 -*-
+"""阶段 8.5：交互式研发工作台（逐环执行 + 人工审批）。
+
+与 batch.run_multi_agent_once 的「从冻结规格一次跑完闭环」不同，这里把链路拆成
+可单步推进的会话：每步只执行一环，人工检查后再点下一步，并在三个位置停下等审批：
+
+    ① Router 路由分诊         —— 规则确定性分诊：develop / clarify / refuse / human /
+                                   project2 / explore / ticket；非 develop 直接出口结束
+    ② Analyst 起草规格        —— 只在 14 条已注册单表任务上起草 spec.json（自由文本给出候选题）
+    【人工审批 1：确认冻结】   —— 可按自然语言说明让 Analyst 重起草（redraft_spec：换任务 / 输出列增删 /
+                                   指标增删 / 追加验收，仍不冻结）；可编辑 spec 后确认（写 manifest：
+                                   confirmed_by / confirmed_at / sha256，并生成 tests.yaml）；或驳回终止
+    ③ Developer               —— 读冻结规格（校验审批记录与 sha256）→ DDL + 装载 SQL → 沙箱建表
+    ④ Tester                  —— 独立沙箱重放 + tests.yaml 全量用例 → report.json
+    ⑤ Reviewer                —— 七类确定性规则 → verdict.json
+    通过 →【人工审批 2：终审放行】→ done；或人工转人工终止
+    打回 →【人工审批 3：打回重修 / 转人工】→ 同意重修则 Developer 携带本轮 reasons
+           重生成（最多 MAX_REPAIRS 次），用完即转人工
+
+状态机（session["stage"]）：
+    new → routed_develop → spec_draft → await_developer → await_tester → await_reviewer
+        → await_final_approval → done
+    分支：exit（Router 出口）/ spec_rejected（审批 1 驳回）/ await_repair_decision
+        → （同意）await_developer（attempt+1）
+        → （拒绝或用尽修复次数）human_required
+
+所有产物落 runs/console/<sid>/（session.json / trace.jsonl / specs/ / tests/ /
+attempts/a<n>/{ddl,load}.sql + tester_report.json + verdict.json / sandboxes/），
+不写 build/devagent/ 下的冻结规格与结果卡。
+"""
+
+from __future__ import annotations
+
+import copy
+import hashlib
+import json
+import re
+import shutil
+import threading
+import time
+import uuid
+from datetime import datetime
+from difflib import SequenceMatcher
+from pathlib import Path
+
+import yaml
+
+from . import demand, developer, harness, reviewer, router, tester
+from .sandbox import RUNS
+from .spec import analyst, new_demand, validate as spec_validate
+
+CONSOLE_DIR = RUNS / "console"
+MAX_REPAIRS = 2
+SCHEMA = "devagent.console.session/v1"
+
+_SID_RE = re.compile(r"^[A-Za-z0-9_-]{4,64}$")
+_GLOCK = threading.RLock()
+_LOCKS: dict[str, threading.RLock] = {}
+
+TERMINAL_STATUS = ("exited", "done", "human_required", "rejected")
+
+
+class WorkflowError(Exception):
+    """工作台会话操作错误。
+
+    code：bad_request（入参/规格不合规）、not_found（会话不存在）、stage（当前阶段不允许该操作）。
+    """
+
+    def __init__(self, message: str, code: str = "bad_request"):
+        super().__init__(message)
+        self.code = code
+
+
+# --------------------------------------------------------------------------- #
+# 基础工具
+# --------------------------------------------------------------------------- #
+def _now() -> str:
+    return datetime.now().astimezone().isoformat(timespec="seconds")
+
+
+def _sha(text: str) -> str:
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+def _lock(sid: str) -> threading.RLock:
+    with _GLOCK:
+        lk = _LOCKS.get(sid)
+        if lk is None:
+            lk = threading.RLock()
+            _LOCKS[sid] = lk
+        return lk
+
+
+def _base(console_dir: Path | str | None) -> Path:
+    return Path(console_dir) if console_dir else CONSOLE_DIR
+
+
+def _session_dir(sid: str, console_dir: Path | str | None = None) -> Path:
+    sid = str(sid or "")
+    if not _SID_RE.match(sid):
+        raise WorkflowError(f"非法会话 ID：{sid!r}", code="not_found")
+    return _base(console_dir) / sid
+
+
+def _read_json(path: Path):
+    try:
+        return json.loads(path.read_text(encoding="utf-8"))
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _write_json(path: Path, obj) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(obj, ensure_ascii=False, indent=2, default=str) + "\n",
+                    encoding="utf-8")
+
+
+def _entries() -> dict[str, dict]:
+    return {e["id"]: e for e in analyst.load_tasks()}
+
+
+def _role_label(role: str) -> str:
+    r = str(role or "").strip().lower()
+    return router.INTERNAL_ROLES.get(r) or router.EXTERNAL_ROLES.get(r) or "未知角色"
+
+
+def _log(session: dict, d: Path, role: str, action: str, status: str = "ok",
+         summary: str = "", **fields) -> dict:
+    """追加一条会话步骤日志（同时写 trace.jsonl，字段与 loop 的 trace 对齐）。"""
+    seq = len(session.get("steps") or []) + 1
+    ev = {"seq": seq, "ts": _now(), "role": role, "action": action, "status": status,
+          "summary": summary}
+    ev.update(harness.event_meta(role, status))
+    if role == "Router":
+        ev["model"] = "deterministic:router"
+    ev.update(fields)
+    session.setdefault("steps", []).append(ev)
+    with (d / "trace.jsonl").open("a", encoding="utf-8") as fh:
+        fh.write(json.dumps(ev, ensure_ascii=False, default=str) + "\n")
+    return ev
+
+
+def _save(session: dict, d: Path) -> None:
+    session["updated_at"] = _now()
+    _write_json(d / "session.json", session)
+
+
+def _attempt_rec(session: dict, attempt: int) -> dict:
+    """取/建当前轮 attempt 记录（就地改 session["attempts"]）。"""
+    attempts = session.setdefault("attempts", [])
+    for a in attempts:
+        if a.get("attempt") == attempt:
+            return a
+    rec = {"attempt": attempt, "developer": None, "tester": None, "reviewer": None,
+           "reasons": [], "at": _now()}
+    attempts.append(rec)
+    return rec
+
+
+def _truncate_sandbox_dbs(d: Path) -> None:
+    """把本会话沙箱的 work.duckdb 副本截断为 0 字节（SQL 产物已落盘，保留目录结构）。"""
+    sb = d / "sandboxes"
+    if sb.is_dir():
+        for db in sb.glob("*/work.duckdb"):
+            try:
+                db.write_bytes(b"")
+            except OSError:
+                pass
+
+
+# --------------------------------------------------------------------------- #
+# 任务目录 / 自由文本候选匹配
+# --------------------------------------------------------------------------- #
+def task_catalog() -> list[dict]:
+    """20 条任务目录（含 kind / is_spec），供工作台选择任务。"""
+    out = []
+    for e in analyst.load_tasks():
+        is_spec = bool(analyst.is_spec_task(e))
+        if e.get("category") == "D":
+            kind = "negative_route"
+        elif is_spec:
+            kind = "sql_build"
+        else:
+            kind = "process_guard"
+        out.append({
+            "id": e["id"], "category": e.get("category"), "kind": kind, "is_spec": is_spec,
+            "raw": e.get("raw"), "target_table": e.get("target_table"),
+            "target_grain": e.get("target_grain"), "source_tables": e.get("source_tables") or [],
+            "expect": e.get("expect"),
+        })
+    return out
+
+
+def task_candidates(text: str, *, top: int = 3) -> list[dict]:
+    """自由文本 → 最接近的已注册单表任务候选（按原话相似度 + 表名命中加权，确定性）。"""
+    text = (text or "").strip()
+    if not text:
+        return []
+    sem = spec_validate.load_semantics()
+    tables_hit = {h["target"] for h in analyst.semantic_hits(text, sem) if h["kind"] == "table"}
+    scored: list[tuple[float, str]] = []
+    for e in analyst.load_tasks():
+        if not analyst.is_spec_task(e):
+            continue
+        ratio = SequenceMatcher(None, text, str(e.get("raw") or "")).ratio()
+        score = ratio
+        if e.get("target_table") and str(e["target_table"]) in text:
+            score += 0.25
+        if tables_hit & set(e.get("source_tables") or []):
+            score += 0.05
+        scored.append((round(min(score, 1.0), 3), e["id"]))
+    scored.sort(key=lambda x: (-x[0], x[1]))
+    return [{"task_id": tid, "score": s} for s, tid in scored[:max(int(top), 1)]]
+
+
+# --------------------------------------------------------------------------- #
+# 会话读写 / 详情
+# --------------------------------------------------------------------------- #
+def _new_session(sid: str, text: str, role: str) -> dict:
+    now = _now()
+    return {
+        "schema": SCHEMA,
+        "id": sid,
+        "created_at": now,
+        "updated_at": now,
+        "status": "active",       # active / exited / done / human_required / rejected
+        "stage": "new",
+        "input": {"text": text, "role": role, "role_label": _role_label(role)},
+        "router": None,
+        "task_id": None,
+        "candidates": [],
+        "recommendation": None,   # Router 后算的已有需求命中 / 已上线表推荐（含查询 SQL）
+        "draft_source": None,     # registry（任务集模板） / llm_new（新需求 LLM 起草）
+        "new_demand": None,       # 新需求起草留档（text / model / usage / attempts / base_spec）
+        "spec": None,
+        "approval": None,
+        "attempt": 0,
+        "attempts_used": 0,
+        "repairs_used": 0,
+        "max_repairs": MAX_REPAIRS,
+        "attempts": [],
+        "last_reasons": [],
+        "feedback": None,
+        "steps": [],
+        "final": None,
+        "note": "",
+        "archived": False,
+        "archived_at": None,
+    }
+
+
+def _detail(session: dict, d: Path) -> dict:
+    """会话详情：附带当前轮产物文件内容（DDL / 装载 SQL / Tester 报告 / Reviewer 裁决）。"""
+    out = copy.deepcopy(session)
+    att = int(session.get("attempt") or 0)
+    a_dir = d / "attempts" / f"a{att}"
+    artifacts = {
+        "attempt": att,
+        "ddl_sql": "",
+        "load_sql": "",
+        "tester_report": _read_json(a_dir / "tester_report.json"),
+        "verdict": _read_json(a_dir / "verdict.json"),
+    }
+    for key, fn in (("ddl_sql", "ddl.sql"), ("load_sql", "load.sql")):
+        p = a_dir / fn
+        if p.exists():
+            artifacts[key] = p.read_text(encoding="utf-8")
+    out["artifacts"] = artifacts
+    try:
+        out["ddl_preview"] = ddl_preview(session.get("spec")) if session.get("spec") else None
+    except Exception:  # noqa: BLE001
+        out["ddl_preview"] = None
+    out["archived"] = bool(session.get("archived"))
+    out["archived_at"] = session.get("archived_at")
+    nd = session.get("new_demand")
+    if isinstance(nd, dict):  # base_spec 与 session.spec 重复，不下发
+        out["new_demand"] = {k: copy.deepcopy(v) for k, v in nd.items() if k != "base_spec"}
+    else:
+        out["new_demand"] = None
+    out["draft_source"] = copy.deepcopy(session.get("draft_source"))
+    out["recommendation"] = copy.deepcopy(session.get("recommendation"))
+    tid = session.get("task_id")
+    tests_yaml = (d / "tests" / str(tid) / "tests.yaml") if tid else None
+    out["files"] = {
+        "session_dir": str(d),
+        "session_json": str(d / "session.json"),
+        "trace_jsonl": str(d / "trace.jsonl"),
+        "specs_dir": str(d / "specs") if (d / "specs").is_dir() else None,
+        "tests_yaml": str(tests_yaml) if tests_yaml and tests_yaml.exists() else None,
+        "attempt_dir": str(a_dir) if a_dir.is_dir() else None,
+    }
+    return out
+
+
+def _source_ddl(sem: dict, name: str) -> str:
+    """源表 DDL（来自语义层 tables.yaml：字段 / 类型 / 中文名 / 暴露级别），供审批① 对照确认。"""
+    tab = (sem.get("tables") or {}).get(name)
+    if not tab:
+        return f"-- 源表 {name} 不在语义层"
+    lines = [f"-- 源表 adadm.{name} · {tab.get('cn', '')}（刷新：{tab.get('refresh', '—')}）"]
+    lines.append(f"CREATE TABLE adadm.{name} (")
+    cols = tab.get("columns") or []
+    for i, c in enumerate(cols):
+        tail = "," if i < len(cols) - 1 else ""
+        exp = c.get("exposure", "query")
+        tag = "" if exp == "query" else f"  [{exp}]"
+        lines.append(f"  {c['n']} {c.get('type', 'string')}{tail}  -- {c.get('cn', '')}{tag}")
+    lines.append(");")
+    return "\n".join(lines)
+
+
+def ddl_preview(spec: dict | None, *, sem: dict | None = None) -> dict:
+    """规格 → 目标表建表 DDL 预览（与 Developer 实际生成一致，只生成不执行）+ 源表结构。
+
+    规格编辑后实时调用（不落盘）；校验不过 / 计划推不出时 ok=False 并带原因。
+    """
+    spec = spec if isinstance(spec, dict) else {}
+    sem = sem or spec_validate.load_semantics()
+    out = {
+        "ok": False, "error": "", "target_ddl": "", "columns": [],
+        "target_table": (spec.get("target") or {}).get("table") or "",
+        "source_ddl": [{"table": t, "ddl": _source_ddl(sem, str(t))}
+                       for t in (spec.get("source_tables") or [])],
+    }
+    try:
+        analyst.assert_valid(spec)
+        plan = developer.plan_build(spec, sem)
+        out["target_ddl"] = developer.build_ddl(plan)
+        out["columns"] = [{"name": c["name"], "type": c["type"],
+                           "agg": c.get("agg") or "", "cn": c.get("cn", "")}
+                          for c in plan["columns"]]
+        out["ok"] = True
+    except Exception as exc:  # noqa: BLE001
+        out["error"] = str(exc)
+    return out
+
+
+def create_session(text: str, role: str = "data_engineer", *,
+                   console_dir: Path | str | None = None) -> dict:
+    """新建会话（只记录需求原文与提交角色，等待执行「① 路由分诊」）。"""
+    text = str(text or "").strip()
+    if not text:
+        raise WorkflowError("需求原文不能为空")
+    role = str(role or "data_engineer").strip().lower() or "data_engineer"
+    sid = f"c{datetime.now().strftime('%y%m%d_%H%M%S')}_{uuid.uuid4().hex[:4]}"
+    d = _session_dir(sid, console_dir)
+    with _lock(sid):
+        d.mkdir(parents=True, exist_ok=True)
+        (d / "trace.jsonl").write_text("", encoding="utf-8")
+        session = _new_session(sid, text, role)
+        _log(session, d, "Human", "create_session", "ok",
+             summary=f"提交需求（角色：{session['input']['role_label']} / {role}）")
+        _save(session, d)
+        return _detail(session, d)
+
+
+def get_session(sid: str, *, console_dir: Path | str | None = None) -> dict | None:
+    try:
+        d = _session_dir(sid, console_dir)
+    except WorkflowError:
+        return None
+    p = d / "session.json"
+    if not p.exists():
+        return None
+    doc = _read_json(p)
+    if not isinstance(doc, dict):
+        return None
+    return _detail(doc, d)
+
+
+def list_sessions(*, console_dir: Path | str | None = None, limit: int = 20,
+                  include_archived: bool = False) -> list[dict]:
+    """会话列表；默认隐藏已归档会话（include_archived=True 时才返回）。"""
+    base = _base(console_dir)
+    if not base.is_dir():
+        return []
+    rows = []
+    for p in base.glob("*/session.json"):
+        doc = _read_json(p)
+        if not isinstance(doc, dict):
+            continue
+        archived = bool(doc.get("archived"))
+        if archived and not include_archived:
+            continue
+        rows.append({
+            "id": doc.get("id") or p.parent.name,
+            "created_at": doc.get("created_at"),
+            "updated_at": doc.get("updated_at"),
+            "stage": doc.get("stage"),
+            "status": doc.get("status"),
+            "task_id": doc.get("task_id"),
+            "text": str((doc.get("input") or {}).get("text") or "")[:80],
+            "attempts_used": doc.get("attempts_used"),
+            "archived": archived,
+            "archived_at": doc.get("archived_at"),
+        })
+    rows.sort(key=lambda r: str(r.get("updated_at") or ""), reverse=True)
+    return rows[:max(int(limit), 1)]
+
+
+def archive_session(sid: str, *, archived: bool = True,
+                    console_dir: Path | str | None = None) -> dict:
+    """归档 / 取消归档会话（只改元数据、不删产物；已归档会话从默认列表隐藏）。"""
+    with _lock(sid):
+        session, d = _load_for_update(sid, console_dir)
+        want = bool(archived)
+        if bool(session.get("archived")) != want:
+            session["archived"] = want
+            session["archived_at"] = _now() if want else None
+            _log(session, d, "Human", "archive_session" if want else "unarchive_session", "ok",
+                 summary=f"{'归档' if want else '取消归档'}会话 {sid}（产物保留在 {d}）")
+            _save(session, d)
+        return _detail(session, d)
+
+
+def delete_session(sid: str, *, console_dir: Path | str | None = None) -> dict:
+    """删除一条会话目录（含 session.json / trace / 冻结规格 / 沙箱目录）。"""
+    with _lock(sid):
+        d = _session_dir(sid, console_dir)
+        if not (d / "session.json").exists():
+            raise WorkflowError(f"会话不存在：{sid}", code="not_found")
+        try:
+            shutil.rmtree(d)
+        except OSError as exc:
+            raise WorkflowError(f"删除会话失败：{exc}") from exc
+        with _GLOCK:
+            _LOCKS.pop(sid, None)
+        return {"ok": True, "deleted": sid}
+
+
+def _load_for_update(sid: str, console_dir: Path | str | None) -> tuple[dict, Path]:
+    d = _session_dir(sid, console_dir)
+    p = d / "session.json"
+    if not p.exists():
+        raise WorkflowError(f"会话不存在：{sid}", code="not_found")
+    doc = _read_json(p)
+    if not isinstance(doc, dict):
+        raise WorkflowError(f"会话文件损坏：{p}", code="not_found")
+    return doc, d
+
+
+def _require_stage(session: dict, expected: str | tuple[str, ...], action: str) -> None:
+    want = (expected,) if isinstance(expected, str) else tuple(expected)
+    if session.get("stage") not in want:
+        raise WorkflowError(
+            f"当前阶段 {session.get('stage')} 不能执行「{action}」（需要 {' / '.join(want)}）",
+            code="stage",
+        )
+
+
+# --------------------------------------------------------------------------- #
+# 各环单步执行
+# --------------------------------------------------------------------------- #
+def step_router(sid: str, *, console_dir: Path | str | None = None) -> dict:
+    """① Router 路由分诊：develop → 待 Analyst 起草；其余出口 → 结束。"""
+    with _lock(sid):
+        session, d = _load_for_update(sid, console_dir)
+        _require_stage(session, "new", "路由分诊")
+        text = session["input"]["text"]
+        role = session["input"]["role"]
+        try:
+            rec = router.route(text, role, run_dir=d, run_id=f"route_{sid}")
+        except router.RouterError as exc:
+            raise WorkflowError(f"路由失败：{exc}") from exc
+        route = rec.get("route")
+        intent = rec.get("intent")
+        code = (rec.get("reason") or {}).get("code")
+        session["router"] = {k: rec.get(k) for k in (
+            "route_id", "route", "intent", "reason", "gate", "exit",
+            "task_id", "task_category", "enters_main_chain", "rules_hit", "sql",
+        )}
+
+        if route == "develop":
+            tid = rec.get("task_id")
+            entry = _entries().get(tid) if tid else None
+            cands = task_candidates(text)
+            # 已有需求相似度命中 / 已上线表推荐（命中 > 90% 且目标表已上线 → 推荐已有表 + 查询 SQL）
+            try:
+                rec_dem = demand.recommend(text, task_id=tid if (entry is not None and analyst.is_spec_task(entry)) else None)
+            except Exception as exc:  # noqa: BLE001  推荐失败不影响分诊主流程
+                rec_dem = {"threshold": demand.SIMILARITY_THRESHOLD, "text": text,
+                           "hit": False, "task_id": None, "similarity": 0.0, "basis": "none",
+                           "candidates": [], "recommended": None,
+                           "note": f"推荐计算失败：{type(exc).__name__}: {exc}"}
+            session["recommendation"] = rec_dem
+            rec_summary = ""
+            if (rec_dem.get("recommended") or {}).get("table"):
+                rec_summary = (f" · 推荐已上线表 adadm.{rec_dem['recommended']['table']}"
+                               f"（相似度 {rec_dem.get('similarity', 0) * 100:.1f}%，含查询 SQL）")
+            elif rec_dem.get("hit"):
+                rec_summary = (f" · 命中已有需求 {rec_dem.get('task_id')}"
+                               f"（相似度 {rec_dem.get('similarity', 0) * 100:.1f}%，目标表未上线）")
+            if entry is not None and analyst.is_spec_task(entry):
+                session["task_id"] = tid
+                session["candidates"] = (
+                    [{"task_id": tid, "score": 1.0}]
+                    + [c for c in cands if c["task_id"] != tid]
+                )
+                session["stage"] = "routed_develop"
+                _log(session, d, "Router", "route", "ok",
+                     summary=f"route=develop · intent={intent} · 精确匹配任务 {tid}（{code}）{rec_summary}",
+                     route=route, intent=intent, task_id=tid, reason_code=code)
+            elif entry is not None:
+                # C5 流程守卫型：不产 spec / DDL，不进 Developer 链路
+                session["task_id"] = tid
+                session["candidates"] = []
+                session["stage"] = "exit"
+                session["status"] = "exited"
+                note = ("流程守卫型任务（C5）：不产 spec / DDL，不进 Developer 开发链路；"
+                        "守卫检查（loader / check_naming / 两条反向自测）请在「评测看板」查看。")
+                session["note"] = note
+                session["final"] = {"kind": "process_guard", "route": route, "task_id": tid,
+                                    "message": note}
+                _log(session, d, "Router", "route", "ok",
+                     summary=f"route=develop · 任务 {tid} 为流程守卫型，转出口说明（不产 SQL）{rec_summary}",
+                     route=route, intent=intent, task_id=tid, reason_code=code)
+            else:
+                session["task_id"] = None
+                session["candidates"] = cands
+                session["stage"] = "routed_develop"
+                _log(session, d, "Router", "route", "ok",
+                     summary=f"route=develop · intent={intent} · 未精确命中任务集（自由文本），请选择任务或按新需求起草规格{rec_summary}",
+                     route=route, intent=intent, task_id=None, reason_code=code)
+        else:
+            session["stage"] = "exit"
+            session["status"] = "exited"
+            session["final"] = {
+                "kind": "router_exit", "route": route, "intent": intent,
+                "reason": rec.get("reason"), "exit": rec.get("exit"),
+            }
+            session["note"] = str((rec.get("reason") or {}).get("message") or "")
+            _log(session, d, "Router", "route", "ok",
+                 summary=f"route={route} · intent={intent} · {code}（出口结束，不产 SQL）",
+                 route=route, intent=intent, reason_code=code)
+        _save(session, d)
+        return _detail(session, d)
+
+
+def step_analyst(sid: str, *, task_id: str | None = None, new: bool = False,
+                 console_dir: Path | str | None = None) -> dict:
+    """② Analyst 起草规格（不冻结）：已注册任务按任务集模板；新需求走 LLM 起草 + 严格校验。
+
+    - ``task_id`` 给已注册单表任务 → 按任务集条目起草（不调模型）；
+    - ``new=True`` → 不论是否命中已有需求，按全新需求让生成档模型起草新 spec
+      （``spec.new_demand.draft_new_spec``：语义层白名单 + 校验 + Developer/用例预演 + 失败重试）；
+      失败抛 WorkflowError（草案不落盘，会话停在 routed_develop）；
+    - 都不给 → 若 Router 推荐了已上线表对应的已注册任务则优先采用该任务（优先推荐已有表）；
+      否则用会话里 Router 精确命中的 ``session.task_id``；仍无 → 报错（请选任务或传 new=true）。
+    """
+    with _lock(sid):
+        session, d = _load_for_update(sid, console_dir)
+        _require_stage(session, "routed_develop", "Analyst 起草规格")
+        if new:
+            text = session["input"]["text"]
+            try:
+                res = new_demand.draft_new_spec(text)
+            except new_demand.NewDemandError as exc:
+                raise WorkflowError(str(exc)) from exc
+            except Exception as exc:  # noqa: BLE001
+                raise WorkflowError(f"新需求起草失败：{type(exc).__name__}: {exc}") from exc
+            spec = res["spec"]
+            tid = spec["task_id"]
+            session["task_id"] = tid
+            session["spec"] = spec
+            session["approval"] = None
+            session["stage"] = "spec_draft"
+            session["status"] = "active"
+            session["draft_source"] = {
+                "kind": "llm_new", "model": res.get("model"), "usage": res.get("usage"),
+                "attempts": res.get("attempts"),
+            }
+            session["new_demand"] = {
+                "text": text, "model": res.get("model"), "usage": res.get("usage"),
+                "attempts": res.get("attempts"), "log": res.get("log") or [],
+                "base_spec": copy.deepcopy(spec),
+            }
+            spec_sha = _sha(json.dumps(spec, ensure_ascii=False, sort_keys=True))
+            _log(session, d, "Analyst", "draft_new_spec", "ok",
+                 summary=(f"新需求 LLM 起草 {tid}（{res.get('model')}，第 {res.get('attempts')} 次通过校验）："
+                          f"目标 {spec['target']['table']} · 粒度 {spec['target']['grain']} · "
+                          f"输出 {len(spec.get('output_columns') or [])} 列 · "
+                          f"验收 {len(spec.get('acceptance') or [])} 条（草案未冻结，待人工审批）"),
+                 task_id=tid, spec_sha256=spec_sha, draft_source="llm_new",
+                 model=res.get("model"), attempts=res.get("attempts"),
+                 usage=res.get("usage"))
+            _save(session, d)
+            return _detail(session, d)
+
+        tid = str(task_id or "").strip()
+        rec = session.get("recommendation") or {}
+        rec_task = (rec.get("recommended") or {}).get("task_id") if rec.get("hit") else None
+        via_recommend = False
+        if not tid and rec_task:
+            tid = str(rec_task)
+            via_recommend = True
+        if not tid and session.get("task_id"):
+            tid = str(session["task_id"])
+        if not tid:
+            raise WorkflowError(
+                "未指定任务：请从候选任务中选择一条（task_id），或按新需求起草（new=true）")
+        entry = _entries().get(tid)
+        if entry is None:
+            raise WorkflowError(f"未知任务：{tid}")
+        if not analyst.is_spec_task(entry):
+            raise WorkflowError(f"{tid} 不是单表开发任务（D 类出口 / C5 流程守卫不进规格起草）")
+        try:
+            spec = analyst.draft_spec(entry)
+            analyst.assert_valid(spec)
+        except Exception as exc:  # noqa: BLE001
+            raise WorkflowError(f"规格起草失败：{exc}") from exc
+        session["task_id"] = tid
+        session["spec"] = spec
+        session["approval"] = None
+        session["stage"] = "spec_draft"
+        session["status"] = "active"
+        session["draft_source"] = {"kind": "registry", "task_id": tid, "via_recommend": via_recommend}
+        if via_recommend:
+            session["new_demand"] = None
+        spec_sha = _sha(json.dumps(spec, ensure_ascii=False, sort_keys=True))
+        _log(session, d, "Analyst", "draft_spec", "ok",
+             summary=(f"起草 {tid} 规格：目标 {spec['target']['table']} · 粒度 {spec['target']['grain']} · "
+                      f"指标 {len(spec.get('metrics') or [])} 个 · 验收 {len(spec.get('acceptance') or [])} 条"
+                      + ("（采用已上线表推荐任务）" if via_recommend else "")
+                      + "（草案未冻结，待人工审批）"),
+             task_id=tid, spec_sha256=spec_sha)
+        _save(session, d)
+        return _detail(session, d)
+
+
+_NL_NAME = r"[A-Za-z][A-Za-z0-9_]*"
+_NL_SEP = r"(?:\s*(?:,|，|、|/|和|及|与)\s*)"
+_NL_LIST = rf"({_NL_NAME}(?:{_NL_SEP}{_NL_NAME})*)"
+_COL = r"(?:输出列|输出字段|结果列|结果字段|字段|列)"
+_MET = r"(?:指标|度量)"
+_ADD_V = r"(?:加上|新增|增加|添加|追加|补上|补充|补|加(?:个|一个)?|要有|包含|要|带|保留)"
+_DEL_V = r"(?:删掉|删除|去掉|去除|移除|删|不要|拿掉|砍掉|剔除)"
+_PREFIX = r"^(?:请|帮我|麻烦)?\s*(?:把|将)?\s*"
+_SUFFIX = r"^(?:请|帮我|麻烦)?\s*"
+
+_NL_SWITCH_RE = re.compile(
+    r"^(?:请|帮我|麻烦)?\s*(?:把|将)?(?:当前|这个|现在的)?(?:任务|规格|需求|草稿)?\s*"
+    r"(?:换成|换为|改成|改为|改用|换做|重做为|切到|切换到|转到|按|用|换)\s*([A-D][1-5])\s*"
+    r"(?:吧|好了|的规格|的草案|的默认草案|的版本|任务|规格|草案)?\s*"
+    r"(?:重新起草|重新生成规格|重新生成|重新起草规格)?\s*$")
+_NL_RESET_RE = re.compile(
+    r"^(?:请|帮我)?\s*(?:重新起草|重新生成规格|重新生成|重置规格|重置|恢复默认规格|恢复默认|还原默认)"
+    r"(?:一下|吧|成默认)?\s*$")
+
+# 每条正则只有 1 个捕获组（names）；多个正则覆盖正常语序 / 把字句 / 后置定语
+_NL_COL_ADD_RES = [
+    re.compile(rf"(?:{_COL}\s*{_ADD_V}|{_ADD_V}\s*{_COL})(?:里|中|内)?\s*[:：]?\s*{_NL_LIST}"),
+    re.compile(rf"{_PREFIX}{_NL_LIST}\s*{_ADD_V}\s*(?:到|进|入|为|当作)?\s*{_COL}(?:里|中|内)?\s*$"),
+    re.compile(rf"{_SUFFIX}{_ADD_V}\s*{_NL_LIST}\s*(?:这|这些)?(?:个|一个)?\s*{_COL}(?:了)?\s*$"),
+]
+_NL_COL_DEL_RES = [
+    re.compile(rf"(?:{_COL}\s*(?:里|中|内)?\s*{_DEL_V}|{_DEL_V}\s*{_COL})(?:里|中|内)?\s*[:：]?\s*{_NL_LIST}"),
+    re.compile(rf"{_PREFIX}{_NL_LIST}\s*(?:从\s*{_COL}\s*(?:里|中|内)?\s*)?{_DEL_V}\s*$"),
+    re.compile(rf"{_SUFFIX}{_DEL_V}\s*{_NL_LIST}\s*(?:这|这些)?(?:个|一个)?\s*{_COL}(?:了)?\s*$"),
+]
+_NL_MET_ADD_RES = [
+    re.compile(rf"(?:{_MET}\s*{_ADD_V}|{_ADD_V}\s*{_MET})(?:里|中|内)?\s*[:：]?\s*{_NL_LIST}"),
+    re.compile(rf"{_PREFIX}{_NL_LIST}\s*{_ADD_V}\s*(?:到|进|入|为|当作)?\s*{_MET}(?:里|中|内)?\s*$"),
+    re.compile(rf"{_SUFFIX}{_ADD_V}\s*{_NL_LIST}\s*(?:这|这些)?(?:个|一个)?\s*{_MET}(?:了)?\s*$"),
+]
+_NL_MET_DEL_RES = [
+    re.compile(rf"(?:{_MET}\s*(?:里|中|内)?\s*{_DEL_V}|{_DEL_V}\s*{_MET})(?:里|中|内)?\s*[:：]?\s*{_NL_LIST}"),
+    re.compile(rf"{_PREFIX}{_NL_LIST}\s*(?:从\s*{_MET}\s*(?:里|中|内)?\s*)?{_DEL_V}\s*$"),
+    re.compile(rf"{_SUFFIX}{_DEL_V}\s*{_NL_LIST}\s*(?:这|这些)?(?:个|一个)?\s*{_MET}(?:了)?\s*$"),
+]
+_ACC_W = r"(?:验收判据|验收|判据|acceptance)"
+_NL_ADD_ACC_RE = re.compile(
+    rf"^(?:请|帮我|麻烦)?\s*(?:{_ACC_W}\s*(?:加上|新增|增加|添加|追加|补充|加一条|补一条|加|补上|补|再)"
+    rf"|(?:加一条|追加一条|补充一条|再加一条|新增一条|补一条)\s*{_ACC_W})"
+    rf"\s*(?:[:：]|为|是)?\s*(.+)$", re.IGNORECASE)
+_NL_DEL_ACC_RE = re.compile(
+    rf"^(?:请|帮我|麻烦)?\s*(?:{_ACC_W}\s*{_DEL_V}|{_DEL_V}\s*{_ACC_W})\s*(.+?)\s*$")
+
+
+def _split_names(raw: str) -> list[str]:
+    out: list[str] = []
+    for tok in re.split(r"\s*(?:,|，|、|/|和|及|与)\s*", str(raw or "").strip()):
+        t = tok.strip().lower()
+        if t and t not in out:
+            out.append(t)
+    return out
+
+
+def _metric_item(name: str, sem: dict) -> dict | None:
+    """指标名 → spec.metrics 条目（支持 基础指标 或 基础指标_窗口 写法，须在 metrics.yaml 收录）。"""
+    if name in sem["metrics"]:
+        return {"name": name}
+    m = re.match(r"^(.+?)_(24h|\d+d)$", name)
+    if m and m.group(1) in sem["metrics"]:
+        wins = [str(w) for w in (sem["metrics"][m.group(1)].get("windows") or [])]
+        if m.group(2) in wins:
+            return {"name": m.group(1), "window": m.group(2)}
+    return None
+
+
+def _metric_matches(item: dict, name: str) -> bool:
+    base = item.get("name")
+    if base == name:
+        return True
+    win = item.get("window")
+    return bool(base and win and f"{base}_{win}" == name)
+
+
+def _first_names(regexes: list[re.Pattern], seg: str) -> str | None:
+    for rx in regexes:
+        m = rx.search(seg)
+        if m:
+            return m.group(1)
+    return None
+
+
+def redraft_spec(sid: str, *, instruction: str = "", task_id: str | None = None,
+                 by: str = "owner", console_dir: Path | str | None = None) -> dict:
+    """【人工审批 1 辅助】按自然语言说明让 Analyst 重起草规格草案（仍不冻结）。
+
+    多条说明用分号 / 换行分隔，顺序执行，全部合法才落盘（任一条失败 → 草案不变）：
+      - 换任务：``换成 A3`` / ``把规格改成 B2`` / ``用 A1 重新起草`` / ``切到 C4``
+      - 重置：``重新起草`` / ``重置规格`` / ``恢复默认``
+      - 输出列增删（仅无 build 计划的任务）：``输出列加上 ltv_total 和 principle_id`` /
+        ``把 ltv_total 加到输出列`` / ``去掉输出列 principle_id`` / ``不要 principle_id 列``
+      - 指标增删：``指标加上 roi_7d`` / ``删掉指标 ad_expo_cnt`` / ``把 roi_7d 加到指标里``
+      - 追加验收判据：``验收加一条：沙箱建表后行数大于 0`` / ``加一条验收：…``
+      - 删除验收判据：``删除验收第 2 条`` / ``去掉验收：xxx``（按序号或原文片段匹配）
+    """
+    with _lock(sid):
+        session, d = _load_for_update(sid, console_dir)
+        _require_stage(session, "spec_draft", "Analyst 重起草规格")
+        text = str(instruction or "").strip()
+        if not text:
+            raise WorkflowError("重起草需要修改说明（例：输出列加上 ltv_total；指标去掉 ad_expo_cnt）")
+        spec = copy.deepcopy(session.get("spec") or {})
+        if not isinstance(spec, dict) or not spec:
+            raise WorkflowError("会话缺少规格草案，无法重起草")
+        tid = str(session.get("task_id") or "")
+        sem = spec_validate.load_semantics()
+        changes: list[str] = []
+
+        def _switch(new_tid: str, *, reset: bool = False) -> dict:
+            entry = _entries().get(new_tid)
+            if entry is None:
+                nd = session.get("new_demand") or {}
+                if reset and new_tid == str(session.get("task_id") or "") \
+                        and isinstance(nd.get("base_spec"), dict):
+                    return copy.deepcopy(nd["base_spec"])
+                raise WorkflowError(f"未知任务：{new_tid}")
+            if not analyst.is_spec_task(entry):
+                raise WorkflowError(f"{new_tid} 不是单表开发任务（D 类出口 / C5 流程守卫不进规格起草）")
+            return analyst.draft_spec(entry)
+
+        # 显式 task_id 参数优先（等价于先换任务）
+        want_tid = str(task_id or "").strip() or None
+        if want_tid:
+            spec = _switch(want_tid)
+            tid = want_tid
+            changes.append(f"切换任务 → {tid}")
+
+        segments = [seg.strip() for seg in re.split(r"[；;\n]+", text) if seg.strip()]
+        for seg in segments:
+            m_sw = _NL_SWITCH_RE.match(seg)
+            if m_sw:
+                new_tid = m_sw.group(1)
+                spec = _switch(new_tid)
+                tid = new_tid
+                changes.append(f"切换任务 → {tid}")
+                continue
+            if _NL_RESET_RE.match(seg):
+                if tid in _entries():
+                    spec = _switch(tid)
+                    changes.append("重置为默认草案")
+                elif isinstance((session.get("new_demand") or {}).get("base_spec"), dict):
+                    spec = _switch(tid, reset=True)
+                    changes.append("重置为新需求初稿（LLM 起草）")
+                else:
+                    raise WorkflowError(f"任务 {tid} 没有可重置的默认草案")
+                continue
+            m = _NL_ADD_ACC_RE.match(seg)
+            if m:
+                acc_txt = m.group(1).strip()
+                if not acc_txt:
+                    raise WorkflowError("验收判据内容不能为空")
+                acc = spec.setdefault("acceptance", [])
+                if acc_txt in acc:
+                    raise WorkflowError(f"验收判据已存在：{acc_txt}")
+                acc.append(acc_txt)
+                changes.append(f"追加验收：{acc_txt}")
+                continue
+            m = _NL_DEL_ACC_RE.match(seg)
+            if m:
+                arg = m.group(1).strip().strip("：: ")
+                acc = spec.setdefault("acceptance", [])
+                idx = None
+                mm = re.match(r"^第?\s*(\d+)\s*(?:条)?$", arg)
+                if mm:
+                    idx = int(mm.group(1)) - 1
+                elif arg:
+                    idx = next((i for i, a in enumerate(acc)
+                                if isinstance(a, str) and (a == arg or arg in a)), None)
+                if idx is None or not (0 <= idx < len(acc)):
+                    raise WorkflowError(f"验收判据里没有：{arg}")
+                removed = acc.pop(idx)
+                changes.append(f"删除验收：{removed}")
+                continue
+            names = _first_names(_NL_COL_ADD_RES, seg)
+            if names is not None:
+                if spec.get("build") is not None:
+                    raise WorkflowError(
+                        "该任务带显式 build 构建计划：输出列由 build.output_columns 决定，不能用自然语言增删"
+                        "（可改指标 / 验收 / 换任务，或直接编辑 JSON）")
+                ocs = spec.setdefault("output_columns", [])
+                have = {c.get("name") for c in ocs if isinstance(c, dict)}
+                for name in _split_names(names):
+                    if name in have:
+                        raise WorkflowError(f"输出列已存在：{name}")
+                    if name in sem["pii_cols"]:
+                        raise WorkflowError(f"{name} 是 PII 列，禁止进入规格")
+                    if name in sem["restricted_cols"]:
+                        raise WorkflowError(
+                            f"{name} 是 restricted 列：需在规格 restricted_columns 显式授权，不支持自然语言直接加列")
+                    if name not in sem["query_cols"]:
+                        raise WorkflowError(f"输出列 {name} 不在语义层可查询字段里")
+                    ocs.append({"name": name, "type": sem["field_type"].get(name) or "string",
+                                "cn": sem["field_cn"].get(name) or name})
+                    have.add(name)
+                    changes.append(f"加输出列 {name}")
+                continue
+            names = _first_names(_NL_COL_DEL_RES, seg)
+            if names is not None:
+                if spec.get("build") is not None:
+                    raise WorkflowError(
+                        "该任务带显式 build 构建计划：输出列由 build.output_columns 决定，不能用自然语言增删"
+                        "（可改指标 / 验收 / 换任务，或直接编辑 JSON）")
+                ocs = spec.get("output_columns") or []
+                grain_keys = {x.strip() for x in re.split(
+                    r"\s*×\s*", str((spec.get("target") or {}).get("grain") or "")) if x.strip()}
+                for name in _split_names(names):
+                    if name in grain_keys:
+                        raise WorkflowError(f"{name} 是粒度键，不能从输出列删掉")
+                    idx = next((i for i, c in enumerate(ocs)
+                                if isinstance(c, dict) and c.get("name") == name), None)
+                    if idx is None:
+                        raise WorkflowError(f"输出列里没有：{name}")
+                    ocs.pop(idx)
+                    changes.append(f"删输出列 {name}")
+                spec["output_columns"] = ocs
+                continue
+            names = _first_names(_NL_MET_ADD_RES, seg)
+            if names is not None:
+                ms = spec.setdefault("metrics", [])
+                for name in _split_names(names):
+                    item = _metric_item(name, sem)
+                    if item is None:
+                        raise WorkflowError(
+                            f"指标 {name} 不在 semantic/metrics.yaml 已收录指标里"
+                            "（C 类新增指标请编辑 JSON 标 new:true 并同步 metrics.yaml）")
+                    if any(isinstance(x, dict) and _metric_matches(x, name) for x in ms):
+                        raise WorkflowError(f"指标已存在：{name}")
+                    ms.append(item)
+                    changes.append(f"加指标 {name}")
+                continue
+            names = _first_names(_NL_MET_DEL_RES, seg)
+            if names is not None:
+                ms = spec.get("metrics") or []
+                for name in _split_names(names):
+                    idx = next((i for i, x in enumerate(ms)
+                                if isinstance(x, dict) and _metric_matches(x, name)), None)
+                    if idx is None:
+                        raise WorkflowError(f"指标里没有：{name}")
+                    ms.pop(idx)
+                    changes.append(f"删指标 {name}")
+                spec["metrics"] = ms
+                continue
+            raise WorkflowError(
+                f"无法识别的重起草说明：{seg!r}（支持：换成 A3 / 用 A1 重新起草 / 重新起草 / "
+                "输出列加上 xxx 和 yyy / 把 xxx 加到输出列 / 去掉输出列 xxx / 指标加上 xxx / "
+                "删掉指标 xxx / 验收加一条：… / 删除验收第 N 条）")
+
+        if not changes:
+            raise WorkflowError("没有识别到任何重起草指令")
+        try:
+            analyst.assert_valid(spec)
+        except analyst.SpecError as exc:
+            raise WorkflowError(f"重起草后的规格未通过校验：{exc}") from exc
+        if spec.get("task_id") != tid:
+            raise WorkflowError(
+                f"规格 task_id={spec.get('task_id')!r} 与会话任务 {tid} 不一致，禁止落盘")
+        by = str(by or "").strip() or "owner"
+        session["task_id"] = tid
+        session["spec"] = spec
+        session["approval"] = None
+        session["stage"] = "spec_draft"
+        session["status"] = "active"
+        if tid in _entries():
+            session["draft_source"] = {"kind": "registry", "task_id": tid}
+        elif isinstance(session.get("draft_source"), dict):
+            session["draft_source"] = {**session["draft_source"], "edited_by": by}
+        spec_sha = _sha(json.dumps(spec, ensure_ascii=False, sort_keys=True))
+        _log(session, d, "Analyst", "redraft_spec", "ok",
+             summary=(f"按说明重起草规格草案（{len(changes)} 处改动：{'；'.join(changes)}；"
+                      f"操作人 {by}）；仍未冻结，待人工审批①"),
+             task_id=tid, changes=changes, instruction=text[:200], spec_sha256=spec_sha, by=by)
+        _save(session, d)
+        return _detail(session, d)
+
+
+def approve_spec(sid: str, *, spec: dict | None = None, confirmed_by: str = "owner",
+                 console_dir: Path | str | None = None) -> dict:
+    """【人工审批 1】确认并冻结规格：校验 → freeze（写 manifest 确认人/时间/sha256）→ 生成 tests.yaml。"""
+    with _lock(sid):
+        session, d = _load_for_update(sid, console_dir)
+        _require_stage(session, "spec_draft", "规格审批确认")
+        tid = session.get("task_id")
+        candidate = spec if isinstance(spec, dict) else session.get("spec")
+        if not isinstance(candidate, dict):
+            raise WorkflowError("缺少规格草案，无法冻结")
+        try:
+            analyst.assert_valid(candidate)
+        except analyst.SpecError as exc:
+            raise WorkflowError(str(exc)) from exc
+        if candidate.get("task_id") != tid:
+            raise WorkflowError(
+                f"规格 task_id={candidate.get('task_id')!r} 与会话任务 {tid} 不一致，禁止冻结")
+        by = str(confirmed_by or "").strip() or "owner"
+        specs_dir, tests_dir = d / "specs", d / "tests"
+        entries = _entries()
+        entry = entries.get(tid)
+        is_new = entry is None
+        if is_new:
+            nd = session.get("new_demand") or {}
+            base = nd.get("base_spec") or {}
+            if not isinstance(base, dict) or base.get("task_id") != tid:
+                raise WorkflowError(f"未知任务：{tid}")
+            # 新需求没有 tasks.yaml 条目：由冻结草案构造最小 entry 供 Tester 生成 tests.yaml
+            entry = {
+                "id": tid, "category": "N",
+                "raw": str((candidate.get("raw") or {}).get("business_ask") or nd.get("text") or ""),
+                "target_table": (candidate.get("target") or {}).get("table"),
+                "target_grain": (candidate.get("target") or {}).get("grain"),
+                "source_tables": list(candidate.get("source_tables") or []),
+                "refresh_range": candidate.get("refresh_range"),
+                "acceptance": list(candidate.get("acceptance") or []),
+                "label": "new_demand",
+            }
+        try:
+            rec = analyst.freeze(candidate, specs_dir, confirm=True, confirmed_by=by)
+            tpath = tester.generate_tests(tid, tests_dir, specs_dir, entry=entry)
+        except Exception as exc:  # noqa: BLE001
+            raise WorkflowError(f"冻结 / 生成用例失败：{exc}") from exc
+        session["spec"] = candidate
+        session["approval"] = {
+            "confirmed_by": rec.get("confirmed_by"),
+            "confirmed_at": rec.get("confirmed_at"),
+            "frozen_at": rec.get("frozen_at"),
+            "sha256": rec.get("sha256"),
+        }
+        session["stage"] = "await_developer"
+        session["status"] = "active"
+        session["feedback"] = None
+        session["last_reasons"] = []
+        _log(session, d, "Human", "approve_spec", "ok",
+             summary=(f"人工审批 ①：确认并冻结规格（确认人 {by}，sha256 {str(rec.get('sha256'))[:12]}…）；"
+                      + ("新需求（LLM 起草）" if is_new else f"任务 {tid}")
+                      + f"；Tester 生成 tests.yaml → {Path(tpath).name}"),
+             confirmed_by=by, sha256=rec.get("sha256"), task_id=tid, new_demand=is_new)
+        _save(session, d)
+        return _detail(session, d)
+
+
+def reject_spec(sid: str, *, reason: str = "", confirmed_by: str = "owner",
+                console_dir: Path | str | None = None) -> dict:
+    """【人工审批 1】驳回终止：不冻结、不进 Developer。"""
+    with _lock(sid):
+        session, d = _load_for_update(sid, console_dir)
+        _require_stage(session, "spec_draft", "驳回规格")
+        by = str(confirmed_by or "").strip() or "owner"
+        reason = str(reason or "").strip() or "人工审批不通过"
+        session["stage"] = "spec_rejected"
+        session["status"] = "rejected"
+        session["final"] = {"kind": "spec_rejected", "reason": reason, "by": by}
+        _log(session, d, "Human", "reject_spec", "rejected",
+             summary=f"人工审批 ①：驳回规格并终止（{reason}；操作人 {by}）",
+             confirmed_by=by, reason=reason)
+        _save(session, d)
+        return _detail(session, d)
+
+
+def step_developer(sid: str, *, console_dir: Path | str | None = None) -> dict:
+    """③ Developer：读冻结规格（审批校验）→ DDL + 装载 SQL → 静态校验 → 沙箱建表。"""
+    with _lock(sid):
+        session, d = _load_for_update(sid, console_dir)
+        _require_stage(session, "await_developer", "Developer 生成")
+        tid = session.get("task_id")
+        att = int(session.get("attempt") or 0)
+        specs_dir = d / "specs"
+        try:
+            analyst.load_frozen(tid, specs_dir)  # 校验审批记录 + sha256，未确认读不出
+        except Exception as exc:  # noqa: BLE001
+            raise WorkflowError(f"读取冻结规格失败：{exc}") from exc
+        a_dir = d / "attempts" / f"a{att}"
+        a_dir.mkdir(parents=True, exist_ok=True)
+        feedback = session.get("feedback") or None
+        t0 = time.perf_counter()
+        try:
+            res = developer.run_frozen(tid, specs_dir, run_id=f"dev_a{att}",
+                                       runs_dir=d / "sandboxes", feedback=feedback)
+        except Exception as exc:  # noqa: BLE001
+            dev_err = f"{type(exc).__name__}: {exc}"
+            latency_ms = int((time.perf_counter() - t0) * 1000)
+            reasons = [{"rule": "developer", "code": "DEVELOPER_ERROR",
+                        "message": dev_err, "evidence": {}}]
+            verdict = {
+                "task_id": tid, "reviewer": "adquest.devagent.console", "verdict": "reject",
+                "reasons": reasons, "rules": [],
+                "summary": {"rules_total": 0, "rules_passed": 0, "violations": 1,
+                            "rubric_enabled": False},
+                "attempt": att, "status": "developer_error",
+            }
+            _write_json(a_dir / "verdict.json", verdict)
+            rec = _attempt_rec(session, att)
+            rec.update({"developer": "error", "error": dev_err, "reasons": reasons,
+                        "reviewer": {"verdict": "reject", "rules_total": 0, "rules_passed": 0,
+                                     "reasons_count": 1, "failed_rules": []},
+                        "at": _now()})
+            session["attempts_used"] = att + 1
+            session["repairs_used"] = att
+            session["last_reasons"] = reasons
+            _write_json(a_dir / "feedback.json", {
+                "task_id": tid, "attempt": att,
+                "next_attempt": att + 1 if att < session["max_repairs"] else None,
+                "will_retry": att < session["max_repairs"], "reasons": reasons,
+            })
+            if att < session["max_repairs"]:
+                session["stage"] = "await_repair_decision"
+                session["feedback"] = reasons
+                summary = f"Developer 生成失败（静态校验/沙箱未过）：{dev_err[:160]}；等待人工决定是否打回重修"
+            else:
+                session["stage"] = "human_required"
+                session["status"] = "human_required"
+                session["feedback"] = None
+                session["final"] = {"kind": "human_required",
+                                    "message": f"Developer 失败且已用完 {session['max_repairs']} 次修复机会，转人工",
+                                    "reasons": reasons}
+                summary = f"Developer 生成失败：{dev_err[:160]}；修复次数已用完，转人工"
+            _log(session, d, "Developer", "generate", "error", summary=summary,
+                 attempt=att, error=dev_err, feedback_read=feedback is not None,
+                 latency_ms=latency_ms)
+            _save(session, d)
+            return _detail(session, d)
+
+        ddl_sql, load_sql = res["ddl_sql"], res["load_sql"]
+        (a_dir / "ddl.sql").write_text(ddl_sql, encoding="utf-8")
+        (a_dir / "load.sql").write_text(load_sql, encoding="utf-8")
+        latency_ms = int((time.perf_counter() - t0) * 1000)
+        att_rec = _attempt_rec(session, att)
+        att_rec.update({
+            "developer": "ok", "rows": res.get("rows"), "window": res.get("window"),
+            "validation": res.get("validation"), "tester": None, "reviewer": None,
+            "reasons": [], "at": _now(),
+        })
+        session["attempts_used"] = att + 1
+        session["repairs_used"] = att
+        session["feedback"] = None
+        session["stage"] = "await_tester"
+        win = res.get("window") or {}
+        _log(session, d, "Developer", "generate", "ok",
+             summary=(f"生成 DDL + 装载 SQL：建表 {res.get('rows')} 行 · 窗口 "
+                      f"{win.get('start')}~{win.get('end')}（{win.get('mode')}）· "
+                      f"静态校验通过（feedback_read={feedback is not None}）"),
+             attempt=att, feedback_read=feedback is not None,
+             ddl_sha256=_sha(ddl_sql), load_sha256=_sha(load_sql), latency_ms=latency_ms)
+        _save(session, d)
+        return _detail(session, d)
+
+
+def step_tester(sid: str, *, console_dir: Path | str | None = None) -> dict:
+    """④ Tester：独立沙箱重放 SQL + tests.yaml 全量用例 → report.json。"""
+    with _lock(sid):
+        session, d = _load_for_update(sid, console_dir)
+        _require_stage(session, "await_tester", "Tester 运行测试")
+        tid = session.get("task_id")
+        att = int(session.get("attempt") or 0)
+        a_dir = d / "attempts" / f"a{att}"
+        ddl_p, load_p = a_dir / "ddl.sql", a_dir / "load.sql"
+        if not (ddl_p.exists() and load_p.exists()):
+            raise WorkflowError("缺少 Developer 产物（ddl.sql / load.sql），请先执行 Developer", code="stage")
+        try:
+            spec = analyst.load_frozen(tid, d / "specs")
+        except Exception as exc:  # noqa: BLE001
+            raise WorkflowError(f"读取冻结规格失败：{exc}") from exc
+        tests_p = d / "tests" / str(tid) / "tests.yaml"
+        if not tests_p.exists():
+            raise WorkflowError(f"找不到 tests.yaml：{tests_p}")
+        tests = yaml.safe_load(tests_p.read_text(encoding="utf-8"))
+        t0 = time.perf_counter()
+        try:
+            report = tester.evaluate(
+                spec, tests, ddl_p.read_text(encoding="utf-8"), load_p.read_text(encoding="utf-8"),
+                run_id=f"test_a{att}", runs_dir=d / "sandboxes",
+                report_path=a_dir / "tester_report.json",
+            )
+        except Exception as exc:  # noqa: BLE001
+            raise WorkflowError(f"Tester 执行异常：{exc}") from exc
+        latency_ms = int((time.perf_counter() - t0) * 1000)
+        _truncate_sandbox_dbs(d)
+        summ = report.get("summary") or {}
+        failed_cases = [c.get("id") for c in (report.get("cases") or []) if not c.get("passed")]
+        att_rec = _attempt_rec(session, att)
+        att_rec["tester"] = {
+            "verdict": report.get("verdict"), "summary": summ,
+            "exec_error": report.get("exec_error"), "failed_cases": failed_cases[:10],
+        }
+        session["stage"] = "await_reviewer"
+        _log(session, d, "Tester", "evaluate",
+             "pass" if report.get("verdict") == "pass" else "fail",
+             summary=(f"Tester {report.get('verdict')}：{summ.get('passed', 0)}/{summ.get('total', 0)} 用例通过"
+                      + (f"（执行错误：{report.get('exec_error')}）" if report.get("exec_error") else "")),
+             attempt=att, report_verdict=report.get("verdict"), failed=len(failed_cases),
+             failed_cases=failed_cases[:10], latency_ms=latency_ms)
+        _save(session, d)
+        return _detail(session, d)
+
+
+def step_reviewer(sid: str, *, console_dir: Path | str | None = None) -> dict:
+    """⑤ Reviewer：七类确定性规则 → verdict.json；通过等终审，打回等人工决定。"""
+    with _lock(sid):
+        session, d = _load_for_update(sid, console_dir)
+        _require_stage(session, "await_reviewer", "Reviewer 审阅")
+        tid = session.get("task_id")
+        att = int(session.get("attempt") or 0)
+        a_dir = d / "attempts" / f"a{att}"
+        try:
+            spec = analyst.load_frozen(tid, d / "specs")
+        except Exception as exc:  # noqa: BLE001
+            raise WorkflowError(f"读取冻结规格失败：{exc}") from exc
+        tests_p = d / "tests" / str(tid) / "tests.yaml"
+        if not tests_p.exists():
+            raise WorkflowError(f"找不到 tests.yaml：{tests_p}")
+        tests = yaml.safe_load(tests_p.read_text(encoding="utf-8"))
+        report = _read_json(a_dir / "tester_report.json")
+        if not isinstance(report, dict):
+            raise WorkflowError("缺少 Tester 报告，请先执行 Tester", code="stage")
+        ddl_p, load_p = a_dir / "ddl.sql", a_dir / "load.sql"
+        if not (ddl_p.exists() and load_p.exists()):
+            raise WorkflowError("缺少 Developer 产物（ddl.sql / load.sql）", code="stage")
+        t0 = time.perf_counter()
+        try:
+            verdict = reviewer.review(
+                spec, ddl_p.read_text(encoding="utf-8"), load_p.read_text(encoding="utf-8"),
+                tests, report, scan_budget=reviewer.DEFAULT_SCAN_BUDGET, rubric=None,
+            )
+        except Exception as exc:  # noqa: BLE001
+            raise WorkflowError(f"Reviewer 执行异常：{exc}") from exc
+        latency_ms = int((time.perf_counter() - t0) * 1000)
+        verdict = dict(verdict)
+        verdict["attempt"] = att
+        verdict["reviewed_at"] = _now()
+        _write_json(a_dir / "verdict.json", verdict)
+        rules = verdict.get("rules") or []
+        failed_rules = [r.get("rule") for r in rules if not r.get("passed")]
+        rules_passed = sum(1 for r in rules if r.get("passed"))
+        reasons = verdict.get("reasons") or []
+        att_rec = _attempt_rec(session, att)
+        att_rec["reviewer"] = {
+            "verdict": verdict.get("verdict"), "rules_total": len(rules),
+            "rules_passed": rules_passed, "reasons_count": len(reasons),
+            "failed_rules": failed_rules,
+        }
+        att_rec["reasons"] = reasons
+        if verdict.get("verdict") == "pass":
+            session["stage"] = "await_final_approval"
+            session["status"] = "active"
+            session["feedback"] = None
+            session["last_reasons"] = []
+            _log(session, d, "Reviewer", "review", "ok",
+                 summary=(f"Reviewer 放行：规则 {rules_passed}/{len(rules)} 通过，"
+                          f"Tester {((report.get('summary') or {}).get('passed'))}/{((report.get('summary') or {}).get('total'))} 用例通过；"
+                          f"等待人工终审"),
+                 attempt=att, verdict="pass", rules_passed=rules_passed, rules_total=len(rules),
+                 valid_rules=len(rules) == len(reviewer.RULES), latency_ms=latency_ms)
+        else:
+            session["last_reasons"] = reasons
+            _write_json(a_dir / "feedback.json", {
+                "task_id": tid, "attempt": att,
+                "next_attempt": att + 1 if att < session["max_repairs"] else None,
+                "will_retry": att < session["max_repairs"], "reasons": reasons,
+            })
+            _log(session, d, "Reviewer", "review", "fail",
+                 summary=(f"Reviewer 打回：{len(reasons)} 条理由（失败规则 {', '.join(failed_rules) or '无'}）"
+                          + (f"；等待人工决定是否打回重修（已用修复 {att}/{session['max_repairs']}）"
+                             if att < session["max_repairs"] else "；修复次数已用完，转人工")),
+                 attempt=att, verdict="reject", rules_passed=rules_passed, rules_total=len(rules),
+                 failed_rules=failed_rules, reasons_count=len(reasons), latency_ms=latency_ms)
+            if att < session["max_repairs"]:
+                session["stage"] = "await_repair_decision"
+                session["feedback"] = reasons
+            else:
+                session["stage"] = "human_required"
+                session["status"] = "human_required"
+                session["feedback"] = None
+                session["final"] = {
+                    "kind": "human_required",
+                    "message": f"连续打回：已用完 {session['max_repairs']} 次修复机会（共 {att + 1} 次尝试）仍未放行，转人工裁决",
+                    "reasons": reasons,
+                }
+                _log(session, d, "Human", "escalate", "human_required",
+                     summary=f"转人工裁决：已用完 {session['max_repairs']} 次修复机会",
+                     attempt=att, attempts_used=att + 1)
+        _save(session, d)
+        return _detail(session, d)
+
+
+def decide_repair(sid: str, *, approve: bool = True, reason: str = "",
+                  by: str = "owner", console_dir: Path | str | None = None) -> dict:
+    """【人工审批 2/3】Reviewer 打回（或 Developer 失败）后：同意打回重修 / 转人工终止。"""
+    with _lock(sid):
+        session, d = _load_for_update(sid, console_dir)
+        _require_stage(session, "await_repair_decision", "打回重修决策")
+        by = str(by or "").strip() or "owner"
+        att = int(session.get("attempt") or 0)
+        if approve:
+            if att >= int(session.get("max_repairs") or MAX_REPAIRS):
+                raise WorkflowError("修复次数已用完，不能继续打回重修", code="stage")
+            session["attempt"] = att + 1
+            session["stage"] = "await_developer"
+            session["status"] = "active"
+            _log(session, d, "Human", "approve_repair", "ok",
+                 summary=(f"人工审批：同意打回重修（第 {att + 1} 次修复，Developer 携带本轮 "
+                          f"{len(session.get('feedback') or [])} 条理由重生成；操作人 {by}）"),
+                 by=by, next_attempt=att + 1, reasons_count=len(session.get("feedback") or []))
+        else:
+            reason = str(reason or "").strip() or "人工决定转人工处理"
+            session["stage"] = "human_required"
+            session["status"] = "human_required"
+            session["feedback"] = None
+            session["final"] = {"kind": "human_required", "message": reason,
+                                "reasons": session.get("last_reasons") or []}
+            _log(session, d, "Human", "escalate", "human_required",
+                 summary=f"人工决定转人工终止（{reason}；操作人 {by}）", by=by, reason=reason)
+        _save(session, d)
+        return _detail(session, d)
+
+
+def final_approve(sid: str, *, by: str = "owner", console_dir: Path | str | None = None) -> dict:
+    """【人工审批 2】Reviewer 放行后的终审确认：验收交付 → done。"""
+    with _lock(sid):
+        session, d = _load_for_update(sid, console_dir)
+        _require_stage(session, "await_final_approval", "终审放行")
+        by = str(by or "").strip() or "owner"
+        session["stage"] = "done"
+        session["status"] = "done"
+        session["final"] = {
+            "kind": "done", "approved_by": by, "approved_at": _now(),
+            "task_id": session.get("task_id"),
+            "attempts_used": session.get("attempts_used"),
+            "repairs_used": session.get("repairs_used"),
+            "spec_sha256": (session.get("approval") or {}).get("sha256"),
+        }
+        _log(session, d, "Human", "final_approve", "ok",
+             summary=(f"人工终审放行（{by}）→ 已交付 {session.get('task_id')}："
+                      f"attempts={session.get('attempts_used')}，修复 {session.get('repairs_used')} 次"),
+             by=by, task_id=session.get("task_id"))
+        _save(session, d)
+        return _detail(session, d)

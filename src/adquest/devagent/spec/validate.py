@@ -33,7 +33,8 @@ SEMANTIC = ROOT / "semantic"
 TASKS = Path(__file__).resolve().parents[1] / "eval" / "tasks.yaml"
 
 SCHEMA_VERSION = "1"
-TASK_ID_RE = re.compile(r"^[A-D][1-5]$")
+TASK_ID_RE = re.compile(r"^(?:[A-D][1-5]|N\d{6}_[a-z0-9]{4})$")
+NEW_TASK_RE = re.compile(r"^N\d{6}_[a-z0-9]{4}$")
 TABLE_RE = re.compile(r"^(mid|adm|dim)_[a-z0-9_]+(_1d|_ds|_df)$")
 LAYERS = {"mid", "adm", "dim"}
 DT_RE = re.compile(r"^\d{8}$")
@@ -119,7 +120,7 @@ def validate_spec(spec, *, sem: dict | None = None, tasks: dict | None = None) -
 
     tid = spec.get("task_id")
     if not isinstance(tid, str) or not TASK_ID_RE.match(tid):
-        errs.append(f"task_id 不合规：{tid!r}（应匹配 ^[A-D][1-5]$）")
+        errs.append(f"task_id 不合规：{tid!r}（应匹配 ^[A-D][1-5]$ 或新需求 N<yymmdd>_<4位hex>）")
         tid = None
 
     # ---- raw ----
@@ -332,7 +333,7 @@ def validate_spec(spec, *, sem: dict | None = None, tasks: dict | None = None) -
         if want_rr is not None and isinstance(rr, dict):
             if {k: v for k, v in rr.items()} != want_rr:
                 errs.append(f"refresh_range 与 tasks.yaml[{tid}] 不一致：{rr} != {want_rr}")
-    elif tid and tasks:
+    elif tid and tasks and not NEW_TASK_RE.match(tid):
         errs.append(f"task_id {tid} 不在 tasks.yaml 里")
 
     return errs

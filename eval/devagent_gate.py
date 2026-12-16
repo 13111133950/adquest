@@ -20,12 +20,14 @@
     uv run python eval/devagent_gate.py                 # 全套（多 Agent 20×3 + 单 Agent 20×3 真调模型）
     uv run python eval/devagent_gate.py --offline       # 只跑多 Agent 20×3，单 Agent 标「未自动核验」
     uv run python eval/devagent_gate.py --repeat 1      # 单次抽样（结果卡标注「抽样，不当成绩」）
+    uv run python eval/devagent_gate.py --prod-db adadm_prod.duckdb  # 接入生产库快照核验真实库口径
 """
 
 from __future__ import annotations
 
 import argparse
 import json
+import os
 import sys
 import time
 from pathlib import Path
@@ -35,7 +37,7 @@ import yaml
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 
-from adquest.devagent import batch  # noqa: E402
+from adquest.devagent import batch, caliber  # noqa: E402
 from adquest.generation import llm  # noqa: E402
 from adquest.devagent.spec import analyst  # noqa: E402
 
@@ -73,6 +75,87 @@ def _ensure_prereqs(specs_dir: Path, tests_dir: Path) -> list[str]:
 
 def _cmp(val, op: str, th: float) -> bool:
     return isinstance(val, (int, float)) and (val >= th if op == ">=" else val <= th)
+
+
+def _escalation_rate_max() -> float:
+    """来源唯一：config/models.yaml 的 sql_generation.gates.escalation_rate_max。"""
+    d = yaml.safe_load((ROOT / "config" / "models.yaml").read_text(encoding="utf-8")) or {}
+    gates = ((d.get("roles") or {}).get("sql_generation") or {}).get("gates") or {}
+    return float(gates.get("escalation_rate_max", 0.20))
+
+
+def _summarize_llm_audit(path: Path | str | None) -> dict:
+    """读 LLM 调用台账（ADQUEST_LLM_AUDIT）统计调用 / 升级请求次数（升级率分母 = 两者之和）。"""
+    p = Path(path) if path else None
+    requests = escalations = 0
+    models: dict[str, int] = {}
+    if p and p.exists():
+        for line in p.read_text(encoding="utf-8", errors="replace").splitlines():
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                rec = json.loads(line)
+            except Exception:  # noqa: BLE001
+                continue
+            ev = rec.get("event")
+            if ev == "call_request":
+                requests += 1
+                m = str(rec.get("model") or "")
+                if m:
+                    models[m] = models.get(m, 0) + 1
+            elif ev == "escalation_request":
+                escalations += 1
+                m = str(rec.get("model") or "escalate")
+                models[m] = models.get(m, 0) + 1
+    total = requests + escalations
+    rate = round(escalations / total, 6) if total else None
+    return {"requests": requests, "escalations": escalations, "total": total,
+            "rate": rate, "models": models}
+
+
+def _boundary_checks(*, audit: dict, prod_db: str | Path | None = None,
+                     prod_caliber: dict | None = None,
+                     synthetic_caliber: dict | None = None) -> list[tuple[str, str, str, bool]]:
+    """边界两项：升级率（调用台账自动统计）/ 真实库口径（--prod-db 真实库，或合成库自洽）。"""
+    out: list[tuple[str, str, str, bool]] = []
+    rmax = _escalation_rate_max()
+    total = int(audit.get("total") or 0)
+    rule = f"升级率 ≤ {rmax:.0%}（升级请求 / 总调用，来自 LLM 调用台账）"
+    if total > 0:
+        rate = float(audit.get("rate") if audit.get("rate") is not None
+                     else int(audit.get("escalations") or 0) / total)
+        val = (f"{rate:.4f}（升级 {int(audit.get('escalations') or 0)} / "
+               f"调用 {int(audit.get('requests') or 0)} + 升级请求 {int(audit.get('escalations') or 0)} 次）")
+        out.append(("边界", rule, val, rate <= rmax))
+    else:
+        out.append(("边界", rule, "未自动核验（本次无模型调用，无法统计升级率）", False))
+
+    if prod_db:
+        cal = prod_caliber if prod_caliber is not None else caliber.check_db(prod_db)
+        name = Path(str(prod_db)).name
+        if cal.get("ok"):
+            out.append(("边界", "真实库口径",
+                        f"通过（{name} 口径核验 {cal['passed']}/{cal['total']} 项）", True))
+        else:
+            fails = "；".join(cal.get("failed") or [])[:180]
+            out.append(("边界", "真实库口径",
+                        f"失败（{name}：{cal.get('passed', 0)}/{cal.get('total', 0)} 项通过；{fails}）",
+                        False))
+    else:
+        syn = synthetic_caliber
+        if syn is None:
+            try:
+                syn = caliber.check_db(ROOT / "adquest.duckdb")
+            except Exception:  # noqa: BLE001
+                syn = None
+        if syn and syn.get("ok"):
+            val = (f"未自动核验（未接入生产库：--prod-db / ADQUEST_PROD_DB 未提供；"
+                   f"合成库口径自洽 {syn['passed']}/{syn['total']} 项）")
+        else:
+            val = "未自动核验（未接入生产库：--prod-db / ADQUEST_PROD_DB 未提供）"
+        out.append(("边界", "真实库口径", val, False))
+    return out
 
 
 def _single_task_summary(runs: list[dict]) -> dict:
@@ -170,12 +253,40 @@ def _build_card(args, report: dict) -> str:
     else:
         lines += ["- 单 Agent 对照：**未跑（--offline）——标未自动核验，不算 PASS**"]
 
+    ba = rep.get("boundary") or {}
+    aud = ba.get("llm_audit") or {}
+    if aud.get("total"):
+        lines.append(
+            f"- 边界 · 升级率：**{aud.get('rate')}**（升级请求 {aud.get('escalations')} / "
+            f"模型调用 {aud.get('requests')} 次；阈值 ≤ {ba.get('escalation_rate_max')}；来自 LLM 调用台账）")
+    else:
+        lines.append("- 边界 · 升级率：未自动核验（本次无模型调用，--offline）")
+    syn = ba.get("synthetic_caliber") or {}
+    if ba.get("prod_caliber") is not None:
+        pc = ba["prod_caliber"]
+        lines.append(
+            f"- 边界 · 口径：`--prod-db` 指定库 `{Path(str(pc.get('db') or '')).name}` 核验 "
+            f"**{'通过' if pc.get('ok') else '未通过'}**（{pc.get('passed')}/{pc.get('total')} 项）；"
+            f"合成库口径自洽 {syn.get('passed')}/{syn.get('total')} 项")
+    else:
+        lines.append(
+            f"- 边界 · 口径：生产库未接入（`--prod-db` / `ADQUEST_PROD_DB`）；"
+            f"合成库口径自洽 {syn.get('passed', 0)}/{syn.get('total', 0)} 项")
+
     lines += ["", "## 未自动核验与范围声明", ""]
     for item in rep.get("limits") or []:
         lines.append(f"- {item}")
-    lines += ["",
-              f"**未自动核验的 {rep['manual']} 项不算 PASS**：升级率要人工查日志；"
-              "生产库口径要拿真实数据验。本结果卡与项目二 `build/gate_card.md` 分开，分数不混报。", ""]
+    manual_items = "、".join(f"[{c[0]}] {c[1]}" for c in rep["checks"]
+                            if "未自动核验" in str(c[2]))
+    if rep.get("manual"):
+        lines += ["",
+                  f"**未自动核验的 {rep['manual']} 项不算 PASS**：{manual_items}。"
+                  "升级率来自调用台账（未调模型则无台账）；生产库口径必须接入真实库后重跑。"
+                  "本结果卡与项目二 `build/gate_card.md` 分开，分数不混报。", ""]
+    else:
+        lines += ["",
+                  "**全部判据均已自动核验，无「未自动核验」项**。"
+                  "本结果卡与项目二 `build/gate_card.md` 分开，分数不混报。", ""]
     return "\n".join(lines)
 
 
@@ -188,6 +299,8 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--specs-dir", default=str(batch.DEFAULT_SPECS))
     ap.add_argument("--tests-dir", default=str(batch.DEFAULT_TESTS))
     ap.add_argument("--single-runs", default=None)
+    ap.add_argument("--prod-db", default=None,
+                    help="生产库快照 DuckDB 路径（给了就对它做真实库口径核验；也可用 ADQUEST_PROD_DB）")
     ap.add_argument("--workers", type=int, default=4)
     ap.add_argument("--card", default=str(BUILD / "devagent_gate_card.md"))
     ap.add_argument("--json", default=str(BUILD / "devagent_gate_report.json"))
@@ -211,25 +324,42 @@ def main(argv: list[str] | None = None) -> int:
     repeat = args.repeat
     cmd = ("uv run python eval/devagent_gate.py"
            + (" --offline" if args.offline else "")
-           + (f" --repeat {repeat}" if repeat != 3 else ""))
+           + (f" --repeat {repeat}" if repeat != 3 else "")
+           + (f" --prod-db {args.prod_db}" if args.prod_db else ""))
     print(f"=== 项目一阶段 8 门禁 · {time.strftime('%Y-%m-%d %H:%M')} · "
           f"{'仅多 Agent（离线）' if args.offline else f'repeat={repeat}（多 Agent + 单 Agent 真调模型）'} ===")
 
-    entries = analyst.load_tasks()
-    print("\n[1/2] 多 Agent：20 条 ×" + str(repeat), flush=True)
-    multi = batch.run_multi_agent_batch(entries, repeat=repeat, runs_dir=args.runs_dir,
-                                        specs_dir=specs_dir, tests_dir=tests_dir)
-    ms = multi["summary"]
-
-    single = None
-    ss = None
+    json_path = Path(args.json)
+    if not json_path.is_absolute():
+        json_path = ROOT / json_path
+    json_path.parent.mkdir(parents=True, exist_ok=True)
+    audit_path = json_path.parent / f"{json_path.stem}_llm_audit.jsonl"
+    old_audit_env = os.environ.get("ADQUEST_LLM_AUDIT")
     if not args.offline:
-        print("\n[2/2] 单 Agent 对照：" + SINGLE_MODEL + " 20 条 ×" + str(repeat), flush=True)
-        single = batch.run_single_agent_batch(entries, repeat=repeat, model=SINGLE_MODEL,
-                                              specs_dir=specs_dir, tests_dir=tests_dir,
-                                              single_runs=args.single_runs,
-                                              max_workers=args.workers)
-        ss = single["summary"]
+        audit_path.write_text("", encoding="utf-8")
+        os.environ["ADQUEST_LLM_AUDIT"] = str(audit_path)
+    try:
+        entries = analyst.load_tasks()
+        print("\n[1/2] 多 Agent：20 条 ×" + str(repeat), flush=True)
+        multi = batch.run_multi_agent_batch(entries, repeat=repeat, runs_dir=args.runs_dir,
+                                            specs_dir=specs_dir, tests_dir=tests_dir)
+        ms = multi["summary"]
+
+        single = None
+        ss = None
+        if not args.offline:
+            print("\n[2/2] 单 Agent 对照：" + SINGLE_MODEL + " 20 条 ×" + str(repeat), flush=True)
+            single = batch.run_single_agent_batch(entries, repeat=repeat, model=SINGLE_MODEL,
+                                                  specs_dir=specs_dir, tests_dir=tests_dir,
+                                                  single_runs=args.single_runs,
+                                                  max_workers=args.workers)
+            ss = single["summary"]
+    finally:
+        if not args.offline:
+            if old_audit_env is None:
+                os.environ.pop("ADQUEST_LLM_AUDIT", None)
+            else:
+                os.environ["ADQUEST_LLM_AUDIT"] = old_audit_env
 
     # ---------- 判据 ----------
     th_first = _first_pass_min()
@@ -276,11 +406,27 @@ def main(argv: list[str] | None = None) -> int:
         checks.append(("单 Agent 对照", "差值（多 Agent − 单 Agent）",
                        "未自动核验（--offline 未调模型）", False))
 
-    # 未自动核验项（沿用项目二结论，不假装 PASS）
-    checks.append(("边界", "升级率 < 20%",
-                   "未自动核验（脚本未记录升级调用，需人工查日志）", False))
-    checks.append(("边界", "真实库口径",
-                   "未自动核验（合成数据；生产口径未验）", False))
+    # 边界项自动核验：升级率（LLM 调用台账）+ 真实库口径（--prod-db / 合成库自洽）
+    audit = _summarize_llm_audit(audit_path) if not args.offline else _summarize_llm_audit(None)
+    prod_db = args.prod_db or os.environ.get("ADQUEST_PROD_DB")
+    prod_cal = None
+    if prod_db:
+        try:
+            prod_cal = caliber.check_db(prod_db)
+        except Exception as exc:  # noqa: BLE001
+            prod_cal = {"ok": False, "db": str(prod_db), "passed": 0, "total": 1,
+                        "failed": [f"{type(exc).__name__}: {exc}"]}
+    try:
+        syn_cal = caliber.check_db(ROOT / "adquest.duckdb")
+    except Exception:  # noqa: BLE001
+        syn_cal = None
+    for layer, rule, val, ok in _boundary_checks(
+            audit=audit, prod_db=prod_db, prod_caliber=prod_cal,
+            synthetic_caliber=syn_cal):
+        if "未自动核验" in str(val):
+            checks.append((layer, rule, val, False))
+        else:
+            gate(layer, rule, val, ok)
     manual = sum(1 for c in checks if "未自动核验" in str(c[2]))
     verdict = ("PASS" if fails == 0 else f"FAIL（{fails} 项）") + f"，另有 {manual} 项未自动核验"
 
@@ -291,6 +437,15 @@ def main(argv: list[str] | None = None) -> int:
         "**单 Agent 判分仍用既有 tests.yaml**（不把用例喂给模型，只作为判分尺子）；"
         "C5 的单 Agent 判据为 decision=process_guard 且提到 loader / naming（关键词判据）。",
         "**样本为合成数据 + 反推任务集**（label: paraphrase）；业务方逐条确认前不升级为 real。",
+        "**升级率**由 `adquest.generation.llm` 调用台账（`ADQUEST_LLM_AUDIT`）自动统计，口径 = 升级请求 / "
+        "(模型调用 + 升级请求)；代码里没有自动升级分支，任何 Qwen4-Max 调用都必须先得到用户确认"
+        "（config/models.yaml 红线）；本次台账见 `" + audit_path.name + "`。",
+        ("**真实库口径**：`--prod-db` 指向的库经 caliber.check_db 只读核验（表 / 字段顺序与类型 / 唯一键 count distinct / "
+         "dt 连续覆盖 / known_gaps / 指标字段与粒度），仍不含业务逐条确认；该库须为真实生产库快照，"
+         "若只是本地或测试副本，只证明核验器可运行且该库自洽，不等于生产口径已确认。"
+         if prod_db else
+         "**真实库口径**：本次未提供 `--prod-db`（或 `ADQUEST_PROD_DB`），只对合成库做了口径自洽核验；"
+         "接入生产库快照后用同一条命令加 `--prod-db <path>` 重跑即可自动出结论。"),
     ]
     if args.offline:
         limits.insert(0, "本次 --offline 未调模型：单 Agent 对照未自动核验，不算 PASS。")
@@ -337,6 +492,14 @@ def main(argv: list[str] | None = None) -> int:
         "runs": multi["runs"],
         "single_runs": (single["runs"] if single is not None else []),
         "limits": limits,
+        "boundary": {
+            "escalation_rate_max": _escalation_rate_max(),
+            "llm_audit": audit,
+            "llm_audit_path": str(audit_path) if not args.offline else None,
+            "prod_db": str(prod_db) if prod_db else None,
+            "prod_caliber": prod_cal,
+            "synthetic_caliber": syn_cal,
+        },
     }
 
     card = _build_card(args, report)
