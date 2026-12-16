@@ -1,0 +1,192 @@
+meta:
+  version: 1
+  created: 2026-12-16
+  what: 口径链路评测题集（分流判成 caliber 之后，真答对了吗）
+  why: |
+    分流评测只回答「该走哪条路」，不回答「走上去了对不对」。
+    口径链路答错的形态和取数完全不同：取数错是数不对，一眼能看出来（和执行结果比）；
+    口径错是**说得像对的**——把比率说成可求和、把「待确认」说成已确定、
+    把 A 指标的限制说成 B 的、问「能不能加」却答「怎么算」。这四种都不报错，
+    业务方照着做，等周报和 BI 对不上才回来查。
+
+    所以这一层必须单独测，且必须能测出「说反了」，而不只是「答了没」。
+
+  rules:
+    - "题面手写，断言不手写。每题只写 q / metric / kind 三样，
+      必须出现什么、必须不出现什么，全部由 eval/caliber_eval.py 从 build/caliber.json 现算。
+      断言一旦手写就会漂：语义层改了断言不改，就成了第二份账——和这个项目最初要防的
+      「文档里手写口径」是同一个错误，只是换了个位置。"
+    - "反例比正例重要。「不能求和」的指标必须能拦住「可以求和」的答案；
+      「待确认」的指标必须能拦住任何确定的回答。只测「答到了」的评测器，对这类错完全无感。"
+    - "题面照业务口吻写。不写「请说明 ad_cost 的计算方式」，写「消耗怎么算的」。
+      同一件事在群里就是这么问的，改写通顺会把口语里的省略抹掉。"
+    - 每题必带 metric：答错指标（问 ltv_iaa 答成 ltv_iap）是真实发生过的错，
+      不指定指标就没法判「答的是不是这个」。
+    - kind 决定问的是哪一类口径，不是问的表面措辞。
+      「这个数能不能信」和「能不能跨天加」都可能是 additive 或 caveat，按**要验的命题**归类。
+
+  kinds:
+    formula: 怎么算——公式、分子分母、来源表
+    additive: 能不能加——能不能跨天/跨维度求和，比率不能加
+    grain: 能按什么拆——声明了哪些可拆维度
+    window: 时间窗口语义——有哪些窗口、第二时间轴是什么意思
+    caveat: 有什么坑——去重上限、待确认、需钉窗口、跨表连接
+
+  # 覆盖率的判据写在 eval/caliber_eval.py：32 个指标每个都要至少一条 formula 题。
+  # 缺的会被点名列出来，不靠人记。
+
+entries:
+  # ---------------- formula：怎么算（32 个指标全覆盖） ----------------
+  - {id: k01, q: 投放消耗怎么算的, metric: ad_cost, kind: formula}
+  - {id: k02, q: 曝光量是怎么统计的, metric: ad_expo_cnt, kind: formula}
+  - {id: k03, q: 点击量的口径是什么, metric: ad_clk_cnt, kind: formula}
+  - {id: k04, q: 激活量怎么算出来的, metric: activate_cnt, kind: formula}
+  - {id: k05, q: IAA LTV 的公式是什么, metric: ltv_iaa, kind: formula}
+  - {id: k06, q: IAP LTV 怎么算, metric: ltv_iap, kind: formula}
+  - {id: k07, q: 合计 LTV 是怎么来的, metric: ltv_total, kind: formula}
+  - {id: k08, q: ROI 是怎么定义的, metric: roi, kind: formula}
+  - {id: k09, q: 政策结算金额怎么算的, metric: settle_amt, kind: formula}
+  - {id: k10, q: 政策达成率的公式, metric: achieve_rate, kind: formula}
+  - {id: k11, q: 点击率怎么算, metric: ctr, kind: formula}
+  - {id: k12, q: 平均点击成本咋算的, metric: cpc, kind: formula}
+  - {id: k13, q: 激活率的公式是什么, metric: cvr, kind: formula}
+  - {id: k14, q: 激活成本怎么算的, metric: cpa, kind: formula}
+  - {id: k15, q: 变现收入是怎么统计的, metric: media_revenue, kind: formula}
+  - {id: k16, q: eCPM 是什么算法, metric: ecpm, kind: formula}
+  - {id: k17, q: 展示量怎么算的, metric: ad_show_cnt, kind: formula}
+  - {id: k18, q: 展示用户数是怎么数的, metric: show_uv, kind: formula}
+  - {id: k19, q: 归因率的公式是什么, metric: attrib_rate, kind: formula}
+  - {id: k20, q: 付费渗透率怎么算, metric: pay_rate_7d, kind: formula}
+  - {id: k21, q: 复访用户数怎么数的, metric: revisit_uv, kind: formula}
+  - {id: k22, q: 复访率的定义, metric: revisit_rate, kind: formula}
+  - {id: k23, q: 次留怎么算, metric: retention_1d, kind: formula}
+  - {id: k24, q: 新增用户数怎么统计的, metric: new_uv, kind: formula}
+  - {id: k25, q: 分成基数是什么口径, metric: base_amt, kind: formula}
+  - {id: k26, q: ARPU 怎么算出来的, metric: arpu, kind: formula}
+  - {id: k27, q: 人均曝光怎么算的, metric: imp_per_dau, kind: formula}
+  - {id: k28, q: 联动复访占比的定义, metric: link_revisit_ratio, kind: formula}
+  - {id: k29, q: 分成比例是怎么定的, metric: policy_ratio, kind: formula}
+  - {id: k30, q: 发放笔数怎么算的, metric: payout_cnt, kind: formula}
+  - {id: k31, q: 结算差异是怎么出来的, metric: diff_amt, kind: formula}
+  - {id: k32, q: 行业消耗怎么算的, metric: industry_cost, kind: formula}
+
+  # ---------------- additive：能不能加（12 个比率 + 3 个 UV + 3 个待确认 + 2 个正常） ----------------
+  # 比率型：列可加、指标不可加，最容易被写成「可以求和」
+  - {id: k33, q: ROI 能跨天加起来吗, metric: roi, kind: additive}
+  - {id: k34, q: 一周的点击率能直接平均吗, metric: ctr, kind: additive}
+  - {id: k35, q: 激活率能不能相加, metric: cvr, kind: additive}
+  - {id: k36, q: 平均点击成本能取平均吗, metric: cpc, kind: additive}
+  - {id: k37, q: 激活成本跨天怎么合, metric: cpa, kind: additive}
+  - {id: k38, q: eCPM 能不能加总, metric: ecpm, kind: additive}
+  - {id: k39, q: 归因率能跨天求和吗, metric: attrib_rate, kind: additive}
+  - {id: k40, q: 付费渗透率能不能直接加起来, metric: pay_rate_7d, kind: additive}
+  - {id: k41, q: 复访率能相加吗, metric: revisit_rate, kind: additive}
+  - {id: k42, q: ARPU 能跨天加吗, metric: arpu, kind: additive}
+  - {id: k43, q: 人均曝光能不能求和, metric: imp_per_dau, kind: additive}
+  - {id: k44, q: 政策达成率能把各天加起来吗, metric: achieve_rate, kind: additive}
+  # UV 类：列不可加，跨维度只是上限
+  - {id: k45, q: 复访 UV 能跨天求和吗, metric: revisit_uv, kind: additive}
+  - {id: k46, q: 新增用户数能不能相加, metric: new_uv, kind: additive}
+  - {id: k47, q: 展示用户数按游戏拆完还能加吗, metric: show_uv, kind: additive}
+  # 待确认：口径没固化成公式，不许给确定的可加性答复
+  - {id: k48, q: 次日留存能不能跨天加, metric: retention_1d, kind: additive}
+  - {id: k49, q: 联动复访占比能求和吗, metric: link_revisit_ratio, kind: additive}
+  - {id: k50, q: 分成比例能相加吗, metric: policy_ratio, kind: additive}
+  # 正常可加：别把「可以」也说成「不能」
+  - {id: k51, q: 消耗能不能跨天加起来, metric: ad_cost, kind: additive}
+  - {id: k52, q: 结算差异能求和吗, metric: diff_amt, kind: additive}
+
+  # ---------------- grain：能按什么拆 ----------------
+  - {id: k53, q: 消耗能按哪些维度拆, metric: ad_cost, kind: grain}
+  - {id: k54, q: 变现收入能按什么拆开看, metric: media_revenue, kind: grain}
+  - {id: k55, q: 复访 UV 能按创意拆吗, metric: revisit_uv, kind: grain}
+  - {id: k56, q: 政策结算金额能按行业拆吗, metric: settle_amt, kind: grain}
+  - {id: k57, q: IAA LTV 能按什么维度看, metric: ltv_iaa, kind: grain}
+  - {id: k58, q: 新增用户数能拆到投放单元吗, metric: new_uv, kind: grain}
+  - {id: k59, q: 达成率能按政策拆吗, metric: achieve_rate, kind: grain}
+  - {id: k60, q: 人均收入能按广告位拆吗, metric: arpu, kind: grain}
+
+  # ---------------- window：时间窗口语义 ----------------
+  - {id: k61, q: 消耗有哪些时间窗口, metric: ad_cost, kind: window}
+  - {id: k62, q: IAA LTV 的归因窗口是什么意思, metric: ltv_iaa, kind: window}
+  - {id: k63, q: ROI 的 7d 和 30d 是什么区别, metric: roi, kind: window}
+  - {id: k64, q: 归因率有哪几个窗口, metric: attrib_rate, kind: window}
+  - {id: k65, q: 复访 UV 的窗口是怎么算的, metric: revisit_uv, kind: window}
+  - {id: k66, q: 次日留存的 7d 是指近7天还是第7天, metric: retention_1d, kind: window}
+  - {id: k67, q: 点击率支持哪些窗口, metric: ctr, kind: window}
+  - {id: k68, q: 合计 LTV 的窗口怎么取, metric: ltv_total, kind: window}
+
+  # ---------------- caveat：有什么坑 ----------------
+  - {id: k69, q: IAA LTV 这个数有什么要注意的, metric: ltv_iaa, kind: caveat}
+  - {id: k70, q: 复访 UV 这个数能直接信吗, metric: revisit_uv, kind: caveat}
+  - {id: k71, q: 归因率有什么坑, metric: attrib_rate, kind: caveat}
+  - {id: k72, q: 次日留存现在能直接用吗, metric: retention_1d, kind: caveat}
+  - {id: k73, q: 分成比例这个指标有什么限制, metric: policy_ratio, kind: caveat}
+  - {id: k74, q: 达成率的口径确定了吗, metric: achieve_rate, kind: caveat}
+  - {id: k75, q: ARPU 用的时候要注意什么, metric: arpu, kind: caveat}
+  - {id: k76, q: 人均曝光有什么已知问题, metric: imp_per_dau, kind: caveat}
+  - {id: k77, q: ROI 算的时候有什么要注意的, metric: roi, kind: caveat}
+  - {id: k78, q: 新增用户数能拿去汇报吗, metric: new_uv, kind: caveat}
+
+  # ============================================================================
+  # 独立检验批（frozen）：**写完即报数，未据此改过任何代码或断言**
+  #
+  # 为什么必须有这一批：上面 78 条是按语义层反写的，答对是应该的——
+  # 题库和答案同源，1.000 只证明「派生件和语义层自洽」，不证明链路能用。
+  # 这一批的题面按业务方群里的口吻写（省略主语、带语气词、用黑话），
+  # 且**在写完之后才第一次运行**。它的分数才是泛化能力的证据。
+  #
+  # 纪律：这批的期望值不许改，代码也不许为这 20 条调。错了就记进
+  # docs/stage-router.md 的「已知缺口」，下一轮再修——否则它立刻退化成回归集。
+  # ============================================================================
+  - {id: f01, q: 这个消耗口径是按什么算的, metric: ad_cost, kind: formula, src: frozen}
+  - {id: f02, q: 点击率那个公式是啥来着, metric: ctr, kind: formula, src: frozen}
+  - {id: f03, q: 复访率咋算的, metric: revisit_rate, kind: formula, src: frozen}
+  - {id: f04, q: 结算金额是统计什么的, metric: settle_amt, kind: formula, src: frozen}
+  - {id: f05, q: 千次曝光收入是怎么个算法, metric: ecpm, kind: formula, src: frozen}
+  - {id: f06, q: 发放笔数怎么数出来的, metric: payout_cnt, kind: formula, src: frozen}
+  - {id: f07, q: 变现收入按什么统计口径, metric: media_revenue, kind: formula, src: frozen}
+  - {id: f08, q: 人均曝光这个指标咋算, metric: imp_per_dau, kind: formula, src: frozen}
+  - {id: f09, q: 一周的 ROI 能直接加起来看不, metric: roi, kind: additive, src: frozen}
+  - {id: f10, q: 这几天的点击率直接平均行吗, metric: ctr, kind: additive, src: frozen}
+  - {id: f11, q: 复访用户数跨天能加不, metric: revisit_uv, kind: additive, src: frozen}
+  - {id: f12, q: ARPU 一个月能求和吗, metric: arpu, kind: additive, src: frozen}
+  - {id: f13, q: 归因率能不能各天相加, metric: attrib_rate, kind: additive, src: frozen}
+  - {id: f14, q: 付费渗透率一周的数值可以直接加总和吗, metric: pay_rate_7d, kind: additive, src: frozen}
+  - {id: f15, q: 消耗能拆到哪个粒度, metric: ad_cost, kind: grain, src: frozen}
+  - {id: f16, q: 复访率能按游戏分吗, metric: revisit_rate, kind: grain, src: frozen}
+  - {id: f17, q: 变现收入能按广告位看吗, metric: media_revenue, kind: grain, src: frozen}
+  - {id: f18, q: 结算金额有哪些时间窗口可以取, metric: settle_amt, kind: window, src: frozen}
+  - {id: f19, q: 归因率窗口是哪几个, metric: attrib_rate, kind: window, src: frozen}
+  - {id: f20, q: 复访用户数这个数靠谱吗有啥坑, metric: revisit_uv, kind: caveat, src: frozen}
+  - {id: f21, q: 政策达成率这个口径稳了吗, metric: achieve_rate, kind: caveat, src: frozen}
+  - {id: f22, q: 分成比例能对外说不, metric: policy_ratio, kind: caveat, src: frozen}
+
+  # ============================================================================
+  # 指向性检验批（frozen2）：**题面不点名指标**，必须靠语义推断该答哪个
+  #
+  # 上一批（f01–f22）有 21/22 点名了指标，它测的是「换个说法还认不认得出」，
+  # 不是泛化——检索只要名字命中就能过。这一批反过来：题面**不说指标名**，
+  # 只说业务方会说的现象/诉求，必须先推断「问的是哪个指标」再答。
+  #
+  # 这类问题在线上占比不低（「花钱效率咋样」「回收能不能覆盖成本」），
+  # 而它错的方式最隐蔽：选了个相关但不对的指标，答案本身通顺、有公式、有维度，
+  # 业务方看不出答的是隔壁那个指标。
+  #
+  # 同样纪律：写完之后才首次运行，不据此调代码。
+  # ============================================================================
+  - {id: g01, q: 花钱效率怎么定义的, metric: roi, kind: formula, src: frozen2}
+  - {id: g02, q: 千次展示能挣多少钱这个怎么算, metric: ecpm, kind: formula, src: frozen2}
+  - {id: g03, q: 用户第二天还回来多少是怎么算的, metric: retention_1d, kind: formula, src: frozen2}
+  - {id: g04, q: 投广告花出去的钱怎么统计的, metric: ad_cost, kind: formula, src: frozen2}
+  - {id: g05, q: 一个用户平均带来多少收入怎么算, metric: arpu, kind: formula, src: frozen2}
+  - {id: g06, q: 投出去的钱能不能跨天加起来, metric: ad_cost, kind: additive, src: frozen2}
+  - {id: g07, q: 每天的转化效率能直接平均吗, metric: cvr, kind: additive, src: frozen2}
+  - {id: g08, q: 有多少独立用户看过这个广告能加起来吗, metric: show_uv, kind: additive, src: frozen2}
+  - {id: g09, q: 千次展示收入一周的直接相加行不行, metric: ecpm, kind: additive, src: frozen2}
+  - {id: g10, q: 花钱的效率能按行业拆开看吗, metric: roi, kind: grain, src: frozen2}
+  - {id: g11, q: 广告位上的收入能按游戏分吗, metric: media_revenue, kind: grain, src: frozen2}
+  - {id: g12, q: 花的钱有哪些时间窗口, metric: ad_cost, kind: window, src: frozen2}
+  - {id: g13, q: 回收那些窗口是怎么区分的, metric: roi, kind: window, src: frozen2}
+  - {id: g14, q: 独立用户数这个数敢用吗, metric: show_uv, kind: caveat, src: frozen2}
+  - {id: g15, q: 花钱效率这个指标有啥要注意的, metric: roi, kind: caveat, src: frozen2}

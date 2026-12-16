@@ -140,7 +140,7 @@ metrics:
     grains: [policy, industry]
     expr: 实际消耗 / 政策目标消耗
     windows: []
-    aliases: [完成率, 达标率]
+    aliases: [完成率, 达标率, 达成率]
     data_source: synthetic
     assumption: true
 
@@ -152,7 +152,7 @@ metrics:
     grains: [ad, group, principle]
     expr: ad_clk_cnt / ad_expo_cnt
     windows: [1d, 7d, 30d]
-    aliases: [CTR, 点展比]
+    aliases: [CTR, 点击率, 点展比]
     data_source: synthetic
 
   - name: cpc
@@ -268,7 +268,7 @@ metrics:
     grains: [game]
     expr: sum(revisit_uv)
     windows: [1d, 7d, 30d]
-    aliases: [回访 UV, 复访人数]
+    aliases: [回访 UV, 复访 UV, 复访人数, 复访用户]
     data_source: synthetic
     additive: false
 

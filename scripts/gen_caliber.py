@@ -251,6 +251,9 @@ def build_one(m: dict, schema: dict, gn: dict[str, tuple[str, str]]) -> dict:
         # is_ratio 说的是「指标形状是比率」，summable 才是「这个指标本身能不能 sum」。
         # 口径未形式化（formal=false）时 summable 一律 false：不知道形状就不许按可加处理。
         "additive": m.get("additive", True) is not False,
+        # 口径有没有固化成公式。评测与答案卡都要用这个判「能说什么」：
+        # 未形式化时讲「分子分母各自聚合」是编的——连公式都还没定，哪来的分子分母。
+        "formal_expr": m.get("formal") is not False,
         "is_ratio": _is_ratio(m),
         "summable": (
             m.get("formal") is not False
