@@ -409,8 +409,13 @@ def _split_statements(script: str) -> list[str]:
 
 
 def run_spec(spec: dict, *, run_id: str | None = None,
-             runs_dir: Path | str | None = None) -> dict:
-    """对一份已冻结（已校验）的 spec 跑 Developer 最小闭环。"""
+             runs_dir: Path | str | None = None,
+             feedback: list[dict] | None = None) -> dict:
+    """对一份已冻结（已校验）的 spec 跑 Developer 最小闭环。
+
+    ``feedback`` 只带上一轮被打回的理由（最新一轮的 reasons，不读整段历史）；
+    当前确定性生成器不改写 SQL，只留档供后续接入模型重生成时消费。
+    """
     errs = spec_validate.validate_spec(spec)
     if errs:
         raise DeveloperError("spec 不合规：" + "；".join(errs[:5]))
@@ -460,15 +465,18 @@ def run_spec(spec: dict, *, run_id: str | None = None,
         "rows": int(rows),
         "validation": {"ok": True, "violations": [], "repaired": repaired},
         "context": context,
+        "feedback": list(feedback or []),
+        "feedback_used": bool(feedback),
     }
 
 
 def run_frozen(task_id: str, specs_dir: Path | str | None = None, *,
-               run_id: str | None = None, runs_dir: Path | str | None = None) -> dict:
+               run_id: str | None = None, runs_dir: Path | str | None = None,
+               feedback: list[dict] | None = None) -> dict:
     """下游入口：只从冻结目录读（manifest sha256 校验），草稿/被改文件一律拒绝。"""
     specs = Path(specs_dir) if specs_dir else analyst.DEFAULT_OUT
     spec = analyst.load_frozen(task_id, specs)
-    return run_spec(spec, run_id=run_id, runs_dir=runs_dir)
+    return run_spec(spec, run_id=run_id, runs_dir=runs_dir, feedback=feedback)
 
 
 def main(argv: list[str] | None = None) -> int:

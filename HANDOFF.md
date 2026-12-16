@@ -325,8 +325,36 @@ vs `eval/bad_sql.yaml`（50 条 + gold 33/33 回归，只测 `validate.py` 规�
   static.no_unguarded_division；加 NULLIF 后静态不误报、语义错仍被复算抓）、漏 join（B3 漏
   mid_traffic_1d → static.source_tables）；未授权 restricted / PII / QUALIFY 方言静态拦。
 - 门禁：`test_devagent_stage4` 38/38；`gate.py --offline` 14 套 PASS；各既有自测无回归。
-- 未做：阶段 4 的执行覆盖仍只有 A1（Developer 最小闭环范围）；B/C 任务 tests.yaml 已产但数据用例需
-  等阶段 3 扩展；阶段 5 Reviewer 与 harness 剩余要件（Router / checkpoints / trace）未开工。
+**2026-12-16 续三：阶段 5 Reviewer + 有限次修复循环落地（项目一 devagent）。**
+- **新模块 `src/adquest/devagent/reviewer.py`**：七类确定性规则（全部可判 pass/fail，理由带 code/evidence）：
+  `naming`（mid_/adm_/dim_ + _1d/_ds/_df、层前缀、列名合法不重复）/ `dialect`（复用 check_dialect lint + 可解析）/
+  `write_scope`（DDL 只许 CREATE SCHEMA dev + CREATE TABLE dev.<target>；装载只许单条 INSERT INTO dev.<target>；
+  禁 DROP/ALTER/UPDATE/DELETE 与写 adadm）/ `scan_volume`（AST 抽 dt 边界，无完整起止即 SCAN_UNBOUNDED，
+  真库统计窗口内行数 ≤ 预算默认 20 万，A1 实测 24000）/ `permission`（PII 永不出现、restricted 须 spec 授权、
+  含 restricted 表禁 SELECT *、未暴露表不可读）/ `lineage`（只引规格内源表且不缺不多、库名全限定、目标表只 dev.<target>）/
+  `test_coverage`（fixed_criteria 逐字对 acceptance、mutable=false、全覆盖；report pass/failed=0、
+  sql_sha256 与当前 ddl/load 一致防旧报告）。`review()` / `review_run()` / CLI → `verdict.json`（pass / reject + 理由）。
+- **`src/adquest/devagent/rubric.py`**：语义 rubric 只留「是否满足需求」一项；裁判异族（读 config/models.yaml judging：
+  deepseek-v4-pro + glm-5.3，同族直接 RubricError）+ 换序双判（spec_first / sql_first 各判一次，任一翻面/flipped 或
+  非全过 → passed=false）；只经注入 `ask(judge, messages)` 回调调用，离线自测用 stub，不联网。
+- **`src/adquest/devagent/loop.py`**：受限修复循环。进入前 `analyst.load_frozen` 只跑 1 次（trace 全程 1 条 Analyst 事件、
+  state.analyst_calls=1）；每轮 Developer 重生成 → Tester 自建沙箱复跑 → Reviewer 再判；打回理由只写 `feedback.json`
+  （仅本轮 reasons，不含历史，下一轮 Developer 只读它，trace 记 feedback_sha256）；默认 `max_repairs=2`：
+  初始 + 2 次修复，仍 reject 则 `status=human_required` 转人工（verdict.json reject + REPAIR_LIMIT_EXCEEDED，不许无限自修）。
+  产物落 `runs/<run_id>/{verdict.json,state.json,feedback.json,trace.jsonl,attempts/a<n>/,sandboxes/}`；
+  `developer.run_spec/run_frozen` 新增可选 `feedback` 参数（只留档不清洗，不改 SQL）。
+- **自测 `eval/test_devagent_stage5.py` 58/58**：A1 好产物七规则全过（verdict pass/空理由，disk review_run + CLI）；
+  注入缺陷全拦：命名 / 方言（nvl）/ 写越界（DROP adadm、INSERT adadm）/ 全表扫描（删 WHERE→SCAN_UNBOUNDED；
+  预算 1000→SCAN_BUDGET_EXCEEDED）/ 权限（PII user_id、未授权 pay_amt、SELECT *）/ 血缘（多引 mid_traffic_1d、
+  B3 漏源表）/ 覆盖（缺报告、report fail、旧报告 sha、判据改写/mutable、manual）；死循环 fake Developer 恒交坏 SQL →
+  attempts_used=3 / repairs_used=2 后转人工、trace Analyst 仅 1 条；修复成功 1 轮通过（feedback 字节与 trace 一致）；
+  Developer 首轮异常只重跑 Developer；rubric 换序翻面 / 双裁不一致 / 同族拒绝与 Reviewer 集成。
+- 门禁：`test_devagent_stage5` 58/58；阶段 1–4 自测无回归（27/27、29/29、28/28、38/38）；
+  `uv run python eval/gate.py --offline` 14 套 PASS（devagent 阶段自测另行单跑）。
+- 未做：阶段 6 Router 入口；阶段 7 harness 运行时加固（显式状态图 / 检查点 / 预算硬上限；当前 loop 的 state/trace 是简化版）；
+  阶段 8 20 条×3 跑批 / 单 Agent 对照 / 结果卡；B/C 任务执行覆盖仍缺（Reviewer 对 manual 判据如实 reject，不假装通过）。
+
+**2026-12-16 续二留档（阶段 4）**：阶段 4 的执行覆盖仍只有 A1；B/C 任务 tests.yaml 已产但数据用例待阶段 3 扩展。
 
 ## 3. 已锁定纪律（不回退）
 
@@ -484,7 +512,7 @@ vs `eval/bad_sql.yaml`（50 条 + gold 33/33 回归，只测 `validate.py` 规�
 | 文档 | 用途 |
 |---|---|
 | [项目二 自助取数 执行计划](https://xcnpn1e74awe.feishu.cn/docx/CpcVd5t9ZonwiOxKnGxcBr97nPd) | 9 阶段详解、里程碑、待确认项（2026-12-15 由《项目一 自助取数 Agent 执行计划 v2》改名，内容未变） |
-| [项目一 数据研发全链路多 Agent 执行计划](https://xcnpn1e74awe.feishu.cn/docx/AYZgdDysToNoRYxkD0ocVYTGnjb) | 项目一：五角色 + harness 六要件、20 条任务集、阶段 0–8（未开工，独立立项，不在本仓库） |
+| [项目一 数据研发全链路多 Agent 执行计划](https://xcnpn1e74awe.feishu.cn/docx/AYZgdDysToNoRYxkD0ocVYTGnjb) | 项目一：五角色 + harness 六要件、20 条任务集、阶段 0–8（**阶段 0–5 已收口 2026-12-16**，仓内 `src/adquest/devagent/`；阶段 6–8 未开工） |
 | [项目二 游戏广告业务问答知识库 执行计划](https://xcnpn1e74awe.feishu.cn/docx/JQ9HdiTQKoiYdfxbyyGcwhHtn3C) | 项目二另一条路径（RAG 知识库），未开工 |
 | [模型选型 四角色](https://xcnpn1e74awe.feishu.cn/docx/PGxsdT7D8o432yxInaWcxdfvn3f) | 四角色判据、价格、门禁 |
 | [地基材料 v3](https://xcnpn1e74awe.feishu.cn/docx/L9fad0NiBoEbgGxpD0Sc7ZJsnHf) | 22 表设计、30 指标、五类题样例 |
