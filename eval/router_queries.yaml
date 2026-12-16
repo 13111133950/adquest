@@ -1,0 +1,154 @@
+meta:
+  version: 1
+  created: 2026-12-16
+  what: 分流评测题集（问数 / 问口径 / 该反问）
+  why: |
+    合并项目二后，同一个入口要同时接「要一个数」和「要一个说法」两类问题。
+    分流判错一次，等于两条路都答错：把口径问题判成取数，用户拿到一个自己看不懂的数；
+    把取数判成口径，用户拿到一段定义却拿不到数。而且这两种错都不会报错。
+
+    所以分流准确率必须单独可测、单独报数——它不能混进取数的执行准确率，
+    也不能混进问答的召回率。它是合并**才有**的新指标。
+
+  rules:
+    - 每题只有一个正确路由（sql / caliber / clarify），不定 refuse：
+      该拒答的由下游闸门判，分流只负责「送对路」，混进来就归因不清。
+    - 口径题必须能用语义层或文档答得出（口径正文由 gen_caliber.py 派生，见 build/caliber.json）。
+    - 标 synthetic 的是按业务口吻造的，synthetic 占比超过 40% 不对外宣称分数。
+    - 判据不能只覆盖「怎么算」——口径问题还问范围（含不含）、区别（和另一个指标）、
+      取哪个（DAU 用哪个）、能不能加（能不能跨天求和）。只测「怎么算」会虚高。
+  expect_values: [sql, caliber, clarify]
+
+# 来源：adquest eval/real_queries.yaml 全部 62 条 + 口径题 30 条
+# real_queries 里有 11 条 expect=clarify、13 条 refuse。
+# 分流层面 refuse 题按「该走哪条路」折算（详见 eval/router_eval.py 的 probe 说明），不在这里抄一遍。
+
+entries:
+  # ---------------- 口径型：问公式 ----------------
+  - {id: c01, q: 投放消耗怎么算的, expect: caliber, src: 语义层 ad_cost, kind: real}
+  - {id: c02, q: 激活率的口径是什么, expect: caliber, src: 语义层 cvr, kind: real}
+  - {id: c03, q: ROI 是怎么定义的, expect: caliber, src: 语义层 roi, kind: real}
+  - {id: c04, q: CPA 怎么计算, expect: caliber, src: 语义层 cpa, kind: real}
+  - {id: c05, q: eCPM 是什么算法, expect: caliber, src: 语义层 ecpm, kind: real}
+  - {id: c06, q: ARPU 怎么算出来的, expect: caliber, src: 语义层 arpu, kind: real}
+  - {id: c07, q: 变现收入怎么统计的, expect: caliber, src: 语义层 media_revenue, kind: real}
+  - {id: c08, q: 结算金额的公式是什么, expect: caliber, src: 语义层 settle_amt, kind: real}
+
+  # ---------------- 口径型：问范围 / 是否包含 ----------------
+  - {id: c09, q: 曝光量包含自然量吗, expect: caliber, src: 范围问题, kind: real}
+  - {id: c10, q: 激活量算不算自然量, expect: caliber, src: 范围问题, kind: real}
+  - {id: c11, q: 点击量是不是含无效点击, expect: caliber, src: 范围问题, kind: synthetic}
+  - {id: c12, q: DAU 包括未登录用户吗, expect: caliber, src: 范围问题, kind: synthetic}
+  - {id: c13, q: 消耗含不含返点, expect: caliber, src: 范围问题, kind: real}
+
+  # ---------------- 口径型：问区别 ----------------
+  - {id: c14, q: 激活率和转化率有什么区别, expect: caliber, src: 两指标对比, kind: real}
+  - {id: c15, q: 曝光量和展示量有什么不同, expect: caliber, src: 两指标对比, kind: real}
+  - {id: c16, q: ROI 和回收率是一个意思吗, expect: caliber, src: 别名辨析, kind: synthetic}
+  - {id: c17, q: LTV 和 ROI 的差别在哪, expect: caliber, src: 两指标对比, kind: synthetic}
+
+  # ---------------- 口径型：问取哪个 / 能不能加 ----------------
+  - {id: c18, q: ARPU 的 DAU 取哪个, expect: caliber, src: 口径未定项, kind: real}
+  - {id: c19, q: 激活率的分母是点击还是曝光, expect: caliber, src: 分母歧义, kind: real}
+  - {id: c20, q: 复访 UV 能跨天求和吗, expect: caliber, src: 可加性, kind: real}
+  - {id: c21, q: 新增用户数能不能相加, expect: caliber, src: 可加性, kind: synthetic}
+  - {id: c22, q: 7天的量和7个单日加起来一样吗, expect: caliber, src: 可加性, kind: synthetic}
+
+  # ---------------- 口径型：问时间语义 ----------------
+  - {id: c23, q: LTV 的归因窗口是什么意思, expect: caliber, src: 第二时间轴, kind: real}
+  - {id: c24, q: 滚动7天和归因7天有什么区别, expect: caliber, src: 第二时间轴, kind: real}
+  - {id: c25, q: 这个指标的 _7d 是指近7天还是第7天, expect: caliber, src: 窗口语义, kind: synthetic}
+
+  # ---------------- 口径型：问业务规则 ----------------
+  - {id: c26, q: 分成比例按阶梯取档是怎么取的, expect: caliber, src: 政策口径, kind: real}
+  - {id: c27, q: 达成率的政策目标消耗是哪来的, expect: caliber, src: 政策口径, kind: synthetic}
+  - {id: c28, q: 留存率的口径确认了吗, expect: caliber, src: 未定口径, kind: synthetic}
+  - {id: c29, q: 为什么消耗和收入对不上, expect: caliber, src: 口径解释, kind: synthetic}
+  - {id: c30, q: 派单笔数怎么算, expect: caliber, src: 语义层 payout_cnt, kind: synthetic}
+
+  # ---------------- 取数型：与口径题成对出现，防止规则「见词就判口径」 ----------------
+  - {id: s01, q: 昨天花了多少, expect: sql, src: 单值取数, kind: real}
+  - {id: s02, q: 上周的激活成本是多少, expect: sql, src: 窗口取数, kind: real}
+  - {id: s03, q: 昨天点击率多少, expect: sql, src: 比率取数, kind: real}
+  - {id: s04, q: 按委托人看消耗，谁花得最多, expect: sql, src: 维度+排名, kind: real}
+  - {id: s05, q: 每天的点击率, expect: sql, src: 时序, kind: real}
+  - {id: s06, q: 按创意看CPA，最贵的10个, expect: sql, src: 榜单, kind: real}
+  - {id: s07, q: 按游戏看7日LTV，哪个游戏回本最好, expect: sql, src: 维度+最值, kind: real}
+  - {id: s08, q: 最近一周政策结算金额, expect: sql, src: 窗口取数, kind: real}
+  - {id: s09, q: 昨天一共展示了多少次, expect: sql, src: 计数, kind: real}
+  - {id: s10, q: 24小时窗口的IAA LTV多少, expect: sql, src: 指定窗口取数, kind: real}
+  - {id: s11, q: 昨天消耗多少 在线等, expect: sql, src: 口语误拼, kind: real}
+  - {id: s12, q: 这周发了多少笔, expect: sql, src: 计数, kind: real}
+  - {id: s13, q: 按政策看最近一周的结算金额, expect: sql, src: 维度+窗口, kind: real}
+  - {id: s14, q: 昨天DAU多少, expect: sql, src: 单值, kind: real}
+  - {id: s15, q: 昨天复访用户多少, expect: sql, src: 去重类取数, kind: real}
+
+  # ---------------- 反问型：判不了就不该硬猜 ----------------
+  - {id: q01, q: 昨天跑的量咋样, expect: clarify, src: 「量」歧义, kind: real}
+  - {id: q02, q: 哪个包最亏, expect: clarify, src: 「包」+「亏」歧义, kind: real}
+  - {id: q03, q: 昨天量掉了吗, expect: clarify, src: 趋势+「量」歧义, kind: real}
+  - {id: q04, q: 量大不大, expect: clarify, src: 「量」歧义, kind: real}
+  - {id: q05, q: 打不正, expect: clarify, src: 行话, kind: real}
+  - {id: q06, q: 老链路, expect: clarify, src: 纯指代, kind: real}
+  - {id: q07, q: 跟上周比呢, expect: clarify, src: 承接型追问, kind: real}
+  - {id: q08, q: 这个数不对吧, expect: clarify, src: 承接型追问, kind: real}
+  - {id: q09, q: 怎么跟昨天差这么多, expect: clarify, src: 承接型追问, kind: real}
+  - {id: q10, q: 这个包还能跑吗, expect: clarify, src: 「包」歧义, kind: real}
+
+  # ---------------- 留出集（holdout）：先写题、后调规则 ----------------
+  # 上面 55 条是与规则一起写的，分数必然偏高。这 16 条是**先定期望、再跑规则**，
+  # 用过一次就是回归集，不能因为「规则没覆盖」而改期望——改期望等于自欺。
+  # 首跑 11/16，修完 16/16；这 5 条缺口全是真缺口（见 docs/stage-router.md 记录）。
+  - {id: h01, q: 昨天消耗和收入对比一下, expect: sql, src: holdout, kind: synthetic}
+  - {id: h02, q: 消耗环比上周怎么样, expect: sql, src: holdout, kind: synthetic}
+  - {id: h03, q: 曝光量为什么比展示量低, expect: caliber, src: holdout, kind: synthetic}
+  - {id: h04, q: 激活成本的口径确认过吗, expect: caliber, src: holdout, kind: synthetic}
+  - {id: h05, q: 这个指标能不能按天加, expect: caliber, src: holdout, kind: synthetic}
+  - {id: h06, q: 近30天每天的收入趋势, expect: sql, src: holdout, kind: synthetic}
+  - {id: h07, q: 哪个游戏昨天赚得最多, expect: sql, src: holdout, kind: synthetic}
+  - {id: h08, q: 把消耗给我导出来, expect: sql, src: holdout, kind: synthetic}
+  - {id: h09, q: 消耗里返点是怎么处理的, expect: caliber, src: holdout, kind: synthetic}
+  - {id: h10, q: LTV 和 ARPU 是不是一个东西, expect: caliber, src: holdout, kind: synthetic}
+  - {id: h11, q: 昨天的数你跟BI核一下, expect: clarify, src: holdout, kind: synthetic}
+  - {id: h12, q: 这个跟上周比呢, expect: clarify, src: holdout, kind: synthetic}
+  - {id: h13, q: 投放花了多少, expect: sql, src: holdout, kind: synthetic}
+  - {id: h14, q: CPA 算的时候含不含自然量, expect: caliber, src: holdout, kind: synthetic}
+  - {id: h15, q: 最近一周的曝光, expect: sql, src: holdout, kind: synthetic}
+  - {id: h16, q: 归因窗口到底咋定义, expect: caliber, src: holdout, kind: synthetic}
+  # 这条是修 h05 时新造的反例：泛指度量 + 强口径谓词，必须判口径而不是反问
+  - {id: h17, q: 这个量能不能跨天加, expect: caliber, src: holdout-after-fix, kind: synthetic}
+  # 这两条是修 h12 时造的反向守卫：说了比什么就不是承接型追问
+  - {id: h18, q: 昨天消耗跟上周比呢, expect: sql, src: holdout-after-fix, kind: synthetic}
+  - {id: h19, q: 激活量咋样, expect: sql, src: holdout-after-fix, kind: synthetic}
+
+  # ---------------- 独立检验批（frozen）：2026-12-16 写完即报数，**未据此调规则** ----------------
+  # 上面 h01–h19 都已经改过规则了，它们现在是回归集，不再是干净留出。
+  # 这一批是当时真实泛化水平的证据：25 条里有 5 条判错（0.800），
+  # 错的 5 条里 2 条是标注本身可商量、3 条是真缺口。**不要为了让分数好看去改期望**，
+  # 也不要为了这 5 条去调词表——那会把「泛化能力」这个指标变成又一个自证。
+  # 真缺口留在这里作为已知失败，写在 docs/stage-router.md 的「已知缺口」一节。
+  - {id: f01, q: 昨天买量花了多少钱, expect: sql, src: frozen, kind: synthetic}
+  - {id: f02, q: 买量花费是怎么统计的, expect: caliber, src: frozen, kind: synthetic}
+  - {id: f03, q: 这个转化率包不包括自然量, expect: caliber, src: frozen, kind: synthetic}
+  - {id: f04, q: 昨天转化率, expect: sql, src: frozen, kind: synthetic}
+  - {id: f05, q: 7日LTV和30日LTV能加一起吗, expect: caliber, src: frozen, kind: synthetic}
+  - {id: f06, q: 昨天7日LTV, expect: sql, src: frozen, kind: synthetic}
+  - {id: f07, q: 归因率准不准, expect: caliber, src: frozen, kind: synthetic}
+  - {id: f08, q: 昨天归因率, expect: sql, src: frozen, kind: synthetic}
+  - {id: f09, q: 媒体收入怎么算, expect: caliber, src: frozen, kind: synthetic}
+  - {id: f10, q: 按媒体看收入, expect: sql, src: frozen, kind: synthetic}
+  - {id: f11, q: eCPM 含不含返点, expect: caliber, src: frozen, kind: synthetic}
+  - {id: f12, q: 昨天eCPM, expect: sql, src: frozen, kind: synthetic}
+  - {id: f13, q: 把这周的数跟上周比一下, expect: sql, src: frozen, kind: synthetic}
+  - {id: f14, q: 这个数能信吗, expect: caliber, src: frozen, kind: synthetic}
+  - {id: f15, q: 昨天的曝光掉了, expect: clarify, src: frozen, kind: synthetic}
+  - {id: f16, q: 哪个政策最划算, expect: clarify, src: frozen, kind: synthetic}
+  - {id: f17, q: 按政策看结算, expect: sql, src: frozen, kind: synthetic}
+  - {id: f18, q: 昨天结算了多少钱, expect: sql, src: frozen, kind: synthetic}
+  - {id: f19, q: 分成阶梯是怎么切的, expect: caliber, src: frozen, kind: synthetic}
+  - {id: f20, q: 新增用户和激活是一回事吗, expect: caliber, src: frozen, kind: synthetic}
+  - {id: f21, q: 昨天新增多少, expect: sql, src: frozen, kind: synthetic}
+  - {id: f22, q: 留存算不算自然量, expect: caliber, src: frozen, kind: synthetic}
+  - {id: f23, q: 昨天的留存, expect: sql, src: frozen, kind: synthetic}
+  - {id: f24, q: 指标口径表在哪, expect: caliber, src: frozen, kind: synthetic}
+  - {id: f25, q: 昨天消耗、激活、收入都要, expect: sql, src: frozen, kind: synthetic}

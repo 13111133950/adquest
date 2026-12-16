@@ -56,6 +56,12 @@ OFFLINE = [
     ("JSON 提取", "eval/test_json.py"),
     ("修复边界", "eval/test_repair.py"),
     ("真实问法收题", "eval/test_real_intake.py"),
+    # 口径单一来源（2026-12-16）：文档里手写指标公式、口径正文与语义层不一致，都必须过不去。
+    # 接在这里而不是留成「记得跑一下」的脚本——记得住的事情不需要断言。
+    ("口径单一来源", "scripts/gen_caliber.py"),
+    # 分流判定（2026-12-16）：门禁只看真实问法（real_queries 的 sql/clarify 49 条）。
+    # 手写题与独立检验批都在脚本里各自报数，不进门禁——理由见 docs/stage-router.md §四。
+    ("分流判定", "eval/router_eval.py"),
 ]
 
 # 合成题库门禁：来源 HANDOFF「下一步」段（执行≥95% / 准确≥70% / 稳定≥90%），
