@@ -36,6 +36,7 @@
 | 项目一 阶段 1 | 规格契约 + Analyst 自测 | `eval/test_devagent_stage1.py` | **27**（14 条单表 spec 全过校验 / 原文逐字留档 / 映射 ≥5 例 / 9 类反例必拦 / 冻结需人工确认 + sha256 篡改检测 / D1–D5 出口） | 手写，对照 semantic 与 tasks.yaml；不调模型不连网 | ✅ |
 | 项目一 阶段 2 | 沙箱与工具权限自测 | `eval/test_devagent_stage2.py` | **29**（work 建表 / 读写分离 / 工具白名单 / 语义层文件禁读写 / 12 类越权 SQL 必拒 / restricted 授权对照 / reset 可重置 / 底库字节不变） | 手写；真 DuckDB 副本，不调模型 | ✅ |
 | 项目一 阶段 3 | Developer 最小闭环自测 | `eval/test_devagent_stage3.py` | **28**（冻结 spec 只读 + 篡改拒绝 / A1 DDL+SQL 沙箱建表 8000 行 / 主键唯一 / 六项度量对账 / 产物落文件 / 命名·方言·窗口越界各拦 / 未授权 restricted 被 R4 拦 / 修复只修方言不改窗口 / B1 显式抛错） | 手写；真 DuckDB 副本 + 临时冻结目录，检索可联网（缺 key 退 BM25） | ✅ |
+| 项目一 阶段 4 | Tester 评测自测 | `eval/test_devagent_stage4.py` | **38**（20 条各产 tests.yaml / 固定判据逐字留档 mutable=false 且 manual 如实标 / A1 好 SQL 19 用例全过 report.json / 注入 5 类坏 SQL 必挂：漏过滤·跨天sum·粒度垮塌·除零·漏join / 未授权 restricted+PII+方言静态拦 / 执行失败仍产结构化报告） | 手写；真 DuckDB 副本 + 临时冻结目录；不调模型（静态全确定性，向量可退 BM25） | ✅ |
 | 向量化后端 | 硅基流动 bge 后端自测 | `eval/test_embedding_backend.py` | **8**（models.yaml 配置 / 默认 siliconflow bge / 分批与排序 / rerank 解析 / 缺条报错 / 缺 key 退回 ollama / strict） | 手写；桩掉 `_post`，不联网 | ✅ |
 
 | 8 评测门禁 | 一键门禁与结果卡 | `eval/gate.py` | 14 套离线自测 + L1 检索（阈值 import 自 `schema_recall.py`，只此一份）+ 41×3 合成 + 62×3 真实；哪项未自动核验也照写 | `uv run python eval/gate.py --offline`（33 s）/ `uv run python eval/gate.py`（全套）；出 `build/gate_card.md` + `build/gate_report.json` | 🟢 升级率与生产库口径明确标「未自动核验」，不写假 PASS |

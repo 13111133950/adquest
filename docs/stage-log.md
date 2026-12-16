@@ -18,6 +18,8 @@
 
 **3 Developer 最小闭环（devagent，2026-12-16）**：`devagent/developer.py` 从冻结 spec + 语义层检索片段生成 A1 的 `ddl.sql` / `load.sql`（`dev.mid_buy_convert_group_1d`，主键 group_id,dt，六项 SUM），静态校验 0 违规后在沙箱执行：**8000 行**、主键唯一、六项度量逐列对账一致。修两处真实缺陷：校验器自别名列跳过导致未授权 restricted 列逃过 R4（现 `SUM(pay_amt) AS pay_amt` 必检）；Analyst 的 restricted 列识别扩到原话/备注（A1 显式授权 pay_amt）。自测 `test_devagent_stage3.py` **28/28**；门禁 `--offline` 14 套 PASS。
 
+**4 Tester 评测（devagent，2026-12-16）**：`devagent/tester.py` 从冻结 spec + 语义层派生 20 份 `tests.yaml`（固定判据逐字留档 `mutable: false`，挂不上的标 manual），自建沙箱副本重放 SQL 并产 `report.json`。A1 好 SQL 19/19 全过（8000 行、六项度量合计对账）；注入漏过滤 / 跨天 sum / 粒度垮塌 / 除零 / 漏 join 五类坏 SQL 必挂（除零由静态 NULLIF 守卫 + 口径复算兜底）。14 份单表 spec 已 `--freeze --confirm` 冻结到 `build/devagent/specs`（sha256 manifest）。自测 `test_devagent_stage4.py` **38/38**；门禁 `--offline` 14 套 PASS。
+
 **3 受控生成**：Qwen4-35B-A3B，thinking 默认关；当时口径 10 条 ×3 → 执行 0.875 / 准确 0.875 / 拒答 1.000 / 稳定 1.000；静态校验 R1–R8 反例 19/19；缺口＝无人审自修 → 阶段 4（后已扩到 41 条、R1–R14）。
 
 **4 校验与自修复**：受控修复（只修 `invalid` / `error`、每轮全量复校、无进展即停、拒答不是入口）；题库 10 → **41 条**（33 SQL + 8 该拒，10 条 hard）；扩题当场抓出 **5 处规则/尺子缺陷**（单日求和误拦、派生列误拦、跨天累计漏判、槽位替用户分组、int 型 `*_id` 被当数值），全部修在规则侧；41 条 ×3 两档均 **1.000**、稳定 1.000、修复 0 触发；校验器当时 27/27（4.5 后 45/45）、比对器 16/16、修复器 24/24（5 上线后 25/25）。

@@ -303,6 +303,31 @@ vs `eval/bad_sql.yaml`（50 条 + gold 33/33 回归，只测 `validate.py` 规�
 - 未做：14 份 spec 仍为草稿，**冻结需业务/数仓负责人逐条确认**（`analyst --freeze --confirm`）；
   阶段 3 只覆盖 A1 单源表可加汇总最小闭环，多源 join / 派生窗口列 / 不可加列口径留后续。
 
+**2026-12-16 续二：14 份 spec 冻结 + 阶段 4 Tester 落地。**
+- **冻结（P0）**：`uv run python -m adquest.devagent.spec.analyst --freeze --confirm` 冻结 14 份单表 spec 到
+  `build/devagent/specs/`（`{A,B}1–5 + C1–C4` + `manifest.json` 记 sha256；`build/` 不入库，可重复生成）。
+- **新模块 `src/adquest/devagent/tester.py`**（只拿 SQL + 规格 + 沙箱，不看 Developer 对话）：
+  - `derive_tests(spec)` / `derive_non_sql_tests(entry)`：从冻结 spec + 语义层派生用例；
+    `fixed_criteria` 逐字抄 `spec.acceptance`（`mutable: false`），用例只挂 `covers`，挂不上的标
+    `status: manual`；`generate_all()` 给 **20 条任务各产 `build/devagent/tests/<task_id>/tests.yaml`**
+    （14 单表 `sql_build`、C5 `process_guard`、D1–D5 `negative_route` expect clarify/refuse/route）。
+  - 单表可加汇总形态（`_is_direct_aggregate`，目前仅 A1）自动派生数据用例：`table_exists` /
+    `columns_present` / `pk_unique` / `pk_not_null` / `dt_in_window` / `dt_coverage` / `row_count` /
+    逐列 `metric_sum` / `non_null` / `value_range` + 静态 `source_tables` / `restricted` /
+    `no_unguarded_division` / `dialect`（A1 共 19 条）；多源 / 窗口派生 / 不可加列 / 回刷类只给结构用例，
+    其余判据如实标 manual，不硬猜（A2 show_uv 不生成 metric_sum）。
+  - `evaluate()` / `run_run_dir()`：Tester 自己新建 `runs/<run_id>` 副本重放 DDL + 装载 SQL（不覆写
+    Developer 产物、不连 Developer 对话），输出 `report.json`（verdict / summary / fixed_criteria /
+    每条用例 expected·actual·证据 SQL·diff_sample）；执行失败也产结构化失败报告。
+- **自测 `eval/test_devagent_stage4.py` 38/38**：A1 好 SQL 19/19 pass（8000 行，六项度量合计对账）；
+  五类坏 SQL 注入必挂：漏过滤（窄窗口删 WHERE → dt_in_window/row_count/合计）、跨天 sum（全窗口合计写进
+  每天 → metric_sum 按粒度键 diff）、粒度垮塌（丢 dt → row_count/dt_coverage）、除零（无 NULLIF →
+  static.no_unguarded_division；加 NULLIF 后静态不误报、语义错仍被复算抓）、漏 join（B3 漏
+  mid_traffic_1d → static.source_tables）；未授权 restricted / PII / QUALIFY 方言静态拦。
+- 门禁：`test_devagent_stage4` 38/38；`gate.py --offline` 14 套 PASS；各既有自测无回归。
+- 未做：阶段 4 的执行覆盖仍只有 A1（Developer 最小闭环范围）；B/C 任务 tests.yaml 已产但数据用例需
+  等阶段 3 扩展；阶段 5 Reviewer 与 harness 剩余要件（Router / checkpoints / trace）未开工。
+
 ## 3. 已锁定纪律（不回退）
 
 1. **库（项目名）`adadm`，表名不带项目前缀**：`mid_*_1d` / `adm_*_ds` / `dim_*_df`；SQL 一律全限定 `adadm.<表名>`。由 `check_naming.py` 守卫。
