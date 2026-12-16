@@ -117,7 +117,7 @@ metrics:
     grains: [principle, industry]
     expr: ltv_total_w / ad_cost_1d
     windows: [1d, 24h, 3d, 7d, 30d, 90d, 180d]
-    aliases: [投产比, 回收率, 买变一体, 变现比, 划得来, 赚回来]
+    aliases: [投产比, 回收率, 买变一体, 变现比, 划得来, 赚回来, 花钱效率, 投放效率, 花钱的效果]
     data_source: synthetic
     note: 方向为变现 LTV / 买量消耗，已由用户确认
 
@@ -196,7 +196,7 @@ metrics:
     grains: [ad_pos, game]
     expr: sum(media_revenue)
     windows: [1d, 7d, 30d]
-    aliases: [媒体收入, 广告收入, 变现, 挣钱, 赚多少, 收益]
+    aliases: [媒体收入, 广告收入, 变现, 挣钱, 赚多少, 收益, 总收益]
     data_source: synthetic
 
   - name: ecpm
@@ -229,7 +229,7 @@ metrics:
     grains: [ad_pos, game]
     expr: sum(show_uv)  # 仅单日可用，跨天需保留天数/去重口径
     windows: [1d, 7d]
-    aliases: [曝光 UV, 展示人数]
+    aliases: [曝光 UV, 展示人数, 独立用户, 独立用户数, 看过广告的人, 有多少人看过]
     data_source: synthetic
     additive: false
 
@@ -293,7 +293,7 @@ metrics:
     grains: [game]
     expr: D+1 活跃 / D 新增
     windows: [1d, 7d, 30d]
-    aliases: [次留, 留存率]
+    aliases: [次留, 留存率, 第二天还回来, 次日回访, 第二天留存]
     data_source: synthetic
     formal: false
     todo: 需明确 D+1 活跃口径是否含自然量
@@ -332,7 +332,7 @@ metrics:
     grains: [ad_pos, game]
     expr: media_revenue / dau
     windows: [1d, 7d, 30d]
-    aliases: [ARPU, 人均贡献]
+    aliases: [ARPU, 人均贡献, 人均收入, 一个用户带来多少, 单个用户收入]
     data_source: synthetic
     assumption: true
     cross_table: true

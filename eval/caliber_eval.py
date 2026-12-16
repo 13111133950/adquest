@@ -347,7 +347,7 @@ def run(verbose: bool = False, as_json: Path | None = None) -> int:
     #   frozen2  —— 业务口吻且**不点名指标**，测「能不能推断出问的是哪个」
     # 混着报会让前两批的高分把第三批的缺口盖掉，而第三批才是线上主要失败形态：
     # 选了个相关但不对的指标，答案本身通顺、有公式、有维度，业务方看不出错。
-    groups: dict[str, list[dict]] = {"semantic": [], "frozen": [], "frozen2": []}
+    groups: dict[str, list[dict]] = {"semantic": [], "frozen": [], "frozen2": [], "frozen3": []}
     for r in rows:
         groups.setdefault(r["src"], []).append(r)
 
@@ -358,12 +358,13 @@ def run(verbose: bool = False, as_json: Path | None = None) -> int:
         "semantic": "反写题  —— 题面按语义层反写，答对是应该的",
         "frozen": "措辞批  —— 业务口吻但点名了指标",
         "frozen2": "指向批  —— 业务口吻且不点名指标，泛化证据",
+        "frozen3": "指向批2 —— 补别名后新写，验证「补别名真的有用」",
     }
 
     print("=" * 62)
     print(f"口径链路评测 · {total} 题")
     print("=" * 62)
-    for key in ("semantic", "frozen", "frozen2"):
+    for key in ("semantic", "frozen", "frozen2", "frozen3"):
         rs = groups.get(key) or []
         if rs:
             print(f"  {_LABEL[key]}：{len(rs):3d} 条 · {_acc(rs):.3f}")
@@ -410,7 +411,7 @@ def run(verbose: bool = False, as_json: Path | None = None) -> int:
     # 它们立刻从证据退化成回归集。这个项目在分流评测上已经踩过一次。
     ok_gate = _acc(groups.get("semantic") or []) >= GATE_ACCURACY and not cov_errs
     print(f"\n  门禁（反写题 >= {GATE_ACCURACY} 且覆盖完整）：{'PASS' if ok_gate else 'FAIL'}")
-    for key in ("frozen", "frozen2"):
+    for key in ("frozen", "frozen2", "frozen3"):
         rs = groups.get(key) or []
         if rs:
             print(f"  {key}（不作门禁，仅记录）：{_acc(rs):.3f}")

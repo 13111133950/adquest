@@ -190,3 +190,52 @@ entries:
   - {id: g13, q: 回收那些窗口是怎么区分的, metric: roi, kind: window, src: frozen2}
   - {id: g14, q: 独立用户数这个数敢用吗, metric: show_uv, kind: caveat, src: frozen2}
   - {id: g15, q: 花钱效率这个指标有啥要注意的, metric: roi, kind: caveat, src: frozen2}
+
+  # ============================================================================
+  # 独立检验批（frozen3）：补完别名后的**全新**指向题
+  #
+  # 为什么必须新写：frozen2 那 15 条我是看着 7 条错去补别名的，补完 0.533→0.867
+  # 完全是预期的（改了被测量的东西，分数当然变）。那个数字不能当证据。
+  # 证据得来自**补别名之前没见过**的题面。
+  #
+  # 这批的设计约束（写的时候刻意避开 frozen2 的措辞，防止复用）：
+  #   - 不用「花钱效率」——那是 frozen2 的原话
+  #   - 换业务场景说同一件事：预算/投放/回收/人群/触达
+  #   - 包含 3 条**故意考边界**的（人均 vs 总量、UV vs 次数、留存 vs 复访），
+  #     这几对是语义层最容易混的，也是线上最常答错的
+  #
+  # 纪律：写完即报数，不据此改代码、不改期望。
+  # ============================================================================
+  # ---- 怎么算 ----
+  - {id: h01, q: 预算撒出去的钱是怎么统计口径, metric: ad_cost, kind: formula, src: frozen3}
+  - {id: h02, q: 花在投放上的预算怎么算的, metric: ad_cost, kind: formula, src: frozen3}
+  - {id: h03, q: 每次曝光能回收多少钱怎么算, metric: ecpm, kind: formula, src: frozen3}
+  - {id: h04, q: 单个用户贡献多少钱的算法, metric: arpu, kind: formula, src: frozen3}
+  - {id: h05, q: 回本倍数是怎么算出来的, metric: roi, kind: formula, src: frozen3}
+  - {id: h06, q: 拉到一个人要花多少钱怎么算, metric: cpa, kind: formula, src: frozen3}
+  - {id: h07, q: 点一下广告平均花多少钱, metric: cpc, kind: formula, src: frozen3}
+  - {id: h08, q: 触达了多少人这个是怎么数的, metric: show_uv, kind: formula, src: frozen3}
+  # ---- 能不能加 ----
+  - {id: h09, q: 每天的投放钱数能累计吗, metric: ad_cost, kind: additive, src: frozen3}
+  - {id: h10, q: 各天的回本倍数能累加吗, metric: roi, kind: additive, src: frozen3}
+  - {id: h11, q: 触达人数一周能直接相加不, metric: show_uv, kind: additive, src: frozen3}
+  - {id: h12, q: 每天平均每个人贡献的钱能加起来吗, metric: arpu, kind: additive, src: frozen3}
+  - {id: h13, q: 单个人成本能不能把七天加一起, metric: cpa, kind: additive, src: frozen3}
+  # ---- 能按什么拆 ----
+  - {id: h14, q: 预算的花费能按投放单元分吗, metric: ad_cost, kind: grain, src: frozen3}
+  - {id: h15, q: 回本情况能按行业看吗, metric: roi, kind: grain, src: frozen3}
+  - {id: h16, q: 触达人数能按广告位拆吗, metric: show_uv, kind: grain, src: frozen3}
+  # ---- 时间窗口 ----
+  - {id: h17, q: 回本那几个观察期是怎么分的, metric: roi, kind: window, src: frozen3}
+  - {id: h18, q: 预算花费支持哪些统计周期, metric: ad_cost, kind: window, src: frozen3}
+  # ---- 有什么坑 ----
+  - {id: h19, q: 触达人数这个数敢往上报吗, metric: show_uv, kind: caveat, src: frozen3}
+  - {id: h20, q: 回本倍数用的时候有啥坑, metric: roi, kind: caveat, src: frozen3}
+  - {id: h21, q: 平均到人头的收入这个口径靠谱吗, metric: arpu, kind: caveat, src: frozen3}
+  # ---- 故意考边界（3 条） ----
+  # 人均 vs 总量：arlu/arpu 与 media_revenue 都含「收入」，靠「人均」区分
+  - {id: h22, q: 平均到每个人身上的收入怎么算, metric: arpu, kind: formula, src: frozen3}
+  # UV vs 次数：show_uv 与 ad_show_cnt 都含「展示」
+  - {id: h23, q: 有多少个不同的人看过这个东西, metric: show_uv, kind: formula, src: frozen3}
+  # 留存 vs 复访：次日留存与复访率都讲「还回来」
+  - {id: h24, q: 新来的人第二天还在的比例怎么算, metric: retention_1d, kind: formula, src: frozen3}
