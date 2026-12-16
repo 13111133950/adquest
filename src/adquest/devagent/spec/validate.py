@@ -41,7 +41,7 @@ DT_RE = re.compile(r"^\d{8}$")
 TOP_KEYS = {
     "schema_version", "task_id", "raw", "target", "partition", "source_tables",
     "joins", "metrics", "output_columns", "refresh_range", "restricted_columns",
-    "acceptance", "mapping",
+    "acceptance", "mapping", "build",
 }
 REQUIRED_TOP = {"schema_version", "task_id", "raw", "target", "refresh_range", "acceptance"}
 
@@ -310,6 +310,11 @@ def validate_spec(spec, *, sem: dict | None = None, tasks: dict | None = None) -
                 if not _is_nonempty_str(x.get("term")):
                     errs.append(f"mapping[{i}].term 必须是非空字符串")
 
+    # ---- build（阶段 3 扩展：可选构建计划）----
+    build = spec.get("build")
+    if build is not None:
+        errs.extend(_validate_build(spec, sem, build))
+
     # ---- 与任务集 tasks.yaml 对照 ----
     if tid and tid in tasks:
         task = tasks[tid]
@@ -332,6 +337,170 @@ def validate_spec(spec, *, sem: dict | None = None, tasks: dict | None = None) -
 
     return errs
 
+
+def _validate_build(spec: dict, sem: dict, build) -> list[str]:
+    """build 构建计划：多源合并 / 滚动窗口 / 比率派生。只做结构 + 语义层对照，不猜列。"""
+    errs: list[str] = []
+    if not isinstance(build, dict):
+        return ["build 必须是对象"]
+    allowed = {"sources", "joins", "day_columns", "window_columns", "ratio_columns", "output_columns"}
+    extra = set(build) - allowed
+    if extra:
+        errs.append(f"build 出现未定义字段：{sorted(extra)}")
+    required = {"sources", "day_columns", "output_columns"}
+    miss = required - set(build)
+    if miss:
+        return errs + [f"build 缺必填字段：{sorted(miss)}"]
+
+    grain = [x.strip() for x in re.split(r"\s*×\s*|\s+[xX]\s+", str((spec.get("target") or {}).get("grain") or "")) if x.strip()]
+    st = set(spec.get("source_tables") or [])
+    auth_restricted = set(spec.get("restricted_columns") or [])
+
+    # sources
+    aliases: dict[str, str] = {}
+    sources = build.get("sources")
+    if not isinstance(sources, list) or not sources:
+        errs.append("build.sources 必须是非空数组")
+        sources = []
+    for i, src in enumerate(sources):
+        if not isinstance(src, dict) or set(src) != {"alias", "table"}:
+            errs.append(f"build.sources[{i}] 必须且只能有 alias/table")
+            continue
+        alias, table = src.get("alias"), src.get("table")
+        if not _is_nonempty_str(alias) or not _is_nonempty_str(table):
+            errs.append(f"build.sources[{i}] alias/table 必须非空")
+            continue
+        if alias in aliases:
+            errs.append(f"build.sources alias 重复：{alias}")
+        aliases[alias] = table
+        if table not in sem["tables"]:
+            errs.append(f"build.sources[{i}] 表不在语义层：{table!r}")
+        elif table not in st:
+            errs.append(f"build.sources[{i}] 表 {table} 未在 source_tables 声明")
+        else:
+            tcols = {c["n"] for c in sem["tables"][table]["columns"]}
+            missing_grain = [k for k in grain if k not in tcols]
+            if missing_grain:
+                errs.append(f"build.sources[{i}] 表 {table} 缺粒度键 {missing_grain}")
+
+    # joins（可选；仅结构与别名/键校验）
+    joins = build.get("joins")
+    if joins is not None:
+        if not isinstance(joins, list):
+            errs.append("build.joins 必须是数组")
+        else:
+            for i, j in enumerate(joins):
+                if not isinstance(j, dict) or not {"left", "right", "keys"} <= set(j) or set(j) - {"left", "right", "keys", "how"}:
+                    errs.append(f"build.joins[{i}] 字段非法（只允许 left/right/keys/how）")
+                    continue
+                if j.get("left") not in aliases or j.get("right") not in aliases:
+                    errs.append(f"build.joins[{i}] 引用了未定义 alias：{j.get('left')!r}/{j.get('right')!r}")
+                keys = j.get("keys")
+                if not isinstance(keys, list) or not keys or not all(isinstance(k, str) and k in grain for k in keys):
+                    errs.append(f"build.joins[{i}].keys 必须是粒度键的子集：{keys!r}")
+                if "how" in j and j.get("how") not in {"full", "left"}:
+                    errs.append(f"build.joins[{i}].how 非法：{j.get('how')!r}")
+
+    # day_columns
+    day_names: list[str] = []
+    day_cols = build.get("day_columns")
+    if not isinstance(day_cols, list) or not day_cols:
+        errs.append("build.day_columns 必须是非空数组")
+        day_cols = []
+    for i, d in enumerate(day_cols):
+        if not isinstance(d, dict) or set(d) != {"name", "alias", "col"}:
+            errs.append(f"build.day_columns[{i}] 必须且只能有 name/alias/col")
+            continue
+        name, alias, col = d.get("name"), d.get("alias"), d.get("col")
+        if not all(_is_nonempty_str(x) for x in (name, alias, col)):
+            errs.append(f"build.day_columns[{i}] name/alias/col 必须非空")
+            continue
+        if name in day_names or name in grain:
+            errs.append(f"build.day_columns[{i}] 名字重复或与粒度键冲突：{name}")
+        day_names.append(name)
+        table = aliases.get(alias)
+        if table is None:
+            errs.append(f"build.day_columns[{i}] alias 未定义：{alias!r}")
+            continue
+        if table in sem["tables"]:
+            cols = {c["n"]: c for c in sem["tables"][table]["columns"]}
+            c = cols.get(col)
+            if c is None:
+                errs.append(f"build.day_columns[{i}] 列 {col} 不在表 {table}")
+            else:
+                if c.get("exposure") == "pii":
+                    errs.append(f"build.day_columns[{i}] PII 列永不允许：{col}")
+                elif c.get("exposure") == "restricted" and col not in auth_restricted:
+                    errs.append(f"build.day_columns[{i}] restricted 列 {col} 未在 restricted_columns 授权")
+
+    # window_columns
+    win_names: list[str] = []
+    wins = build.get("window_columns") or []
+    if not isinstance(wins, list):
+        errs.append("build.window_columns 必须是数组")
+        wins = []
+    for i, w in enumerate(wins):
+        if not isinstance(w, dict) or not {"name", "base", "days"} <= set(w) or set(w) - {"name", "base", "days", "avg"}:
+            errs.append(f"build.window_columns[{i}] 字段非法（只允许 name/base/days/avg）")
+            continue
+        name, base, days = w.get("name"), w.get("base"), w.get("days")
+        if not (_is_nonempty_str(name) and _is_nonempty_str(base)):
+            errs.append(f"build.window_columns[{i}] name/base 必须非空")
+            continue
+        if name in win_names or name in day_names or name in grain:
+            errs.append(f"build.window_columns[{i}] 名字重复：{name}")
+        win_names.append(name)
+        if base not in day_names:
+            errs.append(f"build.window_columns[{i}].base 必须引用 day_columns：{base!r}")
+        if not isinstance(days, int) or isinstance(days, bool) or days < 1:
+            errs.append(f"build.window_columns[{i}].days 必须是 ≥1 的整数：{days!r}")
+        if "avg" in w and not isinstance(w.get("avg"), bool):
+            errs.append(f"build.window_columns[{i}].avg 必须是布尔值")
+
+    # ratio_columns
+    ratio_names: list[str] = []
+    ratios = build.get("ratio_columns") or []
+    if not isinstance(ratios, list):
+        errs.append("build.ratio_columns 必须是数组")
+        ratios = []
+    available = set(day_names) | set(win_names)
+    for i, r in enumerate(ratios):
+        if not isinstance(r, dict) or set(r) != {"name", "num", "den"}:
+            errs.append(f"build.ratio_columns[{i}] 必须且只能有 name/num/den")
+            continue
+        name, num, den = r.get("name"), r.get("num"), r.get("den")
+        if not all(_is_nonempty_str(x) for x in (name, num, den)):
+            errs.append(f"build.ratio_columns[{i}] name/num/den 必须非空")
+            continue
+        if name in ratio_names or name in available or name in grain:
+            errs.append(f"build.ratio_columns[{i}] 名字重复：{name}")
+        ratio_names.append(name)
+        for label, ref in (("num", num), ("den", den)):
+            if ref not in available:
+                errs.append(f"build.ratio_columns[{i}].{label} 必须引用 day/window 列：{ref!r}")
+            elif label == "num" and ref in win_names and any(
+                    w.get("name") == ref and w.get("avg") for w in wins if isinstance(w, dict)):
+                errs.append(f"build.ratio_columns[{i}].num 不应引用 avg 列：{ref!r}")
+
+    # output_columns
+    outs = build.get("output_columns")
+    if not isinstance(outs, list) or not outs or not all(_is_nonempty_str(x) for x in outs):
+        errs.append("build.output_columns 必须是非空字符串数组")
+    else:
+        if len(set(outs)) != len(outs):
+            errs.append("build.output_columns 出现重复列名")
+        unknown = [x for x in outs if x not in grain and x not in available and x not in ratio_names]
+        if unknown:
+            errs.append(f"build.output_columns 出现未定义列：{unknown}")
+        miss_keys = [k for k in grain if k not in outs]
+        if miss_keys:
+            errs.append(f"build.output_columns 缺粒度键：{miss_keys}")
+        ocs = spec.get("output_columns")
+        if isinstance(ocs, list):
+            actual = [c.get("name") for c in ocs if isinstance(c, dict)]
+            if actual != outs:
+                errs.append(f"spec.output_columns 与 build.output_columns 不一致：{actual} != {outs}")
+    return errs
 
 def validate_file(path: Path, *, sem: dict | None = None, tasks: dict | None = None) -> list[str]:
     try:

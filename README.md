@@ -162,6 +162,11 @@ uv run python -m adquest.generation.pipeline "最近7天消耗是多少"   # 单
 uv run python eval/test_devagent_stage5.py        # Reviewer 七规则 + 缺陷拦截 + 死循环限 2 次转人工 + rubric 自测（58 条）
 uv run python -m adquest.devagent.loop --task A1 --run-id stage5_A1   # Analyst 一次 → Developer↔Tester↔Reviewer，产 verdict/state/trace
 
+# 项目一 devagent（阶段 6：Router 入口 + B 类执行覆盖扩展）
+uv run python eval/test_devagent_stage6.py        # 六类意图 + 主体鉴权 + D 类 5 条判据 + 转项目二出口可达自测（31 条）
+uv run python -m adquest.devagent.router --role data_engineer --task D5 --run-id route_D5   # route.json（不产 SQL）
+uv run python eval/test_devagent_bc.py            # B1/B2/B3/B5 窗口·多源·比率闭环 + Tester 复算负例自测（32 条）
+
 # 阶段 7 服务化（多两个 web 依赖）
 uv sync --extra service --group dev
 uv run python eval/test_service.py      # 服务自测 57 条（HTTP 形状 / SSE 顺序 / 按钮能按 / 缺件 503 / 语义层明细）
@@ -221,7 +226,7 @@ adquest/
 ├── uv.lock               # 锁定版本（入库，保证可复现）
 ├── HANDOFF.md            # 交接说明：恢复现场、当前进度、已锁定纪律
 ├── src/adquest/          # 包本体：generation/（生成·校验·修复·三个出口）、retrieval/（BM25+向量）、service/（阶段 7 HTTP 层 + 单页）
-├── src/adquest/devagent/ # 项目一 数据研发多 Agent（阶段 0–5）：Analyst 规格冻结 / Developer 最小闭环 / Tester 测试 YAML+报告 / Reviewer 七类规则 + 有限次修复循环
+├── src/adquest/devagent/ # 项目一 数据研发多 Agent（阶段 0–6）：Analyst 规格冻结 / Developer 最小闭环 + build 计划 / Tester 测试 YAML+报告 / Reviewer 七类规则 + 有限次修复循环 / Router 入口
 ├── Dockerfile            # 镜像内自己造数建库；无 ollama 时退 BM25（/api/health 会明说）
 ├── docker-compose.yml    # docker compose up --build → :8000
 ├── sql/schema.sql        # 22 张表 DDL（DuckDB，本地可执行 / 唯一来源）

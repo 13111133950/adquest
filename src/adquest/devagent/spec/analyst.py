@@ -193,6 +193,129 @@ def _restricted_columns(entry: dict, sem: dict) -> list[str]:
     return out
 
 
+# --------------------------------------------------------------------------- #
+# build 构建计划（阶段 3 扩展：B 类多源 / 窗口 / 比率派生）
+# --------------------------------------------------------------------------- #
+# 只有 B 类部分形态用显式构建计划（B1/B2/B3/B5）；B4（跨 attrib_window pivot）与
+# C 类（改口径 / 新指标 / 自回刷）暂不覆盖，Developer 会显式抛 DeveloperError，不猜。
+_BUILD_PLANS: dict[str, dict] = {
+    "B1": {
+        "sources": [("s1", "mid_media_monetize_1d")],
+        "day_columns": [("media_revenue", "s1", "media_revenue")],
+        "windows": [
+            ("media_revenue_1d", "media_revenue", 1, False),
+            ("media_revenue_7d", "media_revenue", 7, False),
+            ("media_revenue_30d", "media_revenue", 30, False),
+            ("media_revenue_7d_avg", "media_revenue", 7, True),
+        ],
+        "ratios": [],
+        "outputs": ["ad_pos_id", "dt", "media_revenue_1d", "media_revenue_7d",
+                    "media_revenue_30d", "media_revenue_7d_avg"],
+    },
+    "B2": {
+        "sources": [("s1", "mid_buy_convert_1d")],
+        "day_columns": [("ad_cost", "s1", "ad_cost"), ("activate_cnt", "s1", "activate_cnt")],
+        "windows": [
+            ("ad_cost_1d", "ad_cost", 1, False),
+            ("ad_cost_7d", "ad_cost", 7, False),
+            ("ad_cost_30d", "ad_cost", 30, False),
+            ("ad_cost_7d_avg", "ad_cost", 7, True),
+            ("activate_cnt_1d", "activate_cnt", 1, False),
+            ("activate_cnt_7d", "activate_cnt", 7, False),
+            ("activate_cnt_30d", "activate_cnt", 30, False),
+            ("activate_cnt_7d_avg", "activate_cnt", 7, True),
+        ],
+        "ratios": [],
+        "outputs": ["group_id", "dt", "ad_cost_1d", "ad_cost_7d", "ad_cost_30d",
+                    "ad_cost_7d_avg", "activate_cnt_1d", "activate_cnt_7d",
+                    "activate_cnt_30d", "activate_cnt_7d_avg"],
+    },
+    "B3": {
+        "sources": [("r", "mid_revisit_1d"), ("t", "mid_traffic_1d")],
+        "day_columns": [("revisit_uv", "r", "revisit_uv"),
+                        ("active_uv", "t", "active_uv"),
+                        ("new_uv", "t", "new_uv")],
+        "windows": [],
+        "ratios": [("revisit_rate", "revisit_uv", "active_uv")],
+        "outputs": ["game_id", "dt", "revisit_uv", "active_uv", "new_uv", "revisit_rate"],
+    },
+    "B5": {
+        "sources": [("s1", "mid_game_1d")],
+        "day_columns": [("ad_cost", "s1", "ad_cost"), ("activate_cnt", "s1", "activate_cnt")],
+        "windows": [
+            ("ad_cost_1d", "ad_cost", 1, False),
+            ("ad_cost_7d", "ad_cost", 7, False),
+            ("ad_cost_30d", "ad_cost", 30, False),
+            ("ad_cost_7d_avg", "ad_cost", 7, True),
+            ("activate_cnt_1d", "activate_cnt", 1, False),
+            ("activate_cnt_7d", "activate_cnt", 7, False),
+            ("activate_cnt_30d", "activate_cnt", 30, False),
+        ],
+        "ratios": [],
+        "outputs": ["industry_id", "dt", "ad_cost_1d", "ad_cost_7d", "ad_cost_30d",
+                    "ad_cost_7d_avg", "activate_cnt_1d", "activate_cnt_7d", "activate_cnt_30d"],
+    },
+}
+
+
+def _build_plan(entry: dict, sem: dict) -> dict | None:
+    """按任务集条目产显式 build 计划（仅 B1/B2/B3/B5）；其余返回 None 走原路径。"""
+    plan = _BUILD_PLANS.get(entry["id"])
+    if plan is None:
+        return None
+    want_sources = set(entry.get("source_tables") or [])
+    got_sources = {t for _, t in plan["sources"]}
+    if want_sources != got_sources:
+        raise SpecError(f"{entry['id']} 的 build 计划源表 {got_sources} 与任务集 {want_sources} 不一致")
+    grain = [x.strip() for x in re.split(r"\s*×\s*|\s+[xX]\s+", entry.get("target_grain", "")) if x.strip()]
+    outs = list(plan["outputs"])
+    if not set(grain) <= set(outs):
+        raise SpecError(f"{entry['id']} 的 build 输出缺粒度键 {grain}")
+    if outs[:len(grain)] != grain:
+        raise SpecError(f"{entry['id']} 的 build 输出应以粒度键开头：{grain}")
+    return {
+        "sources": [{"alias": a, "table": t} for a, t in plan["sources"]],
+        "joins": [],
+        "day_columns": [{"name": n, "alias": a, "col": c} for n, a, c in plan["day_columns"]],
+        "window_columns": [
+            {"name": n, "base": b, "days": d, **({"avg": True} if avg else {})}
+            for n, b, d, avg in plan["windows"]
+        ],
+        "ratio_columns": [{"name": n, "num": x, "den": y} for n, x, y in plan["ratios"]],
+        "output_columns": outs,
+    }
+
+
+def _build_output_columns(entry: dict, sem: dict, build: dict) -> list[dict]:
+    """build 输出列 → spec.output_columns（类型/中文名都从语义层取，不编造）。"""
+    aliases = {s["alias"]: s["table"] for s in build["sources"]}
+    day_type: dict[str, str] = {}
+    col_meta: dict[str, tuple[str, str]] = {}
+    for d in build["day_columns"]:
+        tab = sem["tables"][aliases[d["alias"]]]
+        c = next(x for x in tab["columns"] if x["n"] == d["col"])
+        day_type[d["name"]] = c.get("type") or "string"
+        col_meta[d["name"]] = (c.get("cn") or d["name"], c.get("type") or "string")
+    for w in build.get("window_columns") or []:
+        base_cn, base_type = col_meta[w["base"]]
+        win_type = "decimal(18,4)" if w.get("avg") else base_type
+        col_meta[w["name"]] = (f"{base_cn}（近 {w['days']} 天{'日均' if w.get('avg') else ''}）", win_type)
+    for r in build.get("ratio_columns") or []:
+        col_meta[r["name"]] = (sem["field_cn"].get(r["name"]) or r["name"], "decimal(18,4)")
+    keys = [x.strip() for x in re.split(r"\s*×\s*|\s+[xX]\s+", entry["target_grain"]) if x.strip()]
+    out: list[dict] = []
+    for name in build["output_columns"]:
+        if name in keys:
+            typ = sem["field_type"].get(name) or "string"
+            out.append({"name": name, "type": typ, "cn": sem["field_cn"].get(name) or name})
+        elif name in col_meta:
+            cn, typ = col_meta[name]
+            out.append({"name": name, "type": typ, "cn": cn})
+        else:  # pragma: no cover  validate._validate_build 会拦
+            raise SpecError(f"build 输出列 {name} 无法定位类型")
+    return out
+
+
 def draft_spec(entry: dict, sem: dict | None = None) -> dict:
     """单条任务 → 规格草案（不冻结）。非单表任务抛 SpecError。"""
     if not is_spec_task(entry):
@@ -203,6 +326,7 @@ def draft_spec(entry: dict, sem: dict | None = None) -> dict:
     mapping = semantic_hits(entry["raw"], sem)
     rr = entry.get("refresh_range")
     refresh = {"mode": "full"} if rr == "full" else copy.deepcopy(rr)
+    build = _build_plan(entry, sem)
     spec = {
         "schema_version": SCHEMA_VERSION,
         "task_id": entry["id"],
@@ -211,11 +335,13 @@ def draft_spec(entry: dict, sem: dict | None = None) -> dict:
         "partition": {"column": "dt", "format": "yyyyMMdd"},
         "source_tables": list(entry.get("source_tables") or []),
         "metrics": _detected_metrics(entry, sem, mapping),
-        "output_columns": _output_columns(entry, sem),
+        "output_columns": _build_output_columns(entry, sem, build) if build else _output_columns(entry, sem),
         "refresh_range": refresh,
         "acceptance": list(entry.get("acceptance") or []),
         "mapping": mapping,
     }
+    if build:
+        spec["build"] = build
     restricted = _restricted_columns(entry, sem)
     if restricted:
         spec["restricted_columns"] = restricted

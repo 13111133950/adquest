@@ -118,8 +118,10 @@ def main() -> int:
         chk("B3 tests.yaml 的 source_tables 用例声明两张源表（mid_revisit_1d + mid_traffic_1d）",
             next(c for c in docs["B3"]["cases"] if c["id"] == "static.source_tables")["params"]["sources"]
             == ["mid_revisit_1d", "mid_traffic_1d"])
-        chk("B3 有 manual 固定判据（「窗口按字符串计算」不假装自动验证）",
-            any(f["status"] == "manual" for f in docs["B3"]["fixed_criteria"]))
+        chk("B3（build 计划扩展后）固定判据全部有自动用例覆盖（0 manual）",
+            all(f["status"] == "covered" for f in docs["B3"]["fixed_criteria"]))
+        chk("B4（未覆盖形态）仍如实标 manual 固定判据（不假装自动验证）",
+            any(f["status"] == "manual" for f in docs["B4"]["fixed_criteria"]))
         chk("A2 含不可加列 show_uv → 不生成 metric_sum.show_uv（不硬加 UV）",
             "metric_sum.show_uv" not in {c["id"] for c in docs["A2"]["cases"]}
             and "metric_sum" not in " ".join(c["id"] for c in docs["A2"]["cases"]))

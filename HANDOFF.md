@@ -354,6 +354,29 @@ vs `eval/bad_sql.yaml`（50 条 + gold 33/33 回归，只测 `validate.py` 规�
 - 未做：阶段 6 Router 入口；阶段 7 harness 运行时加固（显式状态图 / 检查点 / 预算硬上限；当前 loop 的 state/trace 是简化版）；
   阶段 8 20 条×3 跑批 / 单 Agent 对照 / 结果卡；B/C 任务执行覆盖仍缺（Reviewer 对 manual 判据如实 reject，不假装通过）。
 
+**2026-12-16 续四：阶段 6 Router + B 类执行覆盖（阶段 3 扩展）；阶段 5 已提交 d691120 并推 origin/main。**
+- **新模块 `src/adquest/devagent/router.py`**：六类意图（develop / explore / impact / ask_number / metric_explain / refuse）
+  + 主体鉴权（内部角色 data_engineer / wh_owner；外部 product / operation / analyst 只收需求单 ticket 或转人工 human，
+  绝不进 Analyst 之后链路；未知角色越权 ROLE_UNAUTHORIZED）+ D 类 5 条判据（D1 clarify 3 问带选项 / D2–D4 refuse
+  给理由与替代 / D5 project2 给可达入口）；Router 只做入口判断不产 SQL（sql=None），route.json 落 runs/<run_id>/；
+  dispatch() 仅把已注册单表任务交阶段 5 循环（D 类 / C5 拒绝）；CLI `python -m adquest.devagent.router --role ... --task D5`。
+  自测 `eval/test_devagent_stage6.py` **31/31**（20 条任务集路由、影响分析 1 例 human 未进主链路、外部 2 例拦链路外、
+  转项目二入口实检可达、route.json/CLI、A1 dispatch → pass）。
+- **阶段 3 扩展（build 计划）**：`spec.schema.json` + `validate.py` 增可选 `build` 块（多源 sources / day_columns /
+  window_columns / ratio_columns / output_columns，校验列与语义层对照、restricted/PII、粒度键、引用完整性）。
+  `analyst.py` 为 B1/B2/B3/B5 产显式计划并重冻（14 份 spec 重新 freeze）。`developer.py` 按冻结计划生成装载 SQL：
+  单源 day 聚合 + 滚动窗口（`SUM(...) OVER (PARTITION BY 非dt键 ORDER BY dt ROWS BETWEEN N-1 PRECEDING AND CURRENT ROW)`，
+  avg ÷ 天数）；多源 UNION ALL 合并同粒度键两源列（不写 JOIN 避免无声明连接键扇出）；比率 `CAST(num AS DOUBLE) /
+  NULLIF(den, 0)`。`tester.py` 新增 `window_recompute` / `avg_recompute` / `ratio_safe` / `join_row_count` 检查与
+  day 列 `metric_sum`，B1/B2/B3/B5 固定判据 0 manual。实测 B1 4800 / B2 8000 / B3 2400 / B5 800 行，数值逐行复算 0 不符，
+  B3 Reviewer lineage 两源齐 + scan 9600 行有界；四题阶段 5 闭环全 pass（attempts=1、Analyst 1 次）。
+  B4（跨 attrib_window pivot）与 C1–C4（改口径 / 新指标 / 自回刷）仍显式 DeveloperError（不猜）。
+  自测 `eval/test_devagent_bc.py` **32/32**；旧自测断言同步（stage3 未支持样例改 B4、stage4/5 manual 反例改 B4）。
+- 回归：stage1 27/27、stage2 29/29、stage3 28/28、stage4 39/39、stage5 58/58、stage6 31/31、bc 32/32；
+  `check_models` PASS、`check_naming` ✅、`check_dialect` 7/7、`gate.py --offline` 14 套 PASS。
+- 未做：阶段 7 harness 加固（显式状态图 / 检查点 / 预算硬上限 / trace 成本字段）；阶段 8 20 条×3 跑批 / 单 Agent 对照 /
+  结果卡；B4 与 C1–C4 执行覆盖；飞书《项目一》阶段 6 已标 ✅，阶段 7–8 未开工。
+
 **2026-12-16 续二留档（阶段 4）**：阶段 4 的执行覆盖仍只有 A1；B/C 任务 tests.yaml 已产但数据用例待阶段 3 扩展。
 
 ## 3. 已锁定纪律（不回退）
@@ -512,7 +535,7 @@ vs `eval/bad_sql.yaml`（50 条 + gold 33/33 回归，只测 `validate.py` 规�
 | 文档 | 用途 |
 |---|---|
 | [项目二 自助取数 执行计划](https://xcnpn1e74awe.feishu.cn/docx/CpcVd5t9ZonwiOxKnGxcBr97nPd) | 9 阶段详解、里程碑、待确认项（2026-12-15 由《项目一 自助取数 Agent 执行计划 v2》改名，内容未变） |
-| [项目一 数据研发全链路多 Agent 执行计划](https://xcnpn1e74awe.feishu.cn/docx/AYZgdDysToNoRYxkD0ocVYTGnjb) | 项目一：五角色 + harness 六要件、20 条任务集、阶段 0–8（**阶段 0–5 已收口 2026-12-16**，仓内 `src/adquest/devagent/`；阶段 6–8 未开工） |
+| [项目一 数据研发全链路多 Agent 执行计划](https://xcnpn1e74awe.feishu.cn/docx/AYZgdDysToNoRYxkD0ocVYTGnjb) | 项目一：五角色 + harness 六要件、20 条任务集、阶段 0–8（**阶段 0–6 已收口 2026-12-16**，仓内 `src/adquest/devagent/`；阶段 7–8 未开工；B 类 B1/B2/B3/B5 已覆盖） |
 | [项目二 游戏广告业务问答知识库 执行计划](https://xcnpn1e74awe.feishu.cn/docx/JQ9HdiTQKoiYdfxbyyGcwhHtn3C) | 项目二另一条路径（RAG 知识库），未开工 |
 | [模型选型 四角色](https://xcnpn1e74awe.feishu.cn/docx/PGxsdT7D8o432yxInaWcxdfvn3f) | 四角色判据、价格、门禁 |
 | [地基材料 v3](https://xcnpn1e74awe.feishu.cn/docx/L9fad0NiBoEbgGxpD0Sc7ZJsnHf) | 22 表设计、30 指标、五类题样例 |

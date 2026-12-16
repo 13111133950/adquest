@@ -136,15 +136,60 @@ def _sql_type(t: str) -> str:
     return "VARCHAR"
 
 
+def _plan_from_build(spec: dict, sem: dict) -> dict:
+    """冻结的 build 计划 → 建表/装载计划（多源合并 / 滚动窗口 / 比率派生）。
+
+    只按冻结计划生成，不推列、不猜口径；build.joins 显式 join 暂不支持（多源用 UNION ALL 合并）。
+    """
+    b = spec["build"]
+    if b.get("joins"):
+        raise DeveloperError("build.joins 显式 join 尚未支持（B 类多源用 UNION ALL 合并）")
+    grain_keys = _grain_keys(spec)
+    ocs = spec.get("output_columns") or []
+    if not ocs:
+        raise DeveloperError("build 计划缺 output_columns（无法定目标表列）")
+    names = [c["name"] for c in ocs]
+    if set(grain_keys) - set(names):
+        raise DeveloperError(f"输出列缺粒度键：{set(grain_keys) - set(names)}")
+    allowed_restricted = set(spec.get("restricted_columns") or [])
+    columns = []
+    for oc in ocs:
+        name = oc["name"]
+        t = (oc.get("type") or "string").lower()
+        columns.append({"name": name, "type": _sql_type(t), "agg": None,
+                        "cn": oc.get("cn", name)})
+    sources = [s["table"] for s in b["sources"]]
+    if set(sources) != set(spec.get("source_tables") or []):
+        raise DeveloperError(f"build.sources 与 source_tables 不一致：{sources} vs {spec.get('source_tables')}")
+    for src_t in sources:
+        if src_t not in sem["tables"]:
+            raise DeveloperError(f"源表不在语义层：{src_t}")
+    return {
+        "mode": "build",
+        "target": spec["target"]["table"],
+        "layer": spec["target"]["layer"],
+        "source": sources[0] if len(sources) == 1 else ",".join(sources),
+        "sources": sources,
+        "grain_keys": grain_keys,
+        "group_cols": list(grain_keys),
+        "measures": [c["name"] for c in columns],
+        "columns": columns,
+        "allowed_restricted": sorted(allowed_restricted),
+        "build": b,
+    }
+
+
 def plan_build(spec: dict, sem: dict | None = None) -> dict:
-    """最小闭环计划：单源表 + 粒度分组 + 可加数值列 SUM。
+    """最小闭环计划：单源表 + 粒度分组 + 可加数值列 SUM；有 build 块走声明式构建计划。
 
     留白/不支持的形态一律抛 DeveloperError，不猜、不静默丢列。
     """
     sem = sem or spec_validate.load_semantics()
+    if spec.get("build"):
+        return _plan_from_build(spec, sem)
     sources = list(spec.get("source_tables") or [])
     if len(sources) != 1:
-        raise DeveloperError(f"最小闭环只支持单源表，得到 {sources!r}（多源 join 留阶段 3 后续）")
+        raise DeveloperError(f"最小闭环只支持单源表，得到 {sources!r}（多源仅 B 类 build 计划支持；B4/C 类改口径暂不支持）")
     source = sources[0]
     if source not in sem["tables"]:
         raise DeveloperError(f"源表不在语义层：{source}")
@@ -265,7 +310,121 @@ def build_ddl(plan: dict) -> str:
     return "\n".join(lines) + "\n"
 
 
+def _indent(sql: str, n: int = 2) -> str:
+    pad = " " * n
+    return "\n".join(pad + line if line.strip() else line for line in sql.splitlines())
+
+
+def _cast_null_sql(col_type: str) -> str:
+    """UNION ALL 占位 NULL：按列类型 CAST，避免 DuckDB 推断成 INTEGER/unknown 冲突。"""
+    return f"CAST(NULL AS {_sql_type(col_type)})"
+
+
+def _build_load_complex(plan: dict, window: dict) -> str:
+    """build 计划 → 装载 SQL。
+
+    形态：
+      day 层：每个源表按粒度键做单日聚合（多源用 UNION ALL 合并同一键上的各源列，
+              不写 JOIN，避免无声明连接键扇出）；
+      窗口层：SUM(day) OVER (PARTITION BY 非 dt 键 ORDER BY dt ROWS BETWEEN N-1 PRECEDING AND CURRENT ROW)
+              （avg 列再 ÷ 天数，日均 = N 日合计 ÷ N）；
+      比率层：CAST(num AS DOUBLE) / NULLIF(den, 0)（分母 0 返回 NULL 不报错）；
+      最终投影：按冻结 output_columns 顺序输出。
+    """
+    b = plan["build"]
+    keys = list(plan["grain_keys"])
+    non_dt = [k for k in keys if k != "dt"]
+    ks = ", ".join(keys)
+    st, en = window["start"], window["end"]
+    day_cols = list(b.get("day_columns") or [])
+    if not day_cols:
+        raise DeveloperError("build.day_columns 为空")
+    day_names = [d["name"] for d in day_cols]
+    alias_table = {s["alias"]: s["table"] for s in b.get("sources") or []}
+    by_alias: dict[str, list[dict]] = {}
+    for d in day_cols:
+        by_alias.setdefault(d["alias"], []).append(d)
+    if len(alias_table) == 1:
+        alias, table = next(iter(alias_table.items()))
+        ds = by_alias.get(alias) or []
+        if not ds:
+            raise DeveloperError(f"源 alias {alias} 没有 day_columns")
+        sel = ", ".join([*keys] + [f"SUM({d['col']}) AS {d['name']}" for d in ds])
+        day_sql = (f"SELECT {sel}\nFROM adadm.{table}\n"
+                   f"WHERE dt BETWEEN '{st}' AND '{en}'\nGROUP BY {ks}")
+    else:
+        # 多源：UNION ALL 合并每个源的单日聚合（同粒度键上各源列并排）
+        branches = []
+        type_of = {}
+        sem = spec_validate.load_semantics()
+        for d in day_cols:
+            tab = sem["tables"][alias_table[d["alias"]]]
+            c = next(x for x in tab["columns"] if x["n"] == d["col"])
+            type_of[d["name"]] = c.get("type") or "bigint"
+        for alias, table in alias_table.items():
+            own = by_alias.get(alias)
+            if not own:
+                raise DeveloperError(f"多源 build 的 alias {alias} 没有 day_columns（无法合并空分支）")
+            own_names = {d["name"] for d in own}
+            parts = list(keys)
+            for d in day_cols:
+                if d["name"] in own_names:
+                    parts.append(f"SUM({d['col']}) AS {d['name']}")
+                else:
+                    parts.append(f"{_cast_null_sql(type_of[d['name']])} AS {d['name']}")
+            branches.append(
+                f"SELECT {', '.join(parts)}\nFROM adadm.{table}\n"
+                f"WHERE dt BETWEEN '{st}' AND '{en}'\nGROUP BY {ks}"
+            )
+        union_sql = "\nUNION ALL\n".join(branches)
+        outer = ", ".join([*keys] + [f"SUM({n}) AS {n}" for n in day_names])
+        day_sql = f"SELECT {outer}\nFROM (\n{_indent(union_sql)}\n) u\nGROUP BY {ks}"
+
+    wins = list(b.get("window_columns") or [])
+    win_names = [w["name"] for w in wins]
+    if wins:
+        if not non_dt:
+            raise DeveloperError("窗口派生需要除 dt 外的粒度键（否则无法按分区滚动）")
+        part = ", ".join(non_dt)
+        win_parts = []
+        for w in wins:
+            base = w["base"]
+            days = int(w["days"])
+            frame = f"ROWS BETWEEN {days - 1} PRECEDING AND CURRENT ROW"
+            expr = (f"SUM({base}) OVER (PARTITION BY {part} ORDER BY dt {frame})")
+            if w.get("avg"):
+                expr = f"({expr} / {days})"
+            win_parts.append(f"{expr} AS {w['name']}")
+        l1_cols = [*keys, *day_names, *win_parts]
+        level1 = (f"SELECT {', '.join(l1_cols)}\n"
+                  f"FROM (\n{_indent(day_sql)}\n) d")
+        rel_sql, rel_cols = level1, set(keys) | set(day_names) | set(win_names)
+    else:
+        rel_sql, rel_cols = day_sql, set(keys) | set(day_names)
+
+    ratio_map = {r["name"]: r for r in (b.get("ratio_columns") or [])}
+    proj_parts = []
+    for c in plan["columns"]:
+        name = c["name"]
+        if name in ratio_map:
+            r = ratio_map[name]
+            proj_parts.append(
+                f"CAST({r['num']} AS DOUBLE) / NULLIF({r['den']}, 0) AS {name}")
+        elif name in rel_cols:
+            proj_parts.append(name)
+        else:
+            raise DeveloperError(f"输出列 {name} 在 build 计划里没有来源（既非键/日列/窗口列/比率列）")
+    names = [c["name"] for c in plan["columns"]]
+    return (
+        f"INSERT INTO {WORK_SCHEMA}.{plan['target']} ({', '.join(names)})\n"
+        f"SELECT " + ",\n  ".join(proj_parts) + "\n"
+        f"FROM (\n{_indent(rel_sql)}\n) b\n"
+    )
+
+
 def build_load_sql(plan: dict, window: dict) -> str:
+    if plan.get("mode") == "build":
+        return _build_load_complex(plan, window)
     names = [c["name"] for c in plan["columns"]]
     select_parts = []
     for col in plan["columns"]:
@@ -423,11 +582,17 @@ def run_spec(spec: dict, *, run_id: str | None = None,
     rid = run_id or f"stage3_{spec['task_id']}"
     sandbox = Sandbox(rid, runs_dir=runs_dir,
                       allowed_restricted=set(spec.get("restricted_columns") or []))
-    span = sandbox.execute_sql(
-        f"SELECT MIN(dt) AS min_dt, MAX(dt) AS max_dt FROM adadm.{plan['source']}"
-    )["rows"][0]
-    if not span[0] or not span[1]:
-        raise DeveloperError(f"源表 adadm.{plan['source']} 无数据，无法确定回刷窗口")
+    span_sources = plan.get("sources") or [plan["source"]]
+    span_mins, span_maxs = [], []
+    for src in span_sources:
+        row = sandbox.execute_sql(
+            f"SELECT MIN(dt) AS min_dt, MAX(dt) AS max_dt FROM adadm.{src}"
+        )["rows"][0]
+        if not row[0] or not row[1]:
+            raise DeveloperError(f"源表 adadm.{src} 无数据，无法确定回刷窗口")
+        span_mins.append(str(row[0]))
+        span_maxs.append(str(row[1]))
+    span = (min(span_mins), max(span_maxs))
     window = resolve_window(spec["refresh_range"], (str(span[0]), str(span[1])))
     context = retrieve_context(spec)
 

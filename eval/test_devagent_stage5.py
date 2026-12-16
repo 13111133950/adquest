@@ -284,12 +284,12 @@ def main() -> int:
         chk("缺陷⑦e 固定判据无自动用例覆盖（manual）必拦（TEST_COVERAGE_MANUAL）",
             v_man["verdict"] == "reject" and "TEST_COVERAGE_MANUAL" in _codes(v_man, "test_coverage"),
             f"{_codes(v_man, 'test_coverage')}")
-        tests_b1 = yaml.safe_load((tests_dir / "B1" / "tests.yaml").read_text(encoding="utf-8"))
-        v_b1 = reviewer.review(drafts["B1"], ddl, load, tests_b1, None)
-        chk("B/C 任务尚无数据用例的固定判据被如实标 manual 并拦下（不假装自动验证）",
-            any(f.get("status") == "manual" for f in tests_b1["fixed_criteria"])
-            and "TEST_COVERAGE_MANUAL" in _codes(v_b1, "test_coverage"),
-            f"{_codes(v_b1, 'test_coverage')}")
+        tests_b4 = yaml.safe_load((tests_dir / "B4" / "tests.yaml").read_text(encoding="utf-8"))
+        v_b4 = reviewer.review(drafts["B4"], ddl, load, tests_b4, None)
+        chk("未覆盖形态（B4）尚无数据用例的固定判据被如实标 manual 并拦下（不假装自动验证）",
+            any(f.get("status") == "manual" for f in tests_b4["fixed_criteria"])
+            and "TEST_COVERAGE_MANUAL" in _codes(v_b4, "test_coverage"),
+            f"{_codes(v_b4, 'test_coverage')}")
 
         # ---------- 3. 有限次修复循环：一条通过 ----------
         res_ok = loop.run_loop("A1", specs_dir=specs, tests_dir=tests_dir,

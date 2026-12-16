@@ -2,7 +2,7 @@
   "$schema": "http://json-schema.org/draft-07/schema#",
   "$id": "https://adquest.local/devagent/spec.schema.json",
   "title": "任务规格契约 spec.json（v1 冻结版，2026-12-16）",
-  "description": "Analyst 把业务需求原文翻成数据语言后的冻结产物；人工确认后由 adquest.devagent.spec.analyst.freeze 落盘并记 sha256，下游（Developer/Tester/Reviewer）只读。校验器 adquest.devagent.spec.validate：字段缺失 / 引用不存在的指标 / 命名不合规 / refresh_range 违规 → 拒绝推进。指标引用只允许写 semantic/metrics.yaml 的 31 个指标名，不重写口径表达式（C 类新增指标须标 new:true 并同轮写 metrics.yaml）。回刷范围 refresh_range 必填（缺省规则见飞书第二节：A/B 默认全量，C 默认最长窗口区间，推不出边界应反问）。",
+  "description": "Analyst 把业务需求原文翻成数据语言后的冻结产物；人工确认后由 adquest.devagent.spec.analyst.freeze 落盘并记 sha256，下游（Developer/Tester/Reviewer）只读。可选 build 块（阶段 3 扩展，2026-12-16）：显式构建计划（多源合并 / 滚动窗口 / 比率派生），Developer 只按冻结计划生成，不猜。校验器 adquest.devagent.spec.validate：字段缺失 / 引用不存在的指标 / 命名不合规 / refresh_range 违规 → 拒绝推进。指标引用只允许写 semantic/metrics.yaml 的 31 个指标名，不重写口径表达式（C 类新增指标须标 new:true 并同轮写 metrics.yaml）。回刷范围 refresh_range 必填（缺省规则见飞书第二节：A/B 默认全量，C 默认最长窗口区间，推不出边界应反问）。",
   "type": "object",
   "additionalProperties": false,
   "required": [
@@ -246,6 +246,152 @@
           "target": {
             "type": "string",
             "description": "语义层里的表名 / 字段名 / 指标名"
+          }
+        }
+      }
+    },
+    "build": {
+      "type": "object",
+      "description": "可选构建计划（阶段 3 扩展）：多源 day 层聚合 + 滚动窗口 + 比率派生。无此块走最小闭环（单源可加列）",
+      "additionalProperties": false,
+      "required": [
+        "sources",
+        "day_columns",
+        "output_columns"
+      ],
+      "properties": {
+        "sources": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "alias",
+              "table"
+            ],
+            "properties": {
+              "alias": {
+                "type": "string"
+              },
+              "table": {
+                "type": "string"
+              }
+            }
+          }
+        },
+        "joins": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "left",
+              "right",
+              "keys"
+            ],
+            "properties": {
+              "left": {
+                "type": "string"
+              },
+              "right": {
+                "type": "string"
+              },
+              "keys": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "how": {
+                "type": "string",
+                "enum": [
+                  "full",
+                  "left"
+                ]
+              }
+            }
+          }
+        },
+        "day_columns": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "name",
+              "alias",
+              "col"
+            ],
+            "properties": {
+              "name": {
+                "type": "string"
+              },
+              "alias": {
+                "type": "string"
+              },
+              "col": {
+                "type": "string"
+              }
+            }
+          }
+        },
+        "window_columns": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "name",
+              "base",
+              "days"
+            ],
+            "properties": {
+              "name": {
+                "type": "string"
+              },
+              "base": {
+                "type": "string"
+              },
+              "days": {
+                "type": "integer",
+                "minimum": 1
+              },
+              "avg": {
+                "type": "boolean"
+              }
+            }
+          }
+        },
+        "ratio_columns": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "name",
+              "num",
+              "den"
+            ],
+            "properties": {
+              "name": {
+                "type": "string"
+              },
+              "num": {
+                "type": "string"
+              },
+              "den": {
+                "type": "string"
+              }
+            }
+          }
+        },
+        "output_columns": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "string"
           }
         }
       }
