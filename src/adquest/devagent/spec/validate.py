@@ -377,14 +377,10 @@ def _validate_build(spec: dict, sem: dict, build) -> list[str]:
             errs.append(f"build.sources[{i}] 表不在语义层：{table!r}")
         elif table not in st:
             errs.append(f"build.sources[{i}] 表 {table} 未在 source_tables 声明")
-        else:
-            tcols = {c["n"] for c in sem["tables"][table]["columns"]}
-            missing_grain = [k for k in grain if k not in tcols]
-            if missing_grain:
-                errs.append(f"build.sources[{i}] 表 {table} 缺粒度键 {missing_grain}")
 
-    # joins（可选；仅结构与别名/键校验）
+    # joins（可选；星型 LEFT JOIN：所有 join.left 同一基线 alias，右表按 keys 聚合后挂到基线）
     joins = build.get("joins")
+    join_entries: list[dict] = []
     if joins is not None:
         if not isinstance(joins, list):
             errs.append("build.joins 必须是数组")
@@ -395,11 +391,50 @@ def _validate_build(spec: dict, sem: dict, build) -> list[str]:
                     continue
                 if j.get("left") not in aliases or j.get("right") not in aliases:
                     errs.append(f"build.joins[{i}] 引用了未定义 alias：{j.get('left')!r}/{j.get('right')!r}")
+                    continue
                 keys = j.get("keys")
                 if not isinstance(keys, list) or not keys or not all(isinstance(k, str) and k in grain for k in keys):
                     errs.append(f"build.joins[{i}].keys 必须是粒度键的子集：{keys!r}")
+                    continue
                 if "how" in j and j.get("how") not in {"full", "left"}:
                     errs.append(f"build.joins[{i}].how 非法：{j.get('how')!r}")
+                for side in ("left", "right"):
+                    tab = aliases.get(j.get(side))
+                    if tab in sem["tables"]:
+                        tcols = {c["n"] for c in sem["tables"][tab]["columns"]}
+                        miss_k = [k for k in keys if k not in tcols]
+                        if miss_k:
+                            errs.append(f"build.joins[{i}].{side} 表 {tab} 缺 join 键 {miss_k}")
+                join_entries.append(j)
+            if join_entries:
+                base_alias = join_entries[0].get("left")
+                rights = [j.get("right") for j in join_entries]
+                if any(j.get("left") != base_alias for j in join_entries):
+                    errs.append(f"build.joins 仅支持星型：所有 left 必须同一基线 alias（{base_alias}）")
+                if len(set(rights)) != len(rights):
+                    errs.append(f"build.joins 右表 alias 重复：{rights}")
+                idle = [a for a in aliases if a != base_alias and a not in rights]
+                if idle:
+                    errs.append(f"build.sources 的 alias 未参与 join（既非基线也非右表）：{idle}")
+
+    # 粒度键对照：无 join 时每个源都要有全部粒度键（UNION ALL 合并）；有 join 时基线表必须有全部粒度键
+    if join_entries:
+        base_tab = aliases.get(join_entries[0].get("left"))
+        if base_tab in sem["tables"]:
+            tcols = {c["n"] for c in sem["tables"][base_tab]["columns"]}
+            miss = [k for k in grain if k not in tcols]
+            if miss:
+                errs.append(f"build.joins 基线表 {base_tab} 缺粒度键 {miss}")
+    else:
+        for i, src in enumerate(sources):
+            if not isinstance(src, dict):
+                continue
+            table = src.get("table")
+            if table in sem["tables"]:
+                tcols = {c["n"] for c in sem["tables"][table]["columns"]}
+                missing_grain = [k for k in grain if k not in tcols]
+                if missing_grain:
+                    errs.append(f"build.sources[{i}] 表 {table} 缺粒度键 {missing_grain}")
 
     # day_columns
     day_names: list[str] = []
@@ -408,8 +443,8 @@ def _validate_build(spec: dict, sem: dict, build) -> list[str]:
         errs.append("build.day_columns 必须是非空数组")
         day_cols = []
     for i, d in enumerate(day_cols):
-        if not isinstance(d, dict) or set(d) != {"name", "alias", "col"}:
-            errs.append(f"build.day_columns[{i}] 必须且只能有 name/alias/col")
+        if not isinstance(d, dict) or not {"name", "alias", "col"} <= set(d) or set(d) - {"name", "alias", "col", "filter", "agg"}:
+            errs.append(f"build.day_columns[{i}] 字段非法（必须含 name/alias/col，可选 filter/agg）")
             continue
         name, alias, col = d.get("name"), d.get("alias"), d.get("col")
         if not all(_is_nonempty_str(x) for x in (name, alias, col)):
@@ -418,6 +453,9 @@ def _validate_build(spec: dict, sem: dict, build) -> list[str]:
         if name in day_names or name in grain:
             errs.append(f"build.day_columns[{i}] 名字重复或与粒度键冲突：{name}")
         day_names.append(name)
+        agg = d.get("agg", "sum")
+        if agg not in {"sum", "max"}:
+            errs.append(f"build.day_columns[{i}].agg 只允许 sum/max：{agg!r}")
         table = aliases.get(alias)
         if table is None:
             errs.append(f"build.day_columns[{i}] alias 未定义：{alias!r}")
@@ -432,6 +470,18 @@ def _validate_build(spec: dict, sem: dict, build) -> list[str]:
                     errs.append(f"build.day_columns[{i}] PII 列永不允许：{col}")
                 elif c.get("exposure") == "restricted" and col not in auth_restricted:
                     errs.append(f"build.day_columns[{i}] restricted 列 {col} 未在 restricted_columns 授权")
+            flt = d.get("filter")
+            if flt is not None:
+                if not isinstance(flt, dict) or not flt or not all(
+                        _is_nonempty_str(k) and _is_nonempty_str(v) for k, v in flt.items()):
+                    errs.append(f"build.day_columns[{i}].filter 必须是非空对象（列名 → 字符串字面量）")
+                else:
+                    for k, v in flt.items():
+                        fc = cols.get(k)
+                        if fc is None:
+                            errs.append(f"build.day_columns[{i}].filter 列 {k} 不在表 {table}")
+                        elif fc.get("exposure") == "pii":
+                            errs.append(f"build.day_columns[{i}].filter 不允许用 PII 列：{k}")
 
     # window_columns
     win_names: list[str] = []

@@ -4,7 +4,7 @@ adquest 仓内子 agent（2026-12-16 定，见飞书《项目一 数据研发全
 token AYZgdDysToNoRYxkD0ocVYTGnjb）。与项目二（generation / retrieval / service）
 共用同一仓库、语义层（semantic/）、静态校验与评测门禁；本包只承载多 Agent 编排与 harness。
 
-已交付（2026-12-16，阶段 0–6 收口 + B 类执行覆盖扩展）：
+已交付（2026-12-16，阶段 0–7 收口 + B/C 类执行覆盖扩展）：
 - eval/tasks.yaml          —— 20 条任务集（A/B/C/D 各 5 条，逐条带可执行判据）
 - spec/spec.schema.json    —— 任务规格契约 spec.json（v1 冻结版；refresh_range 必填）
 - spec/validate.py         —— 规格校验器（字段 / 命名 / 语义层对照 / 回刷范围 / 原文留档）
@@ -30,10 +30,11 @@ token AYZgdDysToNoRYxkD0ocVYTGnjb）。与项目二（generation / retrieval / s
                               未知角色越权）+ D 类 5 条判据（歧义反问给选项 / PII·粒度·非日分区拒答给替代 /
                               指标诊断转项目二并实检入口可达）；只做入口判断不产 SQL（sql=None），
                               route.json 落盘；develop 且匹配已注册任务才可 dispatch 进阶段 5 循环
-- build 计划（阶段 3 扩展，spec 可选 build 块）：多源合并（UNION ALL 不写 JOIN 防扇出）、滚动窗口
-  （1d/7d/30d + 7d_avg）、比率派生（NULLIF 防除零）；覆盖 B1/B2/B3/B5，B4 与 C1–C4 仍显式
-  DeveloperError（不猜）；Tester 对应派生 window_recompute / avg_recompute / ratio_safe /
-  join_row_count 用例
+- build 计划（阶段 3 扩展，spec 可选 build 块）：多源合并（UNION ALL 防扇出）、滚动窗口（1d/7d/30d +
+  7d_avg）、比率派生（NULLIF 防除零）、按列过滤聚合（CASE WHEN sum/max）、星型 LEFT JOIN（右表先按
+  join keys 聚合）；覆盖 B1–B5 与 C1–C4（共 9 条可自动建，A3/A4/A5 仍显式 DeveloperError）；
+  Tester 对应派生 window_recompute / avg_recompute / ratio_safe / join_row_count / source_recompute /
+  source_ratio / diff_source / semantic_metric_sync / semantic_loader_shape 用例
 - harness.py               —— 阶段 7 Harness 运行时加固：显式状态图（NODES / EDGES / transition）；
                               检查点 checkpoint.json（每节点原子落盘，resume 校验产物 sha256 跳已完成节点）；
                               上下文契约（每角色只拿声明输入，拒对话性键）；Budget 步数/token/成本硬上限；
@@ -42,7 +43,7 @@ token AYZgdDysToNoRYxkD0ocVYTGnjb）。与项目二（generation / retrieval / s
 - 14 份冻结 spec 落 build/devagent/specs（analyst --freeze --confirm，sha256 manifest）；
   tests.yaml / report.json 落 build/devagent/tests/<task_id>/（均在 gitignore 的 build/ 下）
 
-阶段 8 跑批与作品化后续落地；B/C 剩余形态（B4 跨 attrib_window pivot、C 类改口径/新指标/自回刷）待扩。
+阶段 8 跑批与作品化后续落地；A3/A4/A5 执行覆盖待扩（A 类多源汇聚 / 窗口展开 / 维表 join 形态）。
 """
 
-__version__ = "0.7.0"
+__version__ = "0.8.0"

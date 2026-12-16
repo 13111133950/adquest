@@ -200,9 +200,11 @@ def _restricted_columns(entry: dict, sem: dict) -> list[str]:
 # --------------------------------------------------------------------------- #
 # build 构建计划（阶段 3 扩展：B 类多源 / 窗口 / 比率派生）
 # --------------------------------------------------------------------------- #
-# 显式构建计划：B 类部分形态（B1/B2/B3/B5）+ A2（2026-12-16 审核裁决）；
-# B4（跨 attrib_window pivot）与 C 类（改口径 / 新指标 / 自回刷）暂不覆盖，Developer 会显式抛
-# DeveloperError，不猜。
+# 显式构建计划：覆盖全部 14 条单表任务（2026-12-16 审核裁决 + 执行覆盖补齐）：
+#   A2/A3/A4/A5/B4/C1–C4 经人工裁决后显式声明；
+#   B4 跨 attrib_window 行转列（filter + max 去重 UV）、C1/C4 按 (principle_id, dt)
+#   星型 join 改口径、C2 归因激活 ÷ 总激活、C3 7 日付费渗透率滚动窗口。
+# day_columns 支持 dict（含 filter/agg），旧任务仍用 3/4 元组（兼容）。
 _BUILD_PLANS: dict[str, dict] = {
     "A2": {
         # 2026-12-16 人工审核裁决：show_uv 不可加、源表最细到 game，ad_pos 粒度无法真去重
@@ -271,6 +273,107 @@ _BUILD_PLANS: dict[str, dict] = {
         "outputs": ["industry_id", "dt", "ad_cost_1d", "ad_cost_7d", "ad_cost_30d",
                     "ad_cost_7d_avg", "activate_cnt_1d", "activate_cnt_7d", "activate_cnt_30d"],
     },
+    # B4（2026-12-16 人工确认）：按窗口展开 5 列 + pay_uv；ltv_total_w = 该 game_type 下
+    # SUM(ltv_amt) where attrib_window=w；pay_uv 取 7d 默认窗口、组内 MAX（additive:false 不跨 game 求和）。
+    "B4": {
+        "sources": [("s1", "mid_ltv_1d")],
+        "day_columns": [
+            {"name": "ltv_total_1d", "alias": "s1", "col": "ltv_amt",
+             "filter": {"attrib_window": "1d"}},
+            {"name": "ltv_total_7d", "alias": "s1", "col": "ltv_amt",
+             "filter": {"attrib_window": "7d"}},
+            {"name": "ltv_total_30d", "alias": "s1", "col": "ltv_amt",
+             "filter": {"attrib_window": "30d"}},
+            {"name": "ltv_total_90d", "alias": "s1", "col": "ltv_amt",
+             "filter": {"attrib_window": "90d"}},
+            {"name": "ltv_total_180d", "alias": "s1", "col": "ltv_amt",
+             "filter": {"attrib_window": "180d"}},
+            {"name": "pay_uv", "alias": "s1", "col": "pay_uv",
+             "filter": {"attrib_window": "7d"}, "agg": "max"},
+        ],
+        "windows": [],
+        "ratios": [],
+        "outputs": ["principle_id", "game_type", "dt",
+                    "ltv_total_1d", "ltv_total_7d", "ltv_total_30d",
+                    "ltv_total_90d", "ltv_total_180d", "pay_uv"],
+    },
+    # C1（改口径）：对客披露宽表按 7d/30d 窗口 LTV ÷ 当日消耗重算 ROI。
+    # 基线 adm_custom_disclose_ds 提供粒度键 + ad_cost_1d；mid_ltv_1d 按 (principle_id, dt) 聚合
+    # ltv_total_7d / ltv_total_30d（跨 game_id × game_type 求和）；除零 NULLIF 返回 NULL。
+    "C1": {
+        "sources": [("c", "adm_custom_disclose_ds"), ("l", "mid_ltv_1d")],
+        "joins": [("c", "l", ("principle_id", "dt"), "left")],
+        "day_columns": [
+            {"name": "ad_cost_1d", "alias": "c", "col": "ad_cost_1d"},
+            {"name": "ltv_total_7d", "alias": "l", "col": "ltv_amt",
+             "filter": {"attrib_window": "7d"}},
+            {"name": "ltv_total_30d", "alias": "l", "col": "ltv_amt",
+             "filter": {"attrib_window": "30d"}},
+        ],
+        "windows": [],
+        "ratios": [
+            ("roi_7d", "ltv_total_7d", "ad_cost_1d"),
+            ("roi_30d", "ltv_total_30d", "ad_cost_1d"),
+        ],
+        "outputs": ["principle_id", "dt", "ad_cost_1d", "ltv_total_7d", "ltv_total_30d",
+                    "roi_7d", "roi_30d"],
+    },
+    # C2（改口径，2026-12-16 人工确认口径：点击归因 1d 窗口）：
+    # attrib_activate_cnt = SUM(attrib_activate_cnt) where attrib_type='点击' and attrib_window='1d'
+    # （按 principle_id + dt 聚合后挂回基线 adm_buy_attrib_summary_ds 的粒度键）；
+    # activate_cnt = SUM(activate_cnt) from mid_buy_convert_1d；attrib_rate = 前者 ÷ NULLIF(后者, 0)。
+    # mid_attrib_1d 仅覆盖近 60 天：更早分区源表无归因数据 → attrib_activate_cnt / attrib_rate 为 NULL。
+    "C2": {
+        "sources": [("b", "adm_buy_attrib_summary_ds"), ("a", "mid_attrib_1d"),
+                    ("c", "mid_buy_convert_1d")],
+        "joins": [("b", "a", ("principle_id", "dt"), "left"),
+                  ("b", "c", ("principle_id", "dt"), "left")],
+        "day_columns": [
+            {"name": "attrib_activate_cnt", "alias": "a", "col": "attrib_activate_cnt",
+             "filter": {"attrib_type": "点击", "attrib_window": "1d"}},
+            {"name": "activate_cnt", "alias": "c", "col": "activate_cnt"},
+        ],
+        "windows": [],
+        "ratios": [("attrib_rate", "attrib_activate_cnt", "activate_cnt")],
+        "outputs": ["industry_id", "ad_pos_id", "principle_id", "dt",
+                    "attrib_activate_cnt", "activate_cnt", "attrib_rate"],
+    },
+    # C3（新指标）：pay_rate_7d = pay_cnt_7d ÷ activate_cnt_7d；7 日滚动窗口从 mid_buy_convert_1d
+    # 按 (principle_id, dt) 聚合后挂回基线粒度键，再按非 dt 粒度键滚动 7 天。
+    "C3": {
+        "sources": [("b", "adm_buy_attrib_summary_ds"), ("c", "mid_buy_convert_1d")],
+        "joins": [("b", "c", ("principle_id", "dt"), "left")],
+        "day_columns": [
+            {"name": "activate_cnt", "alias": "c", "col": "activate_cnt"},
+            {"name": "pay_cnt", "alias": "c", "col": "pay_cnt"},
+        ],
+        "windows": [
+            ("activate_cnt_7d", "activate_cnt", 7, False),
+            ("pay_cnt_7d", "pay_cnt", 7, False),
+        ],
+        "ratios": [("pay_rate_7d", "pay_cnt_7d", "activate_cnt_7d")],
+        "outputs": ["industry_id", "ad_pos_id", "principle_id", "dt",
+                    "activate_cnt_7d", "pay_rate_7d"],
+    },
+    # C4（自回刷）：与 C1 同口径，只回刷最近 30 个 dt 分区（refresh_range last_n=30），
+    # 输出只落 roi_7d / roi_30d（粒度键 + 窗口 ROI）。
+    "C4": {
+        "sources": [("c", "adm_custom_disclose_ds"), ("l", "mid_ltv_1d")],
+        "joins": [("c", "l", ("principle_id", "dt"), "left")],
+        "day_columns": [
+            {"name": "ad_cost_1d", "alias": "c", "col": "ad_cost_1d"},
+            {"name": "ltv_total_7d", "alias": "l", "col": "ltv_amt",
+             "filter": {"attrib_window": "7d"}},
+            {"name": "ltv_total_30d", "alias": "l", "col": "ltv_amt",
+             "filter": {"attrib_window": "30d"}},
+        ],
+        "windows": [],
+        "ratios": [
+            ("roi_7d", "ltv_total_7d", "ad_cost_1d"),
+            ("roi_30d", "ltv_total_30d", "ad_cost_1d"),
+        ],
+        "outputs": ["principle_id", "dt", "roi_7d", "roi_30d"],
+    },
 }
 
 
@@ -289,10 +392,25 @@ def _build_plan(entry: dict, sem: dict) -> dict | None:
         raise SpecError(f"{entry['id']} 的 build 输出缺粒度键 {grain}")
     if outs[:len(grain)] != grain:
         raise SpecError(f"{entry['id']} 的 build 输出应以粒度键开头：{grain}")
+    day_cols = []
+    for d in plan["day_columns"]:
+        if isinstance(d, dict):
+            day_cols.append(copy.deepcopy(d))
+        elif len(d) == 4:
+            name, alias, col, flt = d
+            day_cols.append({"name": name, "alias": alias, "col": col,
+                             **({"filter": dict(flt)} if flt else {})})
+        else:
+            name, alias, col = d
+            day_cols.append({"name": name, "alias": alias, "col": col})
+    joins = []
+    for j in plan.get("joins") or []:
+        left, right, keys, how = (list(j) + ["left"])[:4]
+        joins.append({"left": left, "right": right, "keys": list(keys), "how": how})
     return {
         "sources": [{"alias": a, "table": t} for a, t in plan["sources"]],
-        "joins": [],
-        "day_columns": [{"name": n, "alias": a, "col": c} for n, a, c in plan["day_columns"]],
+        "joins": joins,
+        "day_columns": day_cols,
         "window_columns": [
             {"name": n, "base": b, "days": d, **({"avg": True} if avg else {})}
             for n, b, d, avg in plan["windows"]
@@ -350,6 +468,11 @@ _AUDIT_METRICS: dict[str, list[dict]] = {
     "B1": [{"name": "media_revenue"}],
 }
 _AUDIT_OUTPUT_NAMES: dict[str, list[str]] = {
+    # B4（2026-12-16 二次确认）：验收要求 1/7/30/90/180 五窗口齐全 + 付费 UV → 按窗口展开 5 列
+    # + pay_uv（7d 默认窗口、组内 MAX 去重），粒度 principle_id × game_type × dt。
+    "B4": ["principle_id", "game_type", "dt",
+           "ltv_total_1d", "ltv_total_7d", "ltv_total_30d", "ltv_total_90d", "ltv_total_180d",
+           "pay_uv"],
     "A3": ["industry_id", "dt", "ad_cost", "ad_expo_cnt", "ad_clk_cnt", "activate_cnt",
            "media_revenue", "new_uv", "revisit_uv"],
     # A4：按 attrib_window 行式（每窗口一行）；去掉 game_type（仅合并分侧条件）与原始列 ltv_amt。
@@ -370,8 +493,11 @@ _AUDIT_OUTPUT_NAMES: dict[str, list[str]] = {
 _AUDIT_COL_META: dict[str, tuple[str, str]] = {
     "attrib_rate": ("decimal(18,4)", "归因率"),
     "pay_rate_7d": ("decimal(18,4)", "近 7 日付费渗透率"),
+    "ltv_total_1d": ("decimal(18,2)", "合计 LTV（1d 窗口）"),
     "ltv_total_7d": ("decimal(18,2)", "合计 LTV（7d 窗口）"),
     "ltv_total_30d": ("decimal(18,2)", "合计 LTV（30d 窗口）"),
+    "ltv_total_90d": ("decimal(18,2)", "合计 LTV（90d 窗口）"),
+    "ltv_total_180d": ("decimal(18,2)", "合计 LTV（180d 窗口）"),
     "ltv_total": ("decimal(18,2)", "合计 LTV"),
     "roi_7d": ("decimal(18,4)", "ROI（7d 归因窗口）"),
     "roi_30d": ("decimal(18,4)", "ROI（30d 归因窗口）"),

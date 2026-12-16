@@ -215,13 +215,13 @@ def main() -> int:
             developer.repair_once(load_bad_window, ["[R19_DT_OUT_OF_WINDOW] x"]) is None)
 
         # ---------- 7. 超出最小闭环形态显式抛错 ----------
-        spec_b4 = analyst.draft_spec(entries["B4"], sem)
-        b4_blocked = False
+        spec_a3 = analyst.draft_spec(entries["A3"], sem)
+        a3_blocked = False
         try:
-            developer.plan_build(spec_b4, sem)
+            developer.plan_build(spec_a3, sem)
         except developer.DeveloperError:
-            b4_blocked = True
-        chk("B4（跨 attrib_window 派生列）不在最小闭环 → 显式抛错，不硬写错 SQL", b4_blocked)
+            a3_blocked = True
+        chk("A3（未建 build 计划的多源汇聚形态）不在最小闭环 → 显式抛错，不硬写错 SQL", a3_blocked)
 
     print(f"\n{ok} / {total} 通过")
     return 0 if ok == total else 1

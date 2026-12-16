@@ -162,10 +162,12 @@ uv run python -m adquest.generation.pipeline "最近7天消耗是多少"   # 单
 uv run python eval/test_devagent_stage5.py        # Reviewer 七规则 + 缺陷拦截 + 死循环限 2 次转人工 + rubric 自测（58 条）
 uv run python -m adquest.devagent.loop --task A1 --run-id stage5_A1   # Analyst 一次 → Developer↔Tester↔Reviewer，产 verdict/state/trace
 
-# 项目一 devagent（阶段 6：Router 入口 + B 类执行覆盖扩展）
+# 项目一 devagent（阶段 6：Router 入口 + B/C 类执行覆盖扩展）
 uv run python eval/test_devagent_stage6.py        # 六类意图 + 主体鉴权 + D 类 5 条判据 + 转项目二出口可达自测（31 条）
 uv run python -m adquest.devagent.router --role data_engineer --task D5 --run-id route_D5   # route.json（不产 SQL）
-uv run python eval/test_devagent_bc.py            # B1/B2/B3/B5 窗口·多源·比率闭环 + Tester 复算负例自测（32 条）
+uv run python eval/test_devagent_bc.py            # B1–B5 + C1–C4 窗口·多源·过滤聚合·星型 join·比率·语义层同步闭环 + Tester 负例（67 条）
+uv run python -m adquest.devagent.loop --task C1 --run-id bc_C1   # 改口径/新指标/自回刷任务闭环
+uv run python -m adquest.devagent.loop --task B4 --run-id bc_B4   # 按 attrib_window 过滤聚合展开 5 列
 
 # 项目一 devagent（阶段 7：Harness 运行时加固）
 uv run python eval/test_devagent_stage7.py        # 显式状态图 / 上下文契约 / 检查点续跑 / trace 回放 / 预算硬上限 / 读前审批（41 条）

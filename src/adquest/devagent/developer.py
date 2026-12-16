@@ -142,8 +142,6 @@ def _plan_from_build(spec: dict, sem: dict) -> dict:
     只按冻结计划生成，不推列、不猜口径；build.joins 显式 join 暂不支持（多源用 UNION ALL 合并）。
     """
     b = spec["build"]
-    if b.get("joins"):
-        raise DeveloperError("build.joins 显式 join 尚未支持（B 类多源用 UNION ALL 合并）")
     grain_keys = _grain_keys(spec)
     ocs = spec.get("output_columns") or []
     if not ocs:
@@ -189,7 +187,7 @@ def plan_build(spec: dict, sem: dict | None = None) -> dict:
         return _plan_from_build(spec, sem)
     sources = list(spec.get("source_tables") or [])
     if len(sources) != 1:
-        raise DeveloperError(f"最小闭环只支持单源表，得到 {sources!r}（多源仅 B 类 build 计划支持；B4/C 类改口径暂不支持）")
+        raise DeveloperError(f"最小闭环只支持单源表，得到 {sources!r}（多源须有显式 build 计划：UNION ALL 或星型 join）")
     source = sources[0]
     if source not in sem["tables"]:
         raise DeveloperError(f"源表不在语义层：{source}")
@@ -320,17 +318,42 @@ def _cast_null_sql(col_type: str) -> str:
     return f"CAST(NULL AS {_sql_type(col_type)})"
 
 
-def _build_load_complex(plan: dict, window: dict) -> str:
-    """build 计划 → 装载 SQL。
+_IDENT_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 
-    形态：
-      day 层：每个源表按粒度键做单日聚合（多源用 UNION ALL 合并同一键上的各源列，
-              不写 JOIN，避免无声明连接键扇出）；
-      窗口层：SUM(day) OVER (PARTITION BY 非 dt 键 ORDER BY dt ROWS BETWEEN N-1 PRECEDING AND CURRENT ROW)
-              （avg 列再 ÷ 天数，日均 = N 日合计 ÷ N）；
-      比率层：CAST(num AS DOUBLE) / NULLIF(den, 0)（分母 0 返回 NULL 不报错）；
-      最终投影：按冻结 output_columns 顺序输出。
-    """
+
+def _ident_sql(name, what: str = "标识符") -> str:
+    if not isinstance(name, str) or not _IDENT_RE.match(name):
+        raise DeveloperError(f"{what} 非法：{name!r}")
+    return name
+
+
+def _lit(v) -> str:
+    return "'" + str(v).replace("'", "''") + "'"
+
+
+def _day_expr(d: dict, col_expr: str | None = None) -> str:
+    """day_columns 单项 → 聚合表达式（支持 filter 条件聚合 / max 去重）。"""
+    name = _ident_sql(d["name"], "day_columns.name")
+    col = _ident_sql(d["col"], "day_columns.col")
+    c = col_expr or col
+    agg = d.get("agg", "sum")
+    flt = d.get("filter") or {}
+    if flt:
+        cond = " AND ".join(f"{_ident_sql(k, 'filter 列')} = {_lit(v)}" for k, v in flt.items())
+        if agg == "max":
+            return f"MAX(CASE WHEN {cond} THEN {c} END) AS {name}"
+        if agg == "sum":
+            return f"SUM(CASE WHEN {cond} THEN {c} ELSE 0 END) AS {name}"
+        raise DeveloperError(f"day_columns agg 不支持：{agg!r}")
+    if agg == "max":
+        return f"MAX({c}) AS {name}"
+    if agg == "sum":
+        return f"SUM({c}) AS {name}"
+    raise DeveloperError(f"day_columns agg 不支持：{agg!r}")
+
+
+def _daily_sql(plan: dict, window: dict) -> str:
+    """日层：单源/多源 UNION ALL（同粒度键并排）/星型 LEFT JOIN（右表按 join keys 聚合）。"""
     b = plan["build"]
     keys = list(plan["grain_keys"])
     non_dt = [k for k in keys if k != "dt"]
@@ -339,46 +362,107 @@ def _build_load_complex(plan: dict, window: dict) -> str:
     day_cols = list(b.get("day_columns") or [])
     if not day_cols:
         raise DeveloperError("build.day_columns 为空")
-    day_names = [d["name"] for d in day_cols]
     alias_table = {s["alias"]: s["table"] for s in b.get("sources") or []}
     by_alias: dict[str, list[dict]] = {}
     for d in day_cols:
         by_alias.setdefault(d["alias"], []).append(d)
+    for a in by_alias:
+        if a not in alias_table:
+            raise DeveloperError(f"day_columns 引用未定义 alias：{a!r}")
+
+    joins = list(b.get("joins") or [])
+    if joins:
+        if not non_dt:
+            raise DeveloperError("build.joins 需要除 dt 外的粒度键")
+        base = joins[0].get("left")
+        if base not in alias_table:
+            raise DeveloperError(f"build.joins 基线 alias 未定义：{base!r}")
+        if any(j.get("left") != base for j in joins):
+            raise DeveloperError("build.joins 仅支持星型（所有 left 必须同一基线 alias）")
+        base_days = by_alias.get(base) or []
+        base_parts = list(keys) + [_day_expr(d) for d in base_days]
+        base_sql = (f"SELECT {', '.join(base_parts)}\nFROM adadm.{_ident_sql(alias_table[base])}\n"
+                    f"WHERE dt BETWEEN {_lit(st)} AND {_lit(en)}\nGROUP BY {ks}")
+        sel_parts = [f"b.{k}" for k in keys] + [f"b.{d['name']}" for d in base_days]
+        join_parts: list[str] = []
+        seen_right: set[str] = set()
+        for idx, j in enumerate(joins, 1):
+            r = j.get("right")
+            if r not in alias_table:
+                raise DeveloperError(f"build.joins 右表 alias 未定义：{r!r}")
+            if r in seen_right:
+                raise DeveloperError(f"build.joins 右表 alias 重复：{r!r}")
+            seen_right.add(r)
+            jkeys = [_ident_sql(k, "join key") for k in (j.get("keys") or [])]
+            if not jkeys or "dt" not in jkeys:
+                raise DeveloperError(f"build.joins 到 {r} 的 keys 必须包含 dt：{jkeys!r}")
+            rdays = by_alias.get(r) or []
+            if not rdays:
+                raise DeveloperError(f"build.joins 右表 alias {r} 没有 day_columns（无法提供度量）")
+            jks = ", ".join(jkeys)
+            rparts = list(jkeys) + [_day_expr(d) for d in rdays]
+            rsql = (f"SELECT {', '.join(rparts)}\nFROM adadm.{_ident_sql(alias_table[r])}\n"
+                    f"WHERE dt BETWEEN {_lit(st)} AND {_lit(en)}\nGROUP BY {jks}")
+            on = " AND ".join(f"b.{k} = j{idx}.{k}" for k in jkeys)
+            join_parts.append(f"LEFT JOIN (\n{_indent(rsql)}\n) j{idx} ON {on}")
+            sel_parts += [f"j{idx}.{d['name']}" for d in rdays]
+        idle = [a for a in by_alias if a != base and a not in seen_right]
+        if idle:
+            raise DeveloperError(f"day_columns 的 alias 未参与 join：{idle}")
+        return ("SELECT " + ", ".join(sel_parts) + f"\nFROM (\n{_indent(base_sql)}\n) b\n"
+                + "\n".join(join_parts))
+
     if len(alias_table) == 1:
         alias, table = next(iter(alias_table.items()))
         ds = by_alias.get(alias) or []
         if not ds:
             raise DeveloperError(f"源 alias {alias} 没有 day_columns")
-        sel = ", ".join([*keys] + [f"SUM({d['col']}) AS {d['name']}" for d in ds])
-        day_sql = (f"SELECT {sel}\nFROM adadm.{table}\n"
-                   f"WHERE dt BETWEEN '{st}' AND '{en}'\nGROUP BY {ks}")
-    else:
-        # 多源：UNION ALL 合并每个源的单日聚合（同粒度键上各源列并排）
-        branches = []
-        type_of = {}
-        sem = spec_validate.load_semantics()
+        sel = ", ".join([*keys] + [_day_expr(d) for d in ds])
+        return (f"SELECT {sel}\nFROM adadm.{_ident_sql(table)}\n"
+                f"WHERE dt BETWEEN {_lit(st)} AND {_lit(en)}\nGROUP BY {ks}")
+
+    # 多源：UNION ALL 合并每个源的单日聚合（同粒度键上各源列并排）
+    branches = []
+    sem = spec_validate.load_semantics()
+    for alias, table in alias_table.items():
+        own = by_alias.get(alias)
+        if not own:
+            raise DeveloperError(f"多源 build 的 alias {alias} 没有 day_columns（无法合并空分支）")
+        parts = list(keys)
         for d in day_cols:
-            tab = sem["tables"][alias_table[d["alias"]]]
-            c = next(x for x in tab["columns"] if x["n"] == d["col"])
-            type_of[d["name"]] = c.get("type") or "bigint"
-        for alias, table in alias_table.items():
-            own = by_alias.get(alias)
-            if not own:
-                raise DeveloperError(f"多源 build 的 alias {alias} 没有 day_columns（无法合并空分支）")
-            own_names = {d["name"] for d in own}
-            parts = list(keys)
-            for d in day_cols:
-                if d["name"] in own_names:
-                    parts.append(f"SUM({d['col']}) AS {d['name']}")
-                else:
-                    parts.append(f"{_cast_null_sql(type_of[d['name']])} AS {d['name']}")
-            branches.append(
-                f"SELECT {', '.join(parts)}\nFROM adadm.{table}\n"
-                f"WHERE dt BETWEEN '{st}' AND '{en}'\nGROUP BY {ks}"
-            )
-        union_sql = "\nUNION ALL\n".join(branches)
-        outer = ", ".join([*keys] + [f"SUM({n}) AS {n}" for n in day_names])
-        day_sql = f"SELECT {outer}\nFROM (\n{_indent(union_sql)}\n) u\nGROUP BY {ks}"
+            if d["alias"] == alias:
+                parts.append(_day_expr(d))
+            else:
+                tab = sem["tables"][alias_table[d["alias"]]]
+                c = next(x for x in tab["columns"] if x["n"] == d["col"])
+                parts.append(f"{_cast_null_sql(c.get('type') or 'bigint')} AS {d['name']}")
+        branches.append(
+            f"SELECT {', '.join(parts)}\nFROM adadm.{_ident_sql(table)}\n"
+            f"WHERE dt BETWEEN {_lit(st)} AND {_lit(en)}\nGROUP BY {ks}"
+        )
+    union_sql = "\nUNION ALL\n".join(branches)
+    day_names = [d["name"] for d in day_cols]
+    outer = ", ".join([*keys] + [f"SUM({n}) AS {n}" for n in day_names])
+    return f"SELECT {outer}\nFROM (\n{_indent(union_sql)}\n) u\nGROUP BY {ks}"
+
+
+def _build_load_complex(plan: dict, window: dict) -> str:
+    """build 计划 → 装载 SQL。
+
+    形态：
+      day 层：单源按粒度键聚合；多源 UNION ALL 并排；星型 LEFT JOIN（右表按 join keys 聚合后挂基线，
+              不写无声明连接键的 JOIN）；day 列支持 filter（CASE WHEN 聚合）与 agg=max（去重列不硬加）；
+      窗口层：SUM(day) OVER (PARTITION BY 非 dt 键 ORDER BY dt ROWS BETWEEN N-1 PRECEDING AND CURRENT ROW)
+              （avg 列再 ÷ 天数，日均 = N 日合计 ÷ N）；
+      比率层：CAST(num AS DOUBLE) / NULLIF(den, 0)（分母 0 返回 NULL 不报错）；
+      最终投影：按冻结 output_columns 顺序输出。
+    """
+    b = plan["build"]
+    keys = list(plan["grain_keys"])
+    non_dt = [k for k in keys if k != "dt"]
+    day_cols = list(b.get("day_columns") or [])
+    day_names = [d["name"] for d in day_cols]
+    day_sql = _daily_sql(plan, window)
 
     wins = list(b.get("window_columns") or [])
     win_names = [w["name"] for w in wins]

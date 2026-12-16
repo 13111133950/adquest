@@ -394,6 +394,17 @@ vs `eval/bad_sql.yaml`（50 条 + gold 33/33 回归，只测 `validate.py` 规�
 - 文档：README（阶段 7 devagent 命令 + 目录）、`docs/stage-log.md` 追加、`devagent.__version__ 0.7.0`。
 - 未做：阶段 8（20 条 ×3 跑批 / 单 Agent 对照 / 结果卡 / 作品化）；B4 与 C1–C4 执行覆盖仍缺（C1 判据纸面 covered）；飞书《项目一》阶段 7 状态待同步。
 
+**2026-12-16 续七：B4 与 C1–C4 执行覆盖补齐（阶段 0–7 保持收口，覆盖 6/14 → 11/14）。**
+- **spec/build 扩能力**：`build.day_columns` 支持 `filter`（字符串字面量条件，列须在源表且非 PII）+ `agg`（sum/max）；`build.joins` 支持星型 LEFT JOIN（`left`/`right`/`keys`/`how`，基线统一、右表 alias 不重复、无 idle alias；有 join 时粒度键校验看基线表，无 join 保留每源必含全部粒度键）。schema + validate 同步。
+- **analyst `_BUILD_PLANS` 新增 5 条**：B4（`ltv_amt` 按 attrib_window 1d/7d/30d/90d/180d 过滤展开 5 列 + `pay_uv` filter 7d max，9 列输出，4000 行）；C1（`c:adm_custom_disclose_ds ⋈ l:mid_ltv_1d` on (principle_id, dt)，`ltv_total_7d/30d` 过滤聚合 + `roi_7d/roi_30d` 比率，2000 行）；C2（`b ⋈ a:mid_attrib_1d`、`b ⋈ c:mid_buy_convert_1d`，点击归因 1d 过滤 + `attrib_rate`，近 60 天外 NULL，2000 行）；C3（`b ⋈ c`，`activate_cnt_7d`/`pay_cnt_7d` 7d 滚动 + 新指标 `pay_rate_7d`，2000 行）；C4（同 C1 口径只投 `principle_id, dt, roi_7d, roi_30d`，自回刷最近 30 天 20261113–20261212，300 行）。
+- **developer `_daily_sql` 重写**：`_day_expr` 生成 `SUM(CASE WHEN … THEN col ELSE 0 END)` / `MAX(CASE WHEN … THEN col END)`；星型 join 基线按粒度键聚合、每个右表先按 join keys 聚合再 `LEFT JOIN (…) jN ON`（防扇出）；单源 / 多源 UNION ALL 路径保留。
+- **tester 新检查**：数据 `source_recompute`（含 filter/agg/窗口滚动帧）、`source_ratio`（分子分母分别回源聚合；`n.<k> AS <k>` 防歧义）、`diff_source`（`roi_*` mode=zero 必须 0 差异，其余只报差异行数）；静态 `semantic_metric_sync`（metrics.yaml 收录、expr/table 一致、落地列存在、tables.yaml 有列）、`semantic_loader_shape`（tables.yaml vs 真库 adadm 列/类型/顺序 + metrics expr 字段存在）。`_criteria_coverage` 关键词扩展后 B4/C1–C4 固定判据 **0 manual**（A3 余 1、A4 余 3、A5 余 1）。
+- **重冻与产物**：14 份 spec `analyst --freeze --confirm --confirmed-by owner`（B4/C1–C4 换指纹，旧指纹进 history；其余指纹不变），`tester --all-tests` 重生成 20 份 tests.yaml。
+- **自测 `eval/test_devagent_bc.py` 67/67**（新增 B4/C1–C4 build 结构断言、SQL 形态、数值/回源核对、C2/C1 负例、9 任务闭环全 pass；未支持反例改 A3/A4/A5）；回归 stage1 36/36、stage2 29/29、stage3 28/28（反例改 A3）、stage4 40/40（manual 反例改 A4）、stage5 58/58（同理）、stage6 31/31、stage7 41/41、`test_service` 57/57、`gate.py --offline` 14 套 PASS（84 s）。真实 CLI `loop --task B4/C1/C2/C3/C4` 均 passed（attempts=1、7 规则全过）。
+- 文档：README（bc 67 条 + C1/B4 示例）、`docs/stage-log.md` 追加、`devagent.__version__ 0.8.0`、`__init__.py` 包说明更新。
+- **飞书同步（原地更新）**：确认表《14 份 spec 人工确认表》rev 6→12（开头事实改 11/14 可建、总览 B4/C1–C4 五行为 ✅ 可建 N 列、文末追加「七、B4 与 C1–C4 执行覆盖补齐」含新指纹与验证）；计划文档《项目一》rev 164→167（覆盖描述与下一步段同步）。
+- 未做：A3/A4/A5 执行覆盖（A 类多源汇聚 / 窗口展开 / 维表 join 形态）；阶段 8 跑批与作品化。
+
 **2026-12-16 续二留档（阶段 4）**：阶段 4 的执行覆盖仍只有 A1；B/C 任务 tests.yaml 已产但数据用例待阶段 3 扩展。
 
 ## 3. 已锁定纪律（不回退）
@@ -552,7 +563,7 @@ vs `eval/bad_sql.yaml`（50 条 + gold 33/33 回归，只测 `validate.py` 规�
 | 文档 | 用途 |
 |---|---|
 | [项目二 自助取数 执行计划](https://xcnpn1e74awe.feishu.cn/docx/CpcVd5t9ZonwiOxKnGxcBr97nPd) | 9 阶段详解、里程碑、待确认项（2026-12-15 由《项目一 自助取数 Agent 执行计划 v2》改名，内容未变） |
-| [项目一 数据研发全链路多 Agent 执行计划](https://xcnpn1e74awe.feishu.cn/docx/AYZgdDysToNoRYxkD0ocVYTGnjb) | 项目一：五角色 + harness 六要件、20 条任务集、阶段 0–8（**阶段 0–7 已收口 2026-12-16**，仓内 `src/adquest/devagent/`；阶段 8 未开工；B 类 B1/B2/B3/B5 已覆盖；14 份 spec 人工审核已拍板并重冻 2026-12-16；阶段 7 harness 加固已落地 stage7 41/41） |
+| [项目一 数据研发全链路多 Agent 执行计划](https://xcnpn1e74awe.feishu.cn/docx/AYZgdDysToNoRYxkD0ocVYTGnjb) | 项目一：五角色 + harness 六要件、20 条任务集、阶段 0–8（**阶段 0–7 已收口 2026-12-16**，仓内 `src/adquest/devagent/`；阶段 8 未开工；B1–B5 与 C1–C4 共 9 条已覆盖（A3/A4/A5 待扩）；14 份 spec 人工审核已拍板并重冻 2026-12-16；阶段 7 harness 加固已落地 stage7 41/41；B4/C1–C4 覆盖补齐 bc 67/67） |
 | [项目二 游戏广告业务问答知识库 执行计划](https://xcnpn1e74awe.feishu.cn/docx/JQ9HdiTQKoiYdfxbyyGcwhHtn3C) | 项目二另一条路径（RAG 知识库），未开工 |
 | [模型选型 四角色](https://xcnpn1e74awe.feishu.cn/docx/PGxsdT7D8o432yxInaWcxdfvn3f) | 四角色判据、价格、门禁 |
 | [地基材料 v3](https://xcnpn1e74awe.feishu.cn/docx/L9fad0NiBoEbgGxpD0Sc7ZJsnHf) | 22 表设计、30 指标、五类题样例 |

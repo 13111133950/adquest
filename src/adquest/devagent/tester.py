@@ -239,28 +239,44 @@ def _criteria_coverage(acceptance: list[str], cases: list[dict]) -> list[dict]:
 
         divish = any(k in text for k in ("除零", "分母", "不报错"))
         if divish:
-            add(lambda c: c == "static.no_unguarded_division" or c.startswith("ratio_safe."))
+            add(lambda c: c == "static.no_unguarded_division"
+                or c.startswith(("ratio_safe.", "source_ratio.")))
         if "主键" in text or "唯一" in text:
             add(lambda c: c in ("pk_unique", "pk_not_null"))
         if "建表" in text:
             add(lambda c: c == "table_exists")
         if "保留" in text:
             add(lambda c: c == "columns_present")
-        if any(k in text for k in ("对账", "复算", "一致")):
+        if "落列" in text:
+            add(lambda c: c == "columns_present"
+                or c.startswith(("source_recompute.", "source_ratio.", "metric_sum.")))
+        if any(k in text for k in ("对账", "复算", "一致", "对齐", "逐字")):
             add(lambda c: (c.startswith(("metric_sum.", "window_recompute.", "avg_recompute.",
-                                         "ratio_safe."))
+                                         "ratio_safe.", "source_recompute.", "source_ratio."))
                            or c in ("row_count", "join_row_count", "dt_coverage",
                                     "columns_present")))
         if "日均" in text or "÷" in text:
-            add(lambda c: c.startswith("avg_recompute."))
+            add(lambda c: c.startswith(("avg_recompute.", "ratio_safe.", "source_ratio.")))
         if any(k in text for k in ("跨度", "8 位", "yyyyMMdd", "窗口起止")):
             add(lambda c: c in ("dt_coverage", "dt_in_window", "join_row_count"))
+        if "分区" in text:
+            add(lambda c: c in ("dt_coverage", "dt_in_window", "row_count"))
         if "NULL" in text and not divish:
             add(lambda c: c in ("pk_not_null", "non_null"))
         if any(k in text for k in ("行数", "join", "不放大")):
             add(lambda c: c in ("row_count", "join_row_count", "static.source_tables"))
         if "覆盖" in text:
             add(lambda c: c in ("columns_present", "pk_not_null", "dt_coverage"))
+        if "差异" in text:
+            add(lambda c: c.startswith("diff_source."))
+        if "去重" in text:
+            add(lambda c: c.startswith("source_recompute."))
+        if any(k in text for k in ("窗口齐全", "口径引用")):
+            add(lambda c: c.startswith("source_recompute."))
+        if any(k in text for k in ("metrics.yaml", "tables.yaml", "语义层", "同步")):
+            add(lambda c: c.startswith("semantic.metric_sync"))
+        if "loader" in text:
+            add(lambda c: c.startswith("semantic.loader_shape"))
         out.append({
             "id": f"F{i + 1}",
             "text": text,
@@ -272,7 +288,11 @@ def _criteria_coverage(acceptance: list[str], cases: list[dict]) -> list[dict]:
 
 
 def _build_cases(spec: dict, sem: dict, grain: list[str], window: dict) -> list[dict]:
-    """build 计划（多源/窗口/比率）的数据用例：全部从冻结 build 计划推，不猜。"""
+    """build 计划的数据用例：全部从冻结 build 计划推，不猜。
+
+    覆盖形态：单源/多源 UNION ALL / 星型 join / day 列 filter 条件聚合与 max 去重 /
+    滚动窗口（锚点列自复算，缺锚点时回源复算）/ 比率（操作数可见时 ratio_safe，隐藏时 source_ratio）。
+    """
     b = spec["build"]
     table = spec["target"]["table"]
     outs = [oc["name"] for oc in (spec.get("output_columns") or [])]
@@ -281,13 +301,57 @@ def _build_cases(spec: dict, sem: dict, grain: list[str], window: dict) -> list[
     day = list(b.get("day_columns") or [])
     wins = list(b.get("window_columns") or [])
     ratios = list(b.get("ratio_columns") or [])
+    joins = list(b.get("joins") or [])
     sources = list(alias_table.values())
     cases: list[dict] = []
     st, en = window["start"], window["end"]
     ks = ", ".join(grain)
 
-    # 行数守恒：单源直接数；多源数各源粒度键并集
-    if len(sources) == 1:
+    if joins:
+        base_alias = joins[0]["left"]
+        src_keys = {base_alias: list(grain)}
+        for j in joins:
+            src_keys[j["right"]] = list(j["keys"])
+    else:
+        base_alias = None
+        src_keys = {a: list(grain) for a in alias_table}
+
+    day_by_name = {d["name"]: d for d in day}
+    win_by_name = {w["name"]: w for w in wins}
+
+    def _source_info(d: dict) -> dict:
+        return {
+            "source": alias_table[d["alias"]],
+            "col": d["col"],
+            "agg": d.get("agg", "sum"),
+            "filter": dict(d.get("filter") or {}),
+        }
+
+    def _operand_desc(name: str) -> dict | None:
+        if name in day_by_name:
+            d = day_by_name[name]
+            return {**_source_info(d), "keys": src_keys[d["alias"]], "window_days": 0}
+        if name in win_by_name:
+            w = win_by_name[name]
+            if w.get("avg"):
+                return None
+            base = _operand_desc(w["base"])
+            if base is None:
+                return None
+            out = dict(base)
+            out["window_days"] = int(w["days"])
+            return out
+        return None
+
+    # 行数守恒：星型 join 看基线表；单源数源表分组；多源 UNION ALL 数各源粒度键并集
+    if joins:
+        cases.append({
+            "id": "row_count", "type": "sql_data", "check": "row_count",
+            "name": "行数守恒（星型 join）：目标表行数 = 基线表窗口内按粒度键分组数",
+            "params": {"table": table, "source": alias_table[base_alias], "keys": grain,
+                       "start": st, "end": en},
+        })
+    elif len(sources) == 1:
         cases.append({
             "id": "row_count", "type": "sql_data", "check": "row_count",
             "name": "行数守恒：目标表行数 = 源表窗口内按粒度分组的组数",
@@ -302,19 +366,30 @@ def _build_cases(spec: dict, sem: dict, grain: list[str], window: dict) -> list[
                        "start": st, "end": en},
         })
 
-    # 暴露的日列：与各自源表窗口内合计对账
+    # 暴露的日列：普通 SUM 列走 metric_sum（合计对账）；带 filter/agg 或 join 的列逐键回源复算
     for d in day:
         if d["name"] not in out_set:
             continue
         src = alias_table[d["alias"]]
-        cases.append({
-            "id": f"metric_sum.{d['name']}", "type": "sql_data", "check": "metric_sum",
-            "name": f"口径复算：{d['name']} 与源表 {src}.{d['col']} 窗口内合计一致",
-            "params": {"table": table, "source": src, "col": d["col"],
-                       "target_col": d["name"], "keys": grain, "start": st, "end": en},
-        })
+        if joins or d.get("filter") or d.get("agg", "sum") != "sum":
+            cases.append({
+                "id": f"source_recompute.{d['name']}", "type": "sql_data",
+                "check": "source_recompute",
+                "name": f"口径复算：{d['name']} = {src}.{d['col']} 条件聚合（逐键对账）",
+                "params": {"table": table, "target_col": d["name"], "source": src,
+                           "col": d["col"], "agg": d.get("agg", "sum"),
+                           "filter": dict(d.get("filter") or {}),
+                           "keys": src_keys[d["alias"]], "start": st, "end": en},
+            })
+        else:
+            cases.append({
+                "id": f"metric_sum.{d['name']}", "type": "sql_data", "check": "metric_sum",
+                "name": f"口径复算：{d['name']} 与源表 {src}.{d['col']} 窗口内合计一致",
+                "params": {"table": table, "source": src, "col": d["col"],
+                           "target_col": d["name"], "keys": grain, "start": st, "end": en},
+            })
 
-    # 滚动窗口：以同 base 的 1d 列（= 单日值）为锚，在目标表内自复算
+    # 滚动窗口：以同 base 的 1d 列（= 单日值）为锚，在目标表内自复算；无锚点时回源复算
     anchor_of: dict[str, str] = {}
     for w in wins:
         if int(w["days"]) == 1 and not w.get("avg") and w["name"] in out_set:
@@ -346,15 +421,41 @@ def _build_cases(spec: dict, sem: dict, grain: list[str], window: dict) -> list[
                 "params": {"table": table, "col": name, "anchor": anchor,
                            "keys": grain, "days": days},
             })
+        else:
+            desc = _operand_desc(base)
+            if desc is None:
+                raise TesterError(f"窗口列 {name} 的 base {base} 无法回源定位")
+            cases.append({
+                "id": f"source_recompute.{name}", "type": "sql_data",
+                "check": "source_recompute",
+                "name": f"窗口复算：{name} = {desc['source']}.{desc['col']} 近 {days} 天滚动合计（回源逐键）",
+                "params": {"table": table, "target_col": name, "source": desc["source"],
+                           "col": desc["col"], "agg": desc["agg"], "filter": desc["filter"],
+                           "keys": desc["keys"], "window_days": days, "start": st, "end": en},
+            })
 
     # 比率列：分母为 0 必须 NULL，非 0 必须等于 num/den（容差 1e-3，列按 4 位小数落表）
     for r in ratios:
         if r["name"] not in out_set:
             continue
+        if r["num"] in out_set and r["den"] in out_set:
+            cases.append({
+                "id": f"ratio_safe.{r['name']}", "type": "sql_data", "check": "ratio_safe",
+                "name": f"比率口径：{r['name']} = {r['num']} ÷ {r['den']}，分母为 0 返回 NULL 不报错",
+                "params": {"table": table, "col": r["name"], "num": r["num"], "den": r["den"]},
+            })
+            continue
+        dn, dd = _operand_desc(r["num"]), _operand_desc(r["den"])
+        if dn is None or dd is None:
+            raise TesterError(f"比率列 {r['name']} 的操作数无法回源定位：{r['num']}/{r['den']}")
+        if dn["keys"] != dd["keys"]:
+            raise TesterError(f"比率列 {r['name']} 的分子/分母聚合键不一致：{dn['keys']} vs {dd['keys']}")
+        strip = lambda o: {k: o[k] for k in ("source", "col", "agg", "filter", "window_days")}
         cases.append({
-            "id": f"ratio_safe.{r['name']}", "type": "sql_data", "check": "ratio_safe",
-            "name": f"比率口径：{r['name']} = {r['num']} ÷ {r['den']}，分母为 0 返回 NULL 不报错",
-            "params": {"table": table, "col": r["name"], "num": r["num"], "den": r["den"]},
+            "id": f"source_ratio.{r['name']}", "type": "sql_data", "check": "source_ratio",
+            "name": f"比率口径（回源）：{r['name']} = {r['num']} ÷ {r['den']}，分母 0 返回 NULL",
+            "params": {"table": table, "col": r["name"], "keys": dn["keys"],
+                       "num": strip(dn), "den": strip(dd), "start": st, "end": en},
         })
     return cases
 
@@ -425,6 +526,61 @@ def derive_tests(spec: dict, entry: dict | None = None, sem: dict | None = None)
 
     if spec.get("build"):
         cases.extend(_build_cases(spec, sem, grain, window))
+
+    # 改口径任务的「新旧值差异行数可列」：与目标表现存旧列对账（仅 output 里可定位旧列时加）
+    acc_texts = [str(x) for x in (spec.get("acceptance") or [])]
+    acc_join = " ".join(acc_texts)
+    if spec.get("build") and any("差异" in a for a in acc_texts):
+        b = spec["build"]
+        alias_table = {s["alias"]: s["table"] for s in b.get("sources") or []}
+        joins = list(b.get("joins") or [])
+        base_table = (alias_table[joins[0]["left"]] if joins
+                      else (sources[0] if len(sources) == 1 else None))
+        if base_table and base_table in sem["tables"]:
+            base_cols = {c["n"] for c in sem["tables"][base_table]["columns"]}
+            for oc in spec.get("output_columns") or []:
+                cn = oc["name"]
+                if cn in grain:
+                    continue
+                old = cn if cn in base_cols else (
+                    f"{cn}_1d" if f"{cn}_1d" in base_cols else None)
+                if old is None:
+                    continue
+                mode = "zero" if cn.startswith("roi_") else "report"
+                cases.append({
+                    "id": f"diff_source.{cn}", "type": "sql_data", "check": "diff_source",
+                    "name": f"新旧值差异行数可列：{cn} 对 {base_table}.{old}（旧值）",
+                    "params": {"table": spec["target"]["table"], "col": cn,
+                               "source": base_table, "old_col": old, "keys": grain,
+                               "start": window["start"], "end": window["end"], "mode": mode},
+                })
+
+    # 语义层同步 / loader 形状（C3 这类「指标落语义层 + 落列」的判据挂真实静态检查）
+    if any(("metrics.yaml" in a or "tables.yaml" in a or "loader" in a) for a in acc_texts):
+        metric_hits = [name for name in sem["metrics"]
+                       if re.search(r"(?<![A-Za-z0-9_])" + re.escape(name) + r"(?![A-Za-z0-9_])",
+                                    acc_join)]
+        skip_words = {"sum", "case", "when", "then", "else", "end", "where", "null",
+                      "and", "or", "as", "double", "cast"}
+        for name in metric_hits:
+            m = sem["metrics"][name]
+            expr = str(m.get("expr") or "")
+            fields = sorted(set(re.findall(r"[a-z][a-z0-9_]+", expr)) - skip_words)
+            cols = sorted(set(fields) | {name})
+            cases.append({
+                "id": f"semantic.metric_sync.{name}", "type": "sql_static",
+                "check": "semantic_metric_sync",
+                "name": f"语义层同步：metrics.yaml 收录 {name}（expr={expr}）且 tables.yaml 落列齐全",
+                "params": {"metric": name, "table": m.get("table") or spec["target"]["table"],
+                           "columns": cols, "expr": expr},
+            })
+        if any("loader" in a for a in acc_texts):
+            cases.append({
+                "id": "semantic.loader_shape", "type": "sql_static",
+                "check": "semantic_loader_shape",
+                "name": "loader 形状一致：目标表在 tables.yaml 与物理库 adadm 的列/类型逐一对上",
+                "params": {"table": spec["target"]["table"], "metrics": metric_hits},
+            })
 
     if _is_direct_aggregate(spec, sem):
         source = sources[0]
@@ -721,11 +877,104 @@ def _static_dialect(params: dict, load_sql: str, spec: dict) -> dict:
     }
 
 
+def _norm_sem_type(t: str) -> str:
+    t = str(t or "").strip().lower()
+    t = re.sub(r"\bvarchar\b", "string", t)
+    t = re.sub(r"\bbigint\b", "bigint", t)
+    t = re.sub(r"\binteger\b|\bint\b", "int", t)
+    t = re.sub(r"\bdecimal\b", "decimal", t)
+    return re.sub(r"\s+", "", t)
+
+
+def _semantic_yamls() -> tuple[dict, dict]:
+    metrics = yaml.safe_load((ROOT / "semantic" / "metrics.yaml").read_text(encoding="utf-8"))
+    tables = yaml.safe_load((ROOT / "semantic" / "tables.yaml").read_text(encoding="utf-8"))
+    return ({m["name"]: m for m in metrics.get("metrics", [])},
+            {t["name"]: t for t in tables.get("tables", [])})
+
+
+def _static_semantic_metric_sync(p: dict, load_sql: str, spec: dict) -> dict:
+    metrics, tables = _semantic_yamls()
+    errs: list[str] = []
+    metric = p.get("metric")
+    m = metrics.get(metric)
+    if not m:
+        errs.append(f"metrics.yaml 未收录指标 {metric!r}")
+    else:
+        if p.get("expr") and " ".join(str(m.get("expr", "")).split()) != " ".join(str(p["expr"]).split()):
+            errs.append(f"metrics.yaml[{metric}].expr={m.get('expr')!r} 与期望 {p.get('expr')!r} 不一致")
+        if p.get("table") and m.get("table") != p["table"]:
+            errs.append(f"metrics.yaml[{metric}].table={m.get('table')!r} 与目标表 {p['table']!r} 不一致")
+    tab = tables.get(p.get("table"))
+    cols = {c["n"] for c in (tab or {}).get("columns", [])}
+    missing = [c for c in (p.get("columns") or []) if c not in cols]
+    if missing:
+        errs.append(f"tables.yaml[{p.get('table')}] 缺列：{missing}")
+    spec_cols = {oc.get("name") for oc in (spec.get("output_columns") or [])}
+    if metric not in spec_cols:
+        errs.append(f"spec.output_columns 未落列 {metric!r}")
+    return {
+        "expected": {"metric": metric, "table": p.get("table"), "columns": p.get("columns")},
+        "actual": {"metric_expr": (m or {}).get("expr"), "missing_columns": missing,
+                   "errors": errs},
+        "passed": not errs,
+        "sql": ["<semantic/metrics.yaml + semantic/tables.yaml + spec.output_columns>"],
+        "diff_sample": [{"error": e} for e in errs],
+    }
+
+
+def _static_semantic_loader_shape(p: dict, load_sql: str, spec: dict) -> dict:
+    metrics, tables = _semantic_yamls()
+    table = p.get("table")
+    tab = tables.get(table)
+    errs: list[str] = []
+    yaml_cols: list[tuple[str, str]] = []
+    db_cols: list[tuple[str, str]] = []
+    if tab is None:
+        errs.append(f"tables.yaml 无目标表 {table!r}")
+    else:
+        yaml_cols = [(c["n"], _norm_sem_type(c.get("type", ""))) for c in tab.get("columns", [])]
+        con = duckdb.connect(str(BASE_DB), read_only=True)
+        try:
+            rows = con.execute(
+                "SELECT column_name, data_type FROM information_schema.columns "
+                "WHERE table_schema = ? AND table_name = ? ORDER BY ordinal_position",
+                ["adadm", table]).fetchall()
+            db_cols = [(r[0], _norm_sem_type(r[1])) for r in rows]
+        finally:
+            con.close()
+        if yaml_cols != db_cols:
+            errs.append("tables.yaml 与物理库 adadm 的列/类型/顺序不一致")
+        tcols = {n for n, _ in yaml_cols}
+        skip = {"sum", "case", "when", "then", "else", "end", "where", "null", "and", "or",
+                "as", "double", "cast"}
+        for name in (p.get("metrics") or []):
+            m = metrics.get(name)
+            if not m:
+                errs.append(f"metrics.yaml 缺指标 {name!r}")
+                continue
+            if m.get("table") != table:
+                errs.append(f"metrics.yaml[{name}].table={m.get('table')!r} != {table!r}")
+            fields = set(re.findall(r"[a-z][a-z0-9_]+", str(m.get("expr", "")))) - skip
+            miss = sorted(f for f in fields if f not in tcols)
+            if miss:
+                errs.append(f"metrics.yaml[{name}].expr 引用不存在的列：{miss}")
+    return {
+        "expected": {"table": table, "yaml_cols": len(yaml_cols), "db_cols": len(db_cols)},
+        "actual": {"yaml_cols": yaml_cols, "db_cols": db_cols, "errors": errs},
+        "passed": not errs,
+        "sql": ["<tables.yaml vs adadm information_schema.columns + metrics.yaml expr fields>"],
+        "diff_sample": [{"error": e} for e in errs],
+    }
+
+
 STATIC_CHECKS = {
     "source_tables": _static_source_tables,
     "restricted": _static_restricted,
     "no_unguarded_division": _static_no_unguarded_division,
     "dialect": _static_dialect,
+    "semantic_metric_sync": _static_semantic_metric_sync,
+    "semantic_loader_shape": _static_semantic_loader_shape,
 }
 
 
@@ -1053,6 +1302,136 @@ def _check_join_row_count(p: dict, con, spec: dict) -> dict:
     }
 
 
+def _agg_expr_sql(agg: str, col: str, flt: dict | None) -> str:
+    col = _ident(col)
+    agg = (agg or "sum").lower()
+    cond = " AND ".join(f"{_ident(k)} = {_q(v)}" for k, v in (flt or {}).items())
+    if cond:
+        if agg == "max":
+            return f"MAX(CASE WHEN {cond} THEN {col} END)"
+        if agg == "sum":
+            return f"SUM(CASE WHEN {cond} THEN {col} ELSE 0 END)"
+    else:
+        if agg == "max":
+            return f"MAX({col})"
+        if agg == "sum":
+            return f"SUM({col})"
+    raise TesterError(f"不支持的聚合：{agg!r}")
+
+
+def _rolling_wrap(base_sql: str, keys: list[str], days: int) -> str:
+    part = ", ".join(k for k in keys if k != "dt")
+    if not part:
+        raise TesterError(f"滚动窗口需要除 dt 外的键：{keys!r}")
+    ks = ", ".join(keys)
+    frame = f"ROWS BETWEEN {days - 1} PRECEDING AND CURRENT ROW"
+    return (f"SELECT {ks}, SUM(v) OVER (PARTITION BY {part} ORDER BY dt {frame}) AS v "
+            f"FROM ({base_sql}) w")
+
+
+def _source_agg_sql(desc: dict, keys: list[str], start: str, end: str) -> str:
+    source = _ident(desc["source"])
+    ks = ", ".join(keys)
+    base = (f"SELECT {ks}, {_agg_expr_sql(desc.get('agg') or 'sum', desc['col'], desc.get('filter'))} "
+            f"AS v FROM adadm.{source} WHERE dt BETWEEN {_q(start)} AND {_q(end)} GROUP BY {ks}")
+    days = int(desc.get("window_days") or 0)
+    return _rolling_wrap(base, keys, days) if days else base
+
+
+def _check_source_recompute(p: dict, con, spec: dict) -> dict:
+    table, tcol = _ident(p["table"]), _ident(p["target_col"])
+    keys = [_ident(k) for k in p["keys"]]
+    if "dt" not in keys:
+        raise TesterError("source_recompute 的 keys 必须包含 dt")
+    start, end = _date(p["start"]), _date(p["end"])
+    tol = float(p.get("tolerance", 1e-3))
+    exp = _source_agg_sql(p, keys, start, end)
+    on = " AND ".join(f"t.{k} = e.{k}" for k in keys)
+    cond = (f"((e.v IS NULL AND t.{tcol} IS NOT NULL) OR (e.v IS NOT NULL AND "
+            f"(t.{tcol} IS NULL OR ABS(CAST(t.{tcol} AS DOUBLE) - CAST(e.v AS DOUBLE)) > {tol})))")
+    sql = f"SELECT COUNT(*) FROM {WORK_SCHEMA}.{table} t LEFT JOIN ({exp}) e ON {on} WHERE {cond}"
+    n = int(_scalar(con, sql) or 0)
+    diff = []
+    if n:
+        diff = _sample(con, f"SELECT t.*, e.v AS expected FROM {WORK_SCHEMA}.{table} t "
+                            f"LEFT JOIN ({exp}) e ON {on} WHERE {cond} LIMIT 5")
+    return {
+        "expected": {"source": _ident(p["source"]), "col": _ident(p["col"]),
+                     "agg": p.get("agg", "sum"), "filter": p.get("filter") or {},
+                     "window_days": int(p.get("window_days") or 0), "mismatch_rows": 0},
+        "actual": {"mismatch_rows": n},
+        "passed": n == 0,
+        "sql": [sql],
+        "diff_sample": diff,
+    }
+
+
+def _check_source_ratio(p: dict, con, spec: dict) -> dict:
+    table, col = _ident(p["table"]), _ident(p["col"])
+    keys = [_ident(k) for k in p["keys"]]
+    if "dt" not in keys:
+        raise TesterError("source_ratio 的 keys 必须包含 dt")
+    start, end = _date(p["start"]), _date(p["end"])
+    tol = float(p.get("tolerance", 1e-3))
+    num_sql = _source_agg_sql(p["num"], keys, start, end)
+    den_sql = _source_agg_sql(p["den"], keys, start, end)
+    ks = ", ".join(keys)
+    on_nd = " AND ".join(f"n.{k} = d.{k}" for k in keys)
+    nk = ", ".join(f"n.{k} AS {k}" for k in keys)
+    exp = (f"SELECT {nk}, CAST(n.v AS DOUBLE) / NULLIF(d.v, 0) AS v "
+           f"FROM ({num_sql}) n JOIN ({den_sql}) d ON {on_nd}")
+    on = " AND ".join(f"t.{k} = e.{k}" for k in keys)
+    cond = (f"((e.v IS NULL AND t.{col} IS NOT NULL) OR (e.v IS NOT NULL AND "
+            f"(t.{col} IS NULL OR ABS(CAST(t.{col} AS DOUBLE) - e.v) > {tol})))")
+    sql = f"SELECT COUNT(*) FROM {WORK_SCHEMA}.{table} t LEFT JOIN ({exp}) e ON {on} WHERE {cond}"
+    n = int(_scalar(con, sql) or 0)
+    diff = []
+    if n:
+        diff = _sample(con, f"SELECT t.*, e.v AS expected FROM {WORK_SCHEMA}.{table} t "
+                            f"LEFT JOIN ({exp}) e ON {on} WHERE {cond} LIMIT 5")
+    return {
+        "expected": {"formula": f"{col} = {p['num'].get('col')} / NULLIF({p['den'].get('col')}, 0)",
+                     "num": p["num"], "den": p["den"], "mismatch_rows": 0},
+        "actual": {"mismatch_rows": n},
+        "passed": n == 0,
+        "sql": [sql],
+        "diff_sample": diff,
+    }
+
+
+def _check_diff_source(p: dict, con, spec: dict) -> dict:
+    table, col = _ident(p["table"]), _ident(p["col"])
+    source, old_col = _ident(p["source"]), _ident(p["old_col"])
+    keys = [_ident(k) for k in p["keys"]]
+    start, end = _date(p["start"]), _date(p["end"])
+    tol = float(p.get("tolerance", 1e-4))
+    on = " AND ".join(f"t.{k} = s.{k}" for k in keys)
+    base_where = f"s.dt BETWEEN {_q(start)} AND {_q(end)}"
+    cond = (f"((t.{col} IS NULL AND s.{old_col} IS NOT NULL) OR (t.{col} IS NOT NULL AND s.{old_col} IS NULL) "
+            f"OR (t.{col} IS NOT NULL AND s.{old_col} IS NOT NULL AND "
+            f"ABS(CAST(t.{col} AS DOUBLE) - CAST(s.{old_col} AS DOUBLE)) > {tol}))")
+    total_sql = (f"SELECT COUNT(*) FROM {WORK_SCHEMA}.{table} t JOIN adadm.{source} s ON {on} "
+                 f"WHERE {base_where}")
+    diff_sql = (f"SELECT COUNT(*) FROM {WORK_SCHEMA}.{table} t JOIN adadm.{source} s ON {on} "
+                f"WHERE {base_where} AND {cond}")
+    total = int(_scalar(con, total_sql) or 0)
+    n = int(_scalar(con, diff_sql) or 0)
+    mode = p.get("mode", "report")
+    passed = (n == 0) if mode == "zero" else True
+    diff = []
+    if n:
+        diff = _sample(con, f"SELECT t.*, s.{old_col} AS old_value FROM {WORK_SCHEMA}.{table} t "
+                            f"JOIN adadm.{source} s ON {on} WHERE {base_where} AND {cond} LIMIT 5")
+    return {
+        "expected": {"compare": f"{col} vs {source}.{old_col}", "mode": mode,
+                     "mismatch_rows": 0 if mode == "zero" else "report"},
+        "actual": {"compared_rows": total, "mismatch_rows": n},
+        "passed": passed,
+        "sql": [total_sql, diff_sql],
+        "diff_sample": diff,
+    }
+
+
 DATA_CHECKS = {
     "table_exists": _check_table_exists,
     "columns_present": _check_columns_present,
@@ -1068,6 +1447,9 @@ DATA_CHECKS = {
     "avg_recompute": _check_avg_recompute,
     "ratio_safe": _check_ratio_safe,
     "join_row_count": _check_join_row_count,
+    "source_recompute": _check_source_recompute,
+    "source_ratio": _check_source_ratio,
+    "diff_source": _check_diff_source,
 }
 
 

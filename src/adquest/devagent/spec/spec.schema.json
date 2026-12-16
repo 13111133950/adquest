@@ -333,6 +333,21 @@
               },
               "col": {
                 "type": "string"
+              },
+              "filter": {
+                "type": "object",
+                "description": "可选过滤字面量（列名 → 字符串），生成 SUM/MAX(CASE WHEN ... THEN col END)",
+                "minProperties": 1,
+                "additionalProperties": {
+                  "type": "string"
+                }
+              },
+              "agg": {
+                "type": "string",
+                "enum": [
+                  "sum",
+                  "max"
+                ]
               }
             }
           }

@@ -120,8 +120,11 @@ def main() -> int:
             == ["mid_revisit_1d", "mid_traffic_1d"])
         chk("B3（build 计划扩展后）固定判据全部有自动用例覆盖（0 manual）",
             all(f["status"] == "covered" for f in docs["B3"]["fixed_criteria"]))
-        chk("B4（未覆盖形态）仍如实标 manual 固定判据（不假装自动验证）",
-            any(f["status"] == "manual" for f in docs["B4"]["fixed_criteria"]))
+        chk("B4 / C1–C4（build 计划扩展后）固定判据全部有自动用例覆盖（0 manual）",
+            all(all(f["status"] == "covered" for f in docs[t]["fixed_criteria"])
+                for t in ("B4", "C1", "C2", "C3", "C4")))
+        chk("A4（未覆盖形态）仍如实标 manual 固定判据（不假装自动验证）",
+            any(f["status"] == "manual" for f in docs["A4"]["fixed_criteria"]))
         a2_ids = {c["id"] for c in docs["A2"]["cases"]}
         chk("A2（审核后 build 计划）不落 show_uv、不硬加 UV；三列度量复算且判据全 covered",
             "metric_sum.show_uv" not in a2_ids
