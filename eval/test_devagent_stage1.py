@@ -58,12 +58,40 @@ def main() -> int:
         all(drafts[tid]["raw"]["business_ask"] == by_id[tid]["raw"] for tid in SPEC_IDS))
     chk("每份 spec 至少 1 条可执行验收判据",
         all(isinstance(drafts[tid]["acceptance"], list) and drafts[tid]["acceptance"] for tid in SPEC_IDS))
-    chk("C3 新增指标 pay_rate_7d 标 new: true、窗口 7d",
-        any(m.get("name") == "pay_rate_7d" and m.get("new") is True and m.get("window") == "7d"
-            for m in drafts["C3"]["metrics"]),
+    chk("C3 新增指标 pay_rate_7d 已收录语义层、spec 引它且不再标 new",
+        "pay_rate_7d" in sem["metrics"]
+        and any(m.get("name") == "pay_rate_7d" and not m.get("new") for m in drafts["C3"]["metrics"]),
         str(drafts["C3"]["metrics"]))
     chk("C4 回刷范围 = 近 30 个分区（last_n: 30）",
         drafts["C4"]["refresh_range"] == {"mode": "last_n", "n": 30}, str(drafts["C4"]["refresh_range"]))
+
+    # ---------- 2b. 2026-12-16 人工审核裁决落实（10 条疑点逐条） ----------
+    chk("A2：去 ad_expo_cnt / show_uv，build 显式列 media_expo_cnt（不硬加 UV）",
+        [m["name"] for m in drafts["A2"]["metrics"]] == ["ad_show_cnt", "media_revenue"]
+        and [c["name"] for c in drafts["A2"]["output_columns"]]
+        == ["ad_pos_id", "dt", "media_expo_cnt", "ad_show_cnt", "media_revenue"]
+        and "build" in drafts["A2"])
+    chk("A3：metrics 按原需求 7 项与验收对齐（去 ltv_total）",
+        [m["name"] for m in drafts["A3"]["metrics"]]
+        == ["ad_cost", "ad_expo_cnt", "ad_clk_cnt", "activate_cnt", "media_revenue",
+            "new_uv", "revisit_uv"])
+    chk("A4：输出列按 attrib_window 行式（去 game_type / ltv_amt），metrics 补 LTV 口径",
+        [c["name"] for c in drafts["A4"]["output_columns"]]
+        == ["game_id", "attrib_window", "dt", "ltv_total", "pay_uv"]
+        and [m["name"] for m in drafts["A4"]["metrics"]] == ["ltv_iaa", "ltv_iap", "ltv_total"])
+    chk("A5：输出列去掉 settle_id（主键 policy_id × settle_cycle × dt 唯一）",
+        [c["name"] for c in drafts["A5"]["output_columns"]]
+        == ["policy_id", "settle_cycle", "dt", "payout_cnt"])
+    chk("B1：清掉备注举例误收的 ad_cost[1d]，只留 media_revenue",
+        [m["name"] for m in drafts["B1"]["metrics"]] == ["media_revenue"])
+    chk("C1/C4：补 roi 窗口列（C1 + ltv_total_7d/30d；C4 补 roi_7d/roi_30d）",
+        {"ad_cost_1d", "ltv_total_7d", "ltv_total_30d", "roi_7d", "roi_30d"}
+        <= {c["name"] for c in drafts["C1"]["output_columns"]}
+        and {"principle_id", "dt", "roi_7d", "roi_30d"}
+        <= {c["name"] for c in drafts["C4"]["output_columns"]})
+    chk("C2 / C3：补 attrib_rate、pay_rate_7d 列",
+        any(c["name"] == "attrib_rate" for c in drafts["C2"]["output_columns"])
+        and any(c["name"] == "pay_rate_7d" for c in drafts["C3"]["output_columns"]))
 
     # ---------- 3. 原话 → 语义层映射 ----------
     with_hits = [tid for tid in SPEC_IDS if drafts[tid].get("mapping")]
@@ -113,6 +141,20 @@ def main() -> int:
         rec = analyst.freeze(base, out, confirm=True, frozen_at="2026-12-16T00:00:00+08:00")
         got = analyst.load_frozen("A1", out)
         chk("冻结写 manifest 记 sha256，回读等于原草案", got == base and len(rec["sha256"]) == 64, rec)
+        manifest = json.loads((out / "manifest.json").read_text(encoding="utf-8"))
+        rec_a1 = manifest["entries"]["A1"]
+        chk("manifest 冻结记录带 confirmed_by / confirmed_at",
+            rec_a1.get("confirmed_by") == "owner" and bool(rec_a1.get("confirmed_at")), str(rec_a1))
+
+        edited = json.loads(json.dumps(base))
+        edited["acceptance"].append("复核：口径无变更")
+        rec2 = analyst.freeze(edited, out, confirm=True, confirmed_by="owner",
+                              frozen_at="2026-12-16T01:00:00+08:00")
+        hist = rec2.get("history") or []
+        chk("改 spec 重新冻结：换新指纹，旧指纹留档进 history",
+            rec2["sha256"] != rec["sha256"] and len(hist) == 1
+            and hist[0]["sha256"] == rec["sha256"] and bool(hist[0].get("superseded_at")),
+            str(hist))
 
         bad_spec = json.loads(json.dumps(base))
         bad_spec["metrics"].append({"name": "roi_magic_7d"})

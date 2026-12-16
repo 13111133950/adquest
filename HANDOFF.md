@@ -377,6 +377,16 @@ vs `eval/bad_sql.yaml`（50 条 + gold 33/33 回归，只测 `validate.py` 规�
 - 未做：阶段 7 harness 加固（显式状态图 / 检查点 / 预算硬上限 / trace 成本字段）；阶段 8 20 条×3 跑批 / 单 Agent 对照 /
   结果卡；B4 与 C1–C4 执行覆盖；飞书《项目一》阶段 6 已标 ✅，阶段 7–8 未开工。
 
+**2026-12-16 续五：14 份 spec 人工审核裁决落实（项目一 devagent，飞书审核表 10 条疑点）。**
+- `analyst.py` 落显式裁决表（`_AUDIT_METRICS` / `_AUDIT_OUTPUT_NAMES` / `_BUILD_PLANS["A2"]`），`draft_spec` 每次复算同一结果：
+  A2 去 `ad_expo_cnt`（错用买量侧指标）与 `show_uv`（不可加、源表最细 game 无法按 ad_pos 去重）→ 改为显式 build（`media_expo_cnt`/`ad_show_cnt`/`media_revenue` SUM，5 列）；
+  A3 metrics 按原需求 7 项对齐验收（去 `ltv_total`）；A4 输出按 `attrib_window` 行式 `[game_id, attrib_window, dt, ltv_total, pay_uv]` + LTV metrics；
+  A5 去 `settle_id`；B1 清 `ad_cost[1d]`；C1 补 `ltv_total_7d/30d`；C2 补 `attrib_rate`；C3 `pay_rate_7d` 入语义层并落列；C4 补 `roi_7d/roi_30d`。
+- **语义层 31→32 指标**：`semantic/metrics.yaml` 加 `pay_rate_7d`（P1 ratio，expr `pay_cnt_7d / activate_cnt_7d`），`tables.yaml`/`sql/schema.sql`/`gen_data.py` 同步加 `pay_cnt_7d`、`pay_rate_7d`（数据确定性、未改 rng 序列，其他 21 张表指纹不变）；重派生 `schema_hive.sql`、重建库/BM25 索引/向量（字段 184→186，检索单元 202→205，L1 0.977/0.964/0.932 不变）。
+- **冻结确认记录**：`analyst.freeze` 增 `confirmed_by`（默认 owner）/`confirmed_at` 写 manifest，重冻时旧指纹进 `history`（含 `superseded_at`）；14 份已重冻（A2/A3/A4/A5/B1/C1/C2/C3/C4 换新指纹留旧档，A1/B2/B3/B4/B5 指纹不变）。
+- 自测：stage1 **36/36**（7 条裁决断言 + manifest 确认/旧指纹留档）、stage4 **39/39**（A2 新断言）、stage2 29/29、stage3 28/28、stage5 58/58、stage6 31/31、bc 32/32、`test_service` 57/57（/health 指标数 32）、`gate.py --offline` 14 套 PASS。
+- 未做：B4 与 C1–C4 执行覆盖（C1 判据仍纸面 covered，补覆盖时改真）；阶段 7 把 `confirmed_by/at` 固化成读前校验。
+
 **2026-12-16 续二留档（阶段 4）**：阶段 4 的执行覆盖仍只有 A1；B/C 任务 tests.yaml 已产但数据用例待阶段 3 扩展。
 
 ## 3. 已锁定纪律（不回退）
@@ -535,7 +545,7 @@ vs `eval/bad_sql.yaml`（50 条 + gold 33/33 回归，只测 `validate.py` 规�
 | 文档 | 用途 |
 |---|---|
 | [项目二 自助取数 执行计划](https://xcnpn1e74awe.feishu.cn/docx/CpcVd5t9ZonwiOxKnGxcBr97nPd) | 9 阶段详解、里程碑、待确认项（2026-12-15 由《项目一 自助取数 Agent 执行计划 v2》改名，内容未变） |
-| [项目一 数据研发全链路多 Agent 执行计划](https://xcnpn1e74awe.feishu.cn/docx/AYZgdDysToNoRYxkD0ocVYTGnjb) | 项目一：五角色 + harness 六要件、20 条任务集、阶段 0–8（**阶段 0–6 已收口 2026-12-16**，仓内 `src/adquest/devagent/`；阶段 7–8 未开工；B 类 B1/B2/B3/B5 已覆盖） |
+| [项目一 数据研发全链路多 Agent 执行计划](https://xcnpn1e74awe.feishu.cn/docx/AYZgdDysToNoRYxkD0ocVYTGnjb) | 项目一：五角色 + harness 六要件、20 条任务集、阶段 0–8（**阶段 0–6 已收口 2026-12-16**，仓内 `src/adquest/devagent/`；阶段 7–8 未开工；B 类 B1/B2/B3/B5 已覆盖；14 份 spec 人工审核已拍板并重冻 2026-12-16） |
 | [项目二 游戏广告业务问答知识库 执行计划](https://xcnpn1e74awe.feishu.cn/docx/JQ9HdiTQKoiYdfxbyyGcwhHtn3C) | 项目二另一条路径（RAG 知识库），未开工 |
 | [模型选型 四角色](https://xcnpn1e74awe.feishu.cn/docx/PGxsdT7D8o432yxInaWcxdfvn3f) | 四角色判据、价格、门禁 |
 | [地基材料 v3](https://xcnpn1e74awe.feishu.cn/docx/L9fad0NiBoEbgGxpD0Sc7ZJsnHf) | 22 表设计、30 指标、五类题样例 |

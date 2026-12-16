@@ -374,6 +374,9 @@ tables:
       - {n: activate_cnt_7d, cn: 近 7 日激活量（聚合）, type: bigint, time_semantics: rolling}
       - {n: attrib_rate_1d, cn: 当日归因率, type: "decimal(18,4)"}
       - {n: attrib_rate_7d, cn: 近 7 日归因率, type: "decimal(18,4)", time_semantics: rolling}
+      # 2026-12-16 人工审核（C3 疑点）确认新增：7 日付费笔数 + 付费渗透率 = pay_cnt_7d ÷ activate_cnt_7d
+      - {n: pay_cnt_7d, cn: 近 7 日付费笔数（聚合）, type: bigint, time_semantics: rolling}
+      - {n: pay_rate_7d, cn: 近 7 日付费渗透率, type: "decimal(18,4)", time_semantics: rolling}
 
   - name: adm_policy_settle_ds
     cn: 政策结算汇总（政策 × 行业 × 结算周期）

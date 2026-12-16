@@ -249,6 +249,17 @@ metrics:
     cross_table: true
     join_hint: attrib_1d.principle_id+group_id+ad_id+dt = buy_convert_1d 同键
 
+  - name: pay_rate_7d
+    # 2026-12-16 人工审核（C3 疑点）确认：新增指标 = 7 日付费笔数 ÷ 7 日激活笔数，落列同名。
+    cn: 付费渗透率
+    level: P1
+    family: ratio
+    table: adm_buy_attrib_summary_ds
+    grains: [ad_pos, principle, industry]
+    expr: pay_cnt_7d / activate_cnt_7d
+    aliases: [7日付费渗透率]
+    data_source: synthetic
+
   - name: revisit_uv
     cn: 复访用户数
     level: P1

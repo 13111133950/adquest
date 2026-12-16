@@ -104,7 +104,7 @@ def main() -> int:
     # 对外只报**能查的** 20 张：22 张物理表里 2 张整表不暴露（个人标签 / 算法特征）
     chk("A /health 表数 20（可查）", b.get("tables") == 20, str(b.get("tables")))
     chk("A /health 另报物理表总数 22", b.get("tables_total") == 22, str(b.get("tables_total")))
-    chk("A /health 指标数 31", b.get("metrics") == 31, str(b.get("metrics")))
+    chk("A /health 指标数 32（2026-12-16 新增 pay_rate_7d）", b.get("metrics") == 32, str(b.get("metrics")))
     chk("A /health 说清检索模式", b.get("retrieval", {}).get("mode") in ("hybrid", "bm25-only"),
         str(b.get("retrieval")))
     if b.get("retrieval", {}).get("mode") == "bm25-only":

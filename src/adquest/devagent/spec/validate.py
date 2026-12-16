@@ -9,7 +9,7 @@
   1. 字段齐全且无多余字段（required / additionalProperties: false）
   2. 表名命名合规（mid_/adm_/dim_ 前缀 + _1d/_ds/_df 后缀）且与目标层一致
   3. 引用的上游表必须存在于 semantic/tables.yaml
-  4. 指标引用只允许 semantic/metrics.yaml 的 31 个名字；C 类新增指标必须标 new: true
+  4. 指标引用只允许 semantic/metrics.yaml 已收录的指标名；C 类新增指标须标 new: true 并同步语义层
   5. refresh_range 形状合法（full / last_n / range）且与任务集缺省规则一致
   6. restricted_columns 只能列真 real 的 restricted 列（PII 永不允许出现）
   7. 与 eval/tasks.yaml 对照：task_id 存在、raw 原文一致、目标表 / 粒度 / 回刷一致
@@ -215,7 +215,7 @@ def validate_spec(spec, *, sem: dict | None = None, tasks: dict | None = None) -
                         errs.append(f"metrics[{i}]：{name} 已存在于 metrics.yaml，不应标 new: true")
                     new_metric_names.add(name)
                 elif name not in sem["metrics"]:
-                    errs.append(f"metrics[{i}]：指标 {name!r} 不在 semantic/metrics.yaml 的 31 个指标里")
+                    errs.append(f"metrics[{i}]：指标 {name!r} 不在 semantic/metrics.yaml 已收录指标里")
                 if "window" in m and not _is_nonempty_str(m.get("window")):
                     errs.append(f"metrics[{i}].window 必须是非空字符串")
                 if "new" in m and not isinstance(m.get("new"), bool):

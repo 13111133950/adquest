@@ -196,9 +196,21 @@ def _restricted_columns(entry: dict, sem: dict) -> list[str]:
 # --------------------------------------------------------------------------- #
 # build 构建计划（阶段 3 扩展：B 类多源 / 窗口 / 比率派生）
 # --------------------------------------------------------------------------- #
-# 只有 B 类部分形态用显式构建计划（B1/B2/B3/B5）；B4（跨 attrib_window pivot）与
-# C 类（改口径 / 新指标 / 自回刷）暂不覆盖，Developer 会显式抛 DeveloperError，不猜。
+# 显式构建计划：B 类部分形态（B1/B2/B3/B5）+ A2（2026-12-16 审核裁决）；
+# B4（跨 attrib_window pivot）与 C 类（改口径 / 新指标 / 自回刷）暂不覆盖，Developer 会显式抛
+# DeveloperError，不猜。
 _BUILD_PLANS: dict[str, dict] = {
+    "A2": {
+        # 2026-12-16 人工审核裁决：show_uv 不可加、源表最细到 game，ad_pos 粒度无法真去重
+        # → 不落列、不硬加；曝光列按源表实列 media_expo_cnt 显式列出（不再引用买量侧指标 ad_expo_cnt）
+        "sources": [("s1", "mid_media_monetize_1d")],
+        "day_columns": [("media_expo_cnt", "s1", "media_expo_cnt"),
+                        ("ad_show_cnt", "s1", "ad_show_cnt"),
+                        ("media_revenue", "s1", "media_revenue")],
+        "windows": [],
+        "ratios": [],
+        "outputs": ["ad_pos_id", "dt", "media_expo_cnt", "ad_show_cnt", "media_revenue"],
+    },
     "B1": {
         "sources": [("s1", "mid_media_monetize_1d")],
         "day_columns": [("media_revenue", "s1", "media_revenue")],
@@ -316,6 +328,71 @@ def _build_output_columns(entry: dict, sem: dict, build: dict) -> list[dict]:
     return out
 
 
+# --------------------------------------------------------------------------- #
+# 2026-12-16 人工审核裁决（14 份 spec 人工确认表 → 10 条疑点逐条拍板）
+# --------------------------------------------------------------------------- #
+# 只把经人确认的修订显式登记下来（不再靠自动抽取猜）；逐条结论见 docs/stage-log.md。
+_AUDIT_METRICS: dict[str, list[dict]] = {
+    # A2：ad_expo_cnt 是买量侧指标（mid_buy_convert_1d），与变现侧源表列 media_expo_cnt
+    #     不是同一口径 → 去掉；show_uv 不落列（见 _BUILD_PLANS["A2"]）。
+    "A2": [{"name": "ad_show_cnt"}, {"name": "media_revenue"}],
+    # A3：按原需求 7 项（消耗 / 曝光 / 点击 / 激活 / 变现收入 / 新增 / 复访）与验收对齐，去 ltv_total。
+    "A3": [{"name": "ad_cost"}, {"name": "ad_expo_cnt"}, {"name": "ad_clk_cnt"},
+           {"name": "activate_cnt"}, {"name": "media_revenue"}, {"name": "new_uv"},
+           {"name": "revisit_uv"}],
+    # A4：补语义层 LTV 指标引用（ltv_total = ltv_iaa + ltv_iap，按归因窗口）。
+    "A4": [{"name": "ltv_iaa"}, {"name": "ltv_iap"}, {"name": "ltv_total"}],
+    # B1：清掉 note 举例被误收的 ad_cost[1d]（build 只产 media_revenue_*）。
+    "B1": [{"name": "media_revenue"}],
+}
+_AUDIT_OUTPUT_NAMES: dict[str, list[str]] = {
+    "A3": ["industry_id", "dt", "ad_cost", "ad_expo_cnt", "ad_clk_cnt", "activate_cnt",
+           "media_revenue", "new_uv", "revisit_uv"],
+    # A4：按 attrib_window 行式（每窗口一行）；去掉 game_type（仅合并分侧条件）与原始列 ltv_amt。
+    "A4": ["game_id", "attrib_window", "dt", "ltv_total", "pay_uv"],
+    # A5：去掉 settle_id（否则一个周期多张结算单时主键 (policy_id, settle_cycle, dt) 不唯一）。
+    "A5": ["policy_id", "settle_cycle", "dt", "payout_cnt"],
+    # C1：补全 7d / 30d 合计 LTV 列（roi_w = ltv_total_w ÷ ad_cost_1d），换掉无窗口的 ltv_total。
+    "C1": ["principle_id", "dt", "ad_cost_1d", "ltv_total_7d", "ltv_total_30d", "roi_7d", "roi_30d"],
+    # C2：验收要 attrib_rate，补列。
+    "C2": ["industry_id", "ad_pos_id", "principle_id", "dt",
+           "attrib_activate_cnt", "activate_cnt", "attrib_rate"],
+    # C3：新指标 pay_rate_7d 落列（与 semantic/metrics.yaml + tables.yaml 同步）。
+    "C3": ["industry_id", "ad_pos_id", "principle_id", "dt", "activate_cnt_7d", "pay_rate_7d"],
+    # C4：补 roi_7d / roi_30d 列。
+    "C4": ["principle_id", "dt", "roi_7d", "roi_30d"],
+}
+# 语义层表里没有实体列的名字（比率派生列）：显式给类型与中文名，不猜。
+_AUDIT_COL_META: dict[str, tuple[str, str]] = {
+    "attrib_rate": ("decimal(18,4)", "归因率"),
+    "pay_rate_7d": ("decimal(18,4)", "近 7 日付费渗透率"),
+    "ltv_total_7d": ("decimal(18,2)", "合计 LTV（7d 窗口）"),
+    "ltv_total_30d": ("decimal(18,2)", "合计 LTV（30d 窗口）"),
+    "ltv_total": ("decimal(18,2)", "合计 LTV"),
+    "roi_7d": ("decimal(18,4)", "ROI（7d 归因窗口）"),
+    "roi_30d": ("decimal(18,4)", "ROI（30d 归因窗口）"),
+}
+
+
+def _audit_oc(name: str, sem: dict) -> dict:
+    if name in _AUDIT_COL_META:
+        typ, cn = _AUDIT_COL_META[name]
+    else:
+        typ = sem["field_type"].get(name) or "string"
+        cn = sem["field_cn"].get(name) or name
+    return {"name": name, "type": typ, "cn": cn}
+
+
+def _apply_audit_decisions(spec: dict, sem: dict) -> dict:
+    """把 2026-12-16 人工审核裁决写进 spec（幂等，draft 每次重算同一结果）。"""
+    tid = spec["task_id"]
+    if tid in _AUDIT_METRICS:
+        spec["metrics"] = copy.deepcopy(_AUDIT_METRICS[tid])
+    if tid in _AUDIT_OUTPUT_NAMES:
+        spec["output_columns"] = [_audit_oc(n, sem) for n in _AUDIT_OUTPUT_NAMES[tid]]
+    return spec
+
+
 def draft_spec(entry: dict, sem: dict | None = None) -> dict:
     """单条任务 → 规格草案（不冻结）。非单表任务抛 SpecError。"""
     if not is_spec_task(entry):
@@ -345,7 +422,7 @@ def draft_spec(entry: dict, sem: dict | None = None) -> dict:
     restricted = _restricted_columns(entry, sem)
     if restricted:
         spec["restricted_columns"] = restricted
-    return spec
+    return _apply_audit_decisions(spec, sem)
 
 
 def route_negative(entry: dict) -> dict:
@@ -392,10 +469,18 @@ def assert_valid(spec: dict) -> None:
 
 
 def freeze(spec: dict, out_dir: Path | str, *, confirm: bool = False,
-           frozen_at: str | None = None) -> dict:
-    """人工确认后冻结：写 <task_id>.json + manifest.json（sha256）。未确认直接拒绝。"""
+           frozen_at: str | None = None, confirmed_by: str = "owner",
+           confirmed_at: str | None = None) -> dict:
+    """人工确认后冻结：写 <task_id>.json + manifest.json（sha256 + 确认人 / 时间）。
+
+    - 未确认（confirm=False）直接拒绝；确认人缺省 ``owner``（唯一真人账号）；
+    - 已冻结的 spec 被改后重新冻结：换新指纹，旧指纹进 ``history``（留档，不静默丢）；
+    - 阶段 7 把 ``confirmed_by / confirmed_at`` 固化成审批校验（没有确认记录不许下游读）。
+    """
     if not confirm:
         raise SpecError("规格冻结需人工确认：传 confirm=True（CLI 用 --confirm）")
+    if not str(confirmed_by or "").strip():
+        raise SpecError("冻结必须记确认人：confirmed_by 不能为空")
     assert_valid(spec)
     out = Path(out_dir)
     out.mkdir(parents=True, exist_ok=True)
@@ -403,15 +488,29 @@ def freeze(spec: dict, out_dir: Path | str, *, confirm: bool = False,
     data = canonical_bytes(spec)
     path = out / f"{tid}.json"
     path.write_bytes(data)
+    now = frozen_at or datetime.now().astimezone().isoformat(timespec="seconds")
+    sha = hashlib.sha256(data).hexdigest()
     rec = {
         "file": path.name,
-        "sha256": hashlib.sha256(data).hexdigest(),
-        "frozen_at": frozen_at or datetime.now().astimezone().isoformat(timespec="seconds"),
+        "sha256": sha,
+        "frozen_at": now,
         "schema_version": SCHEMA_VERSION,
+        "confirmed_by": str(confirmed_by).strip(),
+        "confirmed_at": confirmed_at or now,
     }
     manifest = _load_manifest(out)
     manifest.setdefault("schema_version", SCHEMA_VERSION)
-    manifest.setdefault("entries", {})[tid] = rec
+    entries = manifest.setdefault("entries", {})
+    prev = entries.get(tid) or {}
+    hist = list(prev.get("history") or [])
+    if prev.get("sha256") and prev["sha256"] != sha:
+        old = {k: prev[k] for k in ("file", "sha256", "frozen_at", "schema_version",
+                                    "confirmed_by", "confirmed_at") if k in prev}
+        old["superseded_at"] = now
+        hist.append(old)
+    if hist:
+        rec["history"] = hist
+    entries[tid] = rec
     _manifest_path(out).write_text(json.dumps(manifest, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     return rec
 
@@ -461,6 +560,7 @@ def main(argv=None) -> int:
     ap.add_argument("--draft", action="store_true", help="生成全部单表任务的 spec 草案并校验")
     ap.add_argument("--freeze", action="store_true", help="校验并冻结（必须同时 --confirm）")
     ap.add_argument("--confirm", action="store_true", help="人工确认冻结（缺省拒绝）")
+    ap.add_argument("--confirmed-by", default="owner", help="确认人（默认 owner，写入 manifest）")
     args = ap.parse_args(argv)
 
     entries = load_tasks()
@@ -486,7 +586,7 @@ def main(argv=None) -> int:
 
     try:
         for spec in drafts:
-            rec = freeze(spec, out, confirm=args.confirm)
+            rec = freeze(spec, out, confirm=args.confirm, confirmed_by=args.confirmed_by)
             print(f"冻结 {spec['task_id']}  sha256={rec['sha256'][:12]}…")
     except SpecError as exc:
         print(f"FAIL {exc}")

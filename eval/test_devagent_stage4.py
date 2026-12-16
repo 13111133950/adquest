@@ -122,9 +122,13 @@ def main() -> int:
             all(f["status"] == "covered" for f in docs["B3"]["fixed_criteria"]))
         chk("B4（未覆盖形态）仍如实标 manual 固定判据（不假装自动验证）",
             any(f["status"] == "manual" for f in docs["B4"]["fixed_criteria"]))
-        chk("A2 含不可加列 show_uv → 不生成 metric_sum.show_uv（不硬加 UV）",
-            "metric_sum.show_uv" not in {c["id"] for c in docs["A2"]["cases"]}
-            and "metric_sum" not in " ".join(c["id"] for c in docs["A2"]["cases"]))
+        a2_ids = {c["id"] for c in docs["A2"]["cases"]}
+        chk("A2（审核后 build 计划）不落 show_uv、不硬加 UV；三列度量复算且判据全 covered",
+            "metric_sum.show_uv" not in a2_ids
+            and {"metric_sum.media_expo_cnt", "metric_sum.ad_show_cnt",
+                 "metric_sum.media_revenue"} <= a2_ids
+            and all(f["status"] == "covered" for f in docs["A2"]["fixed_criteria"]),
+            str(sorted(a2_ids)))
         chk("C5 = process_guard（loader / naming / 反向自测 3 条）",
             docs["C5"]["kind"] == "process_guard"
             and {c["id"] for c in docs["C5"]["cases"]}

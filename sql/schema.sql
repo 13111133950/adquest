@@ -235,7 +235,9 @@ CREATE OR REPLACE TABLE adadm.adm_buy_attrib_summary_ds (
     activate_cnt_1d BIGINT,
     activate_cnt_7d BIGINT,
     attrib_rate_1d  DECIMAL(18,4),
-    attrib_rate_7d  DECIMAL(18,4)
+    attrib_rate_7d  DECIMAL(18,4),
+    pay_cnt_7d      BIGINT,
+    pay_rate_7d     DECIMAL(18,4)
 );
 
 CREATE OR REPLACE TABLE adadm.adm_policy_settle_ds (

@@ -149,8 +149,8 @@ uv run python eval/schema_recall.py --backend hybrid
 ```
 adquest/
 ├── semantic/               # 【源】语义层：表 / 字段 / 指标 / 权限 / 枚举
-│   ├── tables.yaml         #   22 表 184 字段，含 granularity、exposure、enum
-│   ├── metrics.yaml        #   31 指标，含 expr、family、windows、aliases、formal
+│   ├── tables.yaml         #   22 表 186 字段，含 granularity、exposure、enum
+│   ├── metrics.yaml        #   32 指标，含 expr、family、windows、aliases、formal
 │   └── loader.py           #   强一致校验 + 产出 build/schema.json
 ├── sql/                    # 【源 + 产物】DDL 与方言纪律
 │   ├── schema.sql          #   DuckDB DDL（手写源）

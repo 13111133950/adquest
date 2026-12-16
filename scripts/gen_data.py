@@ -306,15 +306,20 @@ for p in PRINCIPLES:
     pos = AD_POS[int(p["principle_id"][1:]) % len(AD_POS)]
     series_cost = [cost_by_principle[p["principle_id"]][d] for d in DATES]
     series_act = [int(c / 40) for c in series_cost]
+    # 不消耗 rng：避免改变后面表的数据序列（2026-12-16 新增 C3 的 pay_rate_7d）
+    pay_ratio = 0.05 + (int(p["principle_id"][1:]) % 6) * 0.01
     for i, dt in enumerate(DATES):
         c1, c7 = series_cost[i], sum(series_cost[max(0, i - 6):i + 1])
         c30 = sum(series_cost[max(0, i - 29):i + 1])
         a1, a7 = series_act[i], sum(series_act[max(0, i - 6):i + 1])
+        pay7 = int(round(a7 * pay_ratio))
         bas_rows.append([dt, p["industry_id"], pos["ad_pos_id"], p["principle_id"], fmt(c1), fmt(c7), fmt(c30),
-                         a1, a7, round(rng.uniform(0.55, 0.95), 4), round(rng.uniform(0.55, 0.95), 4)])
+                         a1, a7, round(rng.uniform(0.55, 0.95), 4), round(rng.uniform(0.55, 0.95), 4),
+                         pay7, round(pay7 / a7, 4) if a7 else 0.0])
 write("adm_buy_attrib_summary_ds",
       ["dt", "industry_id", "ad_pos_id", "principle_id", "ad_cost_1d", "ad_cost_7d", "ad_cost_30d",
-       "activate_cnt_1d", "activate_cnt_7d", "attrib_rate_1d", "attrib_rate_7d"], bas_rows)
+       "activate_cnt_1d", "activate_cnt_7d", "attrib_rate_1d", "attrib_rate_7d",
+       "pay_cnt_7d", "pay_rate_7d"], bas_rows)
 
 # ---------------- 中间层：行业分析大宽表 ----------------
 gw_rows = []

@@ -250,7 +250,9 @@ CREATE TABLE IF NOT EXISTS adadm.adm_buy_attrib_summary_ds (
     activate_cnt_1d bigint,
     activate_cnt_7d bigint,
     attrib_rate_1d  decimal(18,4),
-    attrib_rate_7d  decimal(18,4)
+    attrib_rate_7d  decimal(18,4),
+    pay_cnt_7d      bigint,
+    pay_rate_7d     decimal(18,4)
 )
 PARTITIONED BY (dt string)
 STORED AS PARQUET
