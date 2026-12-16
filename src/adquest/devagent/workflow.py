@@ -2,16 +2,16 @@
 # -*- coding: utf-8 -*-
 """阶段 8.5：交互式研发工作台（逐环执行 + 人工审批）。
 
-与 batch.run_multi_agent_once 的「从冻结规格一次跑完闭环」不同，这里把链路拆成
+与 batch.run_multi_agent_once 的「从冻结DDL一次跑完闭环」不同，这里把链路拆成
 可单步推进的会话：每步只执行一环，人工检查后再点下一步，并在三个位置停下等审批：
 
     ① Router 路由分诊         —— 规则确定性分诊：develop / clarify / refuse / human /
                                    project2 / explore / ticket；非 develop 直接出口结束
-    ② Analyst 起草规格        —— 只在 14 条已注册单表任务上起草 spec.json（自由文本给出候选题）
+    ② Analyst 起草DDL        —— 只在 14 条已注册单表任务上起草 spec.json（自由文本给出候选题）
     【人工审批 1：确认冻结】   —— 可按自然语言说明让 Analyst 重起草（redraft_spec：换任务 / 输出列增删 /
                                    指标增删 / 追加验收，仍不冻结）；可编辑 spec 后确认（写 manifest：
                                    confirmed_by / confirmed_at / sha256，并生成 tests.yaml）；或驳回终止
-    ③ Developer               —— 读冻结规格（校验审批记录与 sha256）→ DDL + 装载 SQL → 沙箱建表
+    ③ Developer               —— 读冻结DDL（校验审批记录与 sha256）→ DDL + 装载 SQL → 沙箱建表
     ④ Tester                  —— 独立沙箱重放 + tests.yaml 全量用例 → report.json
     ⑤ Reviewer                —— 七类确定性规则 → verdict.json
     通过 →【人工审批 2：终审放行】→ done；或人工转人工终止
@@ -19,15 +19,20 @@
            重生成（最多 MAX_REPAIRS 次），用完即转人工
 
 状态机（session["stage"]）：
-    new → routed_develop → spec_draft → await_developer → await_tester → await_reviewer
+    new → routed_develop → spec_draft → await_developer → await_developer_confirm
+        → await_tester → await_tester_confirm → await_reviewer → await_reviewer_confirm
         → await_final_approval → done
+    人工确认卡点（8.10）：① 审批① 冻结 DDL；③ Developer 生成后停在 await_developer_confirm
+        （可手工修改 DDL / 加工口径（LOAD SQL）→ 确认）；④ Tester 跑完停在 await_tester_confirm
+        （确认测试结果）；⑤ Reviewer 跑完停在 await_reviewer_confirm（确认审阅结果）；
+        任意非终态可 step_back 返回上一步（清掉下游产物，不丢上游）。
     分支：exit（Router 出口）/ spec_rejected（审批 1 驳回）/ await_repair_decision
         → （同意）await_developer（attempt+1）
         → （拒绝或用尽修复次数）human_required
 
 所有产物落 runs/console/<sid>/（session.json / trace.jsonl / specs/ / tests/ /
 attempts/a<n>/{ddl,load}.sql + tester_report.json + verdict.json / sandboxes/），
-不写 build/devagent/ 下的冻结规格与结果卡。
+不写 build/devagent/ 下的冻结DDL与结果卡。
 """
 
 from __future__ import annotations
@@ -35,6 +40,7 @@ from __future__ import annotations
 import copy
 import hashlib
 import json
+import os
 import re
 import shutil
 import threading
@@ -43,6 +49,8 @@ import uuid
 from datetime import datetime
 from difflib import SequenceMatcher
 from pathlib import Path
+
+import duckdb
 
 import yaml
 
@@ -53,6 +61,7 @@ from .spec import analyst, new_demand, validate as spec_validate
 CONSOLE_DIR = RUNS / "console"
 MAX_REPAIRS = 2
 SCHEMA = "devagent.console.session/v1"
+DEFAULT_OPERATOR = "数据研发工程师"   # 工作台身份固定：提交与审批均为数据研发工程师，不再逐处索要姓名
 
 _SID_RE = re.compile(r"^[A-Za-z0-9_-]{4,64}$")
 _GLOCK = threading.RLock()
@@ -60,11 +69,24 @@ _LOCKS: dict[str, threading.RLock] = {}
 
 TERMINAL_STATUS = ("exited", "done", "human_required", "rejected")
 
+# 返回上一步：确定性前驱映射（分支阶段 await_repair_decision 动态判定）
+BACK_MAP = {
+    "routed_develop": "new",
+    "spec_draft": "routed_develop",
+    "await_developer": "spec_draft",
+    "await_developer_confirm": "await_developer",
+    "await_tester": "await_developer_confirm",
+    "await_tester_confirm": "await_tester",
+    "await_reviewer": "await_tester_confirm",
+    "await_reviewer_confirm": "await_reviewer",
+    "await_final_approval": "await_reviewer_confirm",
+}
+
 
 class WorkflowError(Exception):
     """工作台会话操作错误。
 
-    code：bad_request（入参/规格不合规）、not_found（会话不存在）、stage（当前阶段不允许该操作）。
+    code：bad_request（入参/DDL不合规）、not_found（会话不存在）、stage（当前阶段不允许该操作）。
     """
 
     def __init__(self, message: str, code: str = "bad_request"):
@@ -169,6 +191,20 @@ def _truncate_sandbox_dbs(d: Path) -> None:
                 pass
 
 
+def _back_target(session: dict, d: Path) -> str | None:
+    """返回上一步的目标阶段；终态返回 None。"""
+    stage = session.get("stage")
+    if stage in BACK_MAP:
+        return BACK_MAP[stage]
+    if stage == "await_repair_decision":
+        att = int(session.get("attempt") or 0)
+        vd = _read_json(d / "attempts" / f"a{att}" / "verdict.json")
+        if isinstance(vd, dict) and vd.get("verdict") == "reject":
+            return "await_reviewer_confirm"
+        return "await_developer"
+    return None
+
+
 # --------------------------------------------------------------------------- #
 # 任务目录 / 自由文本候选匹配
 # --------------------------------------------------------------------------- #
@@ -267,6 +303,9 @@ def _detail(session: dict, d: Path) -> dict:
         if p.exists():
             artifacts[key] = p.read_text(encoding="utf-8")
     out["artifacts"] = artifacts
+    bt = _back_target(session, d)
+    out["can_back"] = bt is not None
+    out["back_to"] = bt
     try:
         out["ddl_preview"] = ddl_preview(session.get("spec")) if session.get("spec") else None
     except Exception:  # noqa: BLE001
@@ -293,32 +332,86 @@ def _detail(session: dict, d: Path) -> dict:
     return out
 
 
+def _hive_type(t: str) -> str:
+    """语义层 / DuckDB 类型 → HiveSQL 类型（审批① DDL 预览用）。"""
+    t = (t or "").strip().lower()
+    if t.startswith("decimal") or t.startswith("numeric"):
+        m = re.match(r"(?:decimal|numeric)\((\d+)\s*,\s*(\d+)\)", t)
+        return f"DECIMAL({m.group(1)},{m.group(2)})" if m else "DECIMAL(18,2)"
+    if t in ("bigint", "int8", "long"):
+        return "BIGINT"
+    if t in ("int", "integer", "int4"):
+        return "INT"
+    if t in ("double", "float8", "float", "real"):
+        return "DOUBLE"
+    return "STRING"
+
+
+def _sql_comment(v) -> str:
+    return str(v or "").replace("'", "''").replace("\n", " ").strip()
+
+
 def _source_ddl(sem: dict, name: str) -> str:
-    """源表 DDL（来自语义层 tables.yaml：字段 / 类型 / 中文名 / 暴露级别），供审批① 对照确认。"""
+    """源表 DDL（HiveSQL 口径：分区字段 + 字段 COMMENT + 暴露级别标注），供审批① 对照确认。"""
     tab = (sem.get("tables") or {}).get(name)
     if not tab:
         return f"-- 源表 {name} 不在语义层"
     lines = [f"-- 源表 adadm.{name} · {tab.get('cn', '')}（刷新：{tab.get('refresh', '—')}）"]
-    lines.append(f"CREATE TABLE adadm.{name} (")
+    lines.append(f"CREATE TABLE IF NOT EXISTS adadm.{name} (")
     cols = tab.get("columns") or []
-    for i, c in enumerate(cols):
-        tail = "," if i < len(cols) - 1 else ""
+    normal = [c for c in cols if c["n"] != "dt"]
+    part = [c for c in cols if c["n"] == "dt"]
+    body = []
+    for c in normal:
         exp = c.get("exposure", "query")
-        tag = "" if exp == "query" else f"  [{exp}]"
-        lines.append(f"  {c['n']} {c.get('type', 'string')}{tail}  -- {c.get('cn', '')}{tag}")
-    lines.append(");")
+        tag = "" if exp == "query" else f" [{exp}]"
+        body.append(f"  {c['n']} {_hive_type(c.get('type', 'string'))} "
+                    f"COMMENT '{_sql_comment((c.get('cn', '') or '') + tag)}'")
+    lines.append(",\n".join(body) if body else "  -- （仅分区字段）")
+    lines.append(f") COMMENT '{_sql_comment(tab.get('cn', ''))}'")
+    if part:
+        lines.append(f"PARTITIONED BY (dt STRING COMMENT "
+                     f"'{_sql_comment(part[0].get('cn') or '分区日期')}（yyyyMMdd）')")
+    lines.append("STORED AS PARQUET;")
     return "\n".join(lines)
 
 
-def ddl_preview(spec: dict | None, *, sem: dict | None = None) -> dict:
-    """规格 → 目标表建表 DDL 预览（与 Developer 实际生成一致，只生成不执行）+ 源表结构。
+def _hive_target_ddl(plan: dict, spec: dict, sem: dict) -> str:
+    """目标表 HiveSQL 建表口径：dt 单列为分区字段，其余每个字段带 COMMENT，并带表 COMMENT。"""
+    target = plan["target"]
+    grain = (spec.get("target") or {}).get("grain") or ""
+    tab_meta = (sem.get("tables") or {}).get(target) or {}
+    tcn = tab_meta.get("cn") or f"{plan.get('layer', 'mid')} 层汇总表（粒度：{grain}）"
+    cols = plan["columns"]
+    normal = [c for c in cols if c["name"] != "dt"]
+    dt_col = next((c for c in cols if c["name"] == "dt"), None)
+    has_dt = dt_col is not None or "dt" in (plan.get("grain_keys") or [])
+    lines = [
+        f"-- 目标表 adadm.{target} · {tcn}（分区表：dt）",
+        f"CREATE TABLE IF NOT EXISTS adadm.{target} (",
+    ]
+    body = [f"  {c['name']} {_hive_type(c['type'])} COMMENT '{_sql_comment(c.get('cn') or c['name'])}'"
+            for c in normal]
+    lines.append(",\n".join(body) if body else "  -- （仅分区字段）")
+    lines.append(f") COMMENT '{_sql_comment(tcn)}'")
+    if has_dt:
+        dt_cn = _sql_comment((dt_col or {}).get("cn") or "分区日期")
+        lines.append(f"PARTITIONED BY (dt STRING COMMENT '{dt_cn}（yyyyMMdd）')")
+    lines.append("STORED AS PARQUET;")
+    return "\n".join(lines) + "\n"
 
-    规格编辑后实时调用（不落盘）；校验不过 / 计划推不出时 ok=False 并带原因。
+
+def ddl_preview(spec: dict | None, *, sem: dict | None = None) -> dict:
+    """DDL → 目标表建表 DDL 预览（HiveSQL 口径：分区字段 + 字段 COMMENT）+ 源表结构。
+
+    ``target_ddl`` 为审批① 展示的 HiveSQL 建表口径；``sandbox_ddl`` 为 Developer 在 DuckDB
+    沙箱实际执行的 DDL（留档对照）。只生成不执行；DDL编辑后实时调用（不落盘）；
+    校验不过 / 计划推不出时 ok=False 并带原因。
     """
     spec = spec if isinstance(spec, dict) else {}
     sem = sem or spec_validate.load_semantics()
     out = {
-        "ok": False, "error": "", "target_ddl": "", "columns": [],
+        "ok": False, "error": "", "target_ddl": "", "sandbox_ddl": "", "columns": [],
         "target_table": (spec.get("target") or {}).get("table") or "",
         "source_ddl": [{"table": t, "ddl": _source_ddl(sem, str(t))}
                        for t in (spec.get("source_tables") or [])],
@@ -326,7 +419,8 @@ def ddl_preview(spec: dict | None, *, sem: dict | None = None) -> dict:
     try:
         analyst.assert_valid(spec)
         plan = developer.plan_build(spec, sem)
-        out["target_ddl"] = developer.build_ddl(plan)
+        out["sandbox_ddl"] = developer.build_ddl(plan)
+        out["target_ddl"] = _hive_target_ddl(plan, spec, sem)
         out["columns"] = [{"name": c["name"], "type": c["type"],
                            "agg": c.get("agg") or "", "cn": c.get("cn", "")}
                           for c in plan["columns"]]
@@ -334,6 +428,335 @@ def ddl_preview(spec: dict | None, *, sem: dict | None = None) -> dict:
     except Exception as exc:  # noqa: BLE001
         out["error"] = str(exc)
     return out
+
+
+# --------------------------------------------------------------------------- #
+# 审批①：DDL 手工修改 → 反向同步 spec JSON（阶段 8.11）
+# --------------------------------------------------------------------------- #
+_DDL_COL_RE = re.compile(
+    r"^([A-Za-z_][A-Za-z0-9_]*)\s+([A-Za-z]+(?:\s*\(\s*\d+\s*(?:,\s*\d+\s*)?\))?)"
+    r"\s*(?:COMMENT\s+'((?:[^']|'')*)')?$", re.I)
+_DDL_TYPES_SUPPORTED = {"STRING", "BIGINT", "INT", "DOUBLE"}
+
+
+def _parse_hive_ddl(ddl: str) -> dict:
+    """解析审批① 展示形式的 HiveSQL 建表 DDL（列名 / 类型 / COMMENT / 分区 dt / 表名）。"""
+    raw = str(ddl or "").replace("\r\n", "\n")
+    text = "\n".join(line for line in raw.splitlines() if not line.strip().startswith("--"))
+    m = re.search(r"CREATE\s+TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?(?:adadm\.)?"
+                  r"([A-Za-z_][A-Za-z0-9_]*)", text, re.I)
+    if not m:
+        raise WorkflowError("DDL 解析失败：缺少 CREATE TABLE <目标表> 语句")
+    table = m.group(1)
+    start = text.find("(", m.end())
+    if start < 0:
+        raise WorkflowError("DDL 解析失败：缺少字段列表 ( ... )")
+    depth, end = 0, -1
+    for i in range(start, len(text)):
+        ch = text[i]
+        if ch == "(":
+            depth += 1
+        elif ch == ")":
+            depth -= 1
+            if depth == 0:
+                end = i
+                break
+    if end < 0:
+        raise WorkflowError("DDL 解析失败：字段列表括号不匹配")
+    body = text[start + 1:end]
+    parts: list[str] = []
+    buf: list[str] = []
+    depth = 0
+    in_str = False
+    i = 0
+    while i < len(body):
+        ch = body[i]
+        if in_str:
+            buf.append(ch)
+            if ch == "'":
+                if i + 1 < len(body) and body[i + 1] == "'":
+                    buf.append("'")
+                    i += 2
+                    continue
+                in_str = False
+        elif ch == "'":
+            in_str = True
+            buf.append(ch)
+        elif ch == "(":
+            depth += 1
+            buf.append(ch)
+        elif ch == ")":
+            depth -= 1
+            buf.append(ch)
+        elif ch == "," and depth == 0:
+            parts.append("".join(buf).strip())
+            buf = []
+        else:
+            buf.append(ch)
+        i += 1
+    tail = "".join(buf).strip()
+    if tail:
+        parts.append(tail)
+    cols: list[dict] = []
+    seen: set[str] = set()
+    for part in parts:
+        part = " ".join(part.split())
+        if not part:
+            continue
+        pm = _DDL_COL_RE.match(part)
+        if not pm:
+            raise WorkflowError(
+                f"DDL 解析失败：无法识别字段定义 {part!r}（应形如 `col STRING COMMENT '中文名'`）")
+        name = pm.group(1)
+        typ = pm.group(2).upper().replace(" ", "")
+        cmt = (pm.group(3) or "").replace("''", "'").strip()
+        base = typ.split("(")[0]
+        if base not in _DDL_TYPES_SUPPORTED and base != "DECIMAL":
+            raise WorkflowError(
+                f"DDL 字段 {name} 类型不支持：{typ}（仅支持 STRING / BIGINT / INT / DOUBLE / DECIMAL(p,s)）")
+        if name in seen:
+            raise WorkflowError(f"DDL 字段名重复：{name}")
+        seen.add(name)
+        cols.append({"name": name, "type": typ, "comment": cmt})
+    if not cols:
+        raise WorkflowError("DDL 解析失败：字段列表为空")
+    has_part = bool(re.search(r"PARTITIONED\s+BY", text, re.I))
+    pm = re.search(r"PARTITIONED\s+BY\s*\(\s*dt\s+STRING(?:\s+COMMENT\s+'((?:[^']|'')*)')?\s*\)",
+                   text, re.I)
+    if has_part and not pm:
+        raise WorkflowError("DDL 分区定义无法识别：仅支持 PARTITIONED BY (dt STRING COMMENT '...')")
+    dt_cmt = (pm.group(1) or "").replace("''", "'").strip() if pm else ""
+    return {"table": table, "columns": cols, "partition_dt": has_part, "dt_comment": dt_cmt}
+
+
+def _hive_to_spec_type(typ: str) -> str:
+    t = typ.strip()
+    base = t.split("(")[0].upper()
+    if base == "DECIMAL":
+        return "decimal" + t[len("DECIMAL"):].lower()
+    return base.lower()
+
+
+def _ddl_rename_in_build(build: dict, ren: dict[str, str]) -> None:
+    """build 计划里引用被改名列表的字段同步改名（day / window / ratio / add / joins / output_columns）。"""
+    if not ren:
+        return
+    for d in build.get("day_columns") or []:
+        if isinstance(d, dict) and d.get("name") in ren:
+            d["name"] = ren[d["name"]]
+    for w in build.get("window_columns") or []:
+        if not isinstance(w, dict):
+            continue
+        if w.get("name") in ren:
+            w["name"] = ren[w["name"]]
+        if w.get("base") in ren:
+            w["base"] = ren[w["base"]]
+    for r in build.get("ratio_columns") or []:
+        if not isinstance(r, dict):
+            continue
+        for k in ("name", "num", "den"):
+            if r.get(k) in ren:
+                r[k] = ren[r[k]]
+    for a in build.get("add_columns") or []:
+        if not isinstance(a, dict):
+            continue
+        if a.get("name") in ren:
+            a["name"] = ren[a["name"]]
+        if isinstance(a.get("terms"), list):
+            a["terms"] = [ren.get(x, x) for x in a["terms"]]
+    for j in build.get("joins") or []:
+        if isinstance(j, dict) and isinstance(j.get("columns"), list):
+            j["columns"] = [ren.get(x, x) for x in j["columns"]]
+    if isinstance(build.get("output_columns"), list):
+        build["output_columns"] = [ren.get(x, x) for x in build["output_columns"]]
+
+
+def _ddl_drop_in_build(build: dict, name: str, grain_keys: list[str]) -> None:
+    """build 计划里删除被 DDL 删掉的输出列；被其他派生列引用时拒绝。"""
+    if name in grain_keys:
+        raise WorkflowError(f"DDL 不能删除粒度键列：{name}")
+    refs: list[str] = []
+    for w in build.get("window_columns") or []:
+        if isinstance(w, dict) and (w.get("base") == name or w.get("name") == name):
+            refs.append(f"窗口列 {w.get('name')}")
+    for r in build.get("ratio_columns") or []:
+        if isinstance(r, dict) and name in (r.get("name"), r.get("num"), r.get("den")):
+            refs.append(f"比率列 {r.get('name')}")
+    for a in build.get("add_columns") or []:
+        if isinstance(a, dict) and (a.get("name") == name or name in (a.get("terms") or [])):
+            refs.append(f"加法列 {a.get('name')}")
+    if refs:
+        raise WorkflowError(
+            f"DDL 删除列「{name}」会影响 build 派生列（{'、'.join(refs)}），请先在 JSON 中调整 build")
+    build["day_columns"] = [d for d in (build.get("day_columns") or [])
+                            if not (isinstance(d, dict) and d.get("name") == name)]
+    for j in build.get("joins") or []:
+        if isinstance(j, dict) and isinstance(j.get("columns"), list):
+            j["columns"] = [x for x in j["columns"] if x != name]
+    if isinstance(build.get("output_columns"), list):
+        build["output_columns"] = [x for x in build["output_columns"] if x != name]
+
+
+def ddl_sync(spec: dict | None, ddl: str) -> dict:
+    """审批① 手工修改 DDL → 反向同步 spec JSON（不落盘；确认冻结时才生效）。
+
+    支持：改字段 COMMENT（→ output_columns.cn）/ 类型 / 列顺序、列重命名（同步 build 引用）、
+    删除未被依赖的列、按任务集允许的表名；新增列需在 JSON build 中声明口径（有 build 时拒绝自动加列）。
+    解析或校验不过抛 WorkflowError（bad_request），调用方保持原 JSON 不变。
+    """
+    if not isinstance(spec, dict):
+        raise WorkflowError("DDL 草案必须是 JSON 对象")
+    parsed = _parse_hive_ddl(ddl)
+    new = copy.deepcopy(spec)
+    changes: list[str] = []
+    target = new.get("target") if isinstance(new.get("target"), dict) else {}
+    old_table = str(target.get("table") or "")
+    if parsed["table"] != old_table:
+        table = parsed["table"]
+        if not spec_validate.TABLE_RE.match(table):
+            raise WorkflowError(f"DDL 表名命名不合规：{table}（应 (mid|adm|dim)_xxx_1d|_ds|_df）")
+        layer = table.split("_", 1)[0]
+        tid = str(new.get("task_id") or "")
+        entry = _entries().get(tid) if tid else None
+        if entry and entry.get("target_table") and entry["target_table"] != table:
+            raise WorkflowError(
+                f"已注册任务 {tid} 的目标表不可改（须与任务集一致：{entry['target_table']}）")
+        target["table"] = table
+        target["layer"] = layer
+        changes.append(f"目标表 {old_table} → {table}")
+
+    old_ocs = [c for c in (new.get("output_columns") or []) if isinstance(c, dict)]
+    old_names = [str(c.get("name") or "") for c in old_ocs]
+    old_map = {str(c.get("name")): c for c in old_ocs}
+    grain_keys = [x.strip() for x in re.split(
+        r"\s*×\s*|\s+[xX]\s+", str(target.get("grain") or "")) if x.strip()]
+
+    # 组装 DDL 输出列（普通列顺序 + dt 分区列回到原位置，保持 spec 输出列顺序稳定）
+    cols = [dict(c) for c in parsed["columns"] if c["name"] != "dt" or not parsed["partition_dt"]]
+    if parsed["partition_dt"]:
+        dt_cmt = parsed["dt_comment"]
+        for suffix in ("（yyyyMMdd）", "(yyyyMMdd)", " (yyyyMMdd)"):
+            if dt_cmt.endswith(suffix):
+                dt_cmt = dt_cmt[:-len(suffix)].strip()
+                break
+        dt_col = {"name": "dt", "type": "STRING", "comment": dt_cmt or "分区日期"}
+        if "dt" in old_names:
+            cols.insert(old_names.index("dt"), dt_col)
+        else:
+            cols.append(dt_col)
+    elif "dt" in old_names and not any(c["name"] == "dt" for c in cols):
+        raise WorkflowError("DDL 缺少分区字段 PARTITIONED BY (dt STRING COMMENT '...')，无法同步")
+    new_names = [c["name"] for c in cols]
+    miss_grain = [k for k in grain_keys if k not in new_names]
+    if miss_grain:
+        raise WorkflowError(f"DDL 缺少粒度键列：{miss_grain}（需在 JSON 中改粒度后再改 DDL）")
+
+    build = new.get("build") if isinstance(new.get("build"), dict) else None
+    auto_names: list[str] = []
+    if build is None:
+        # 最小闭环（无 build）：DDL 里的度量列由源表可加数值列自动派生，不在 spec.output_columns 里；
+        # 这些自动列只读（类型/COMMENT 来自语义层），不参与 JSON 增删改，保证原样 DDL 往返零改动。
+        try:
+            plan = developer.plan_build(spec)
+        except Exception as exc:  # noqa: BLE001
+            raise WorkflowError(f"无法基于当前 DDL 草案推演加工计划：{exc}") from exc
+        plan_map = {c["name"]: c for c in (plan.get("columns") or [])}
+        auto_names = [n for n in plan_map if n not in set(old_names) and n != "dt"]
+    else:
+        plan_map = {}
+    auto_bad: list[str] = []
+    for c in cols:
+        if c["name"] in auto_names:
+            pc = plan_map[c["name"]]
+            exp_type = _hive_type(pc.get("type") or "string")
+            exp_cn = pc.get("cn") or c["name"]
+            if c["type"] != exp_type or (c.get("comment") or "") != exp_cn:
+                auto_bad.append(c["name"])
+    missing_auto = [n for n in auto_names if n not in new_names]
+    if auto_bad or missing_auto:
+        raise WorkflowError(
+            "列 " + "、".join(auto_bad + missing_auto) +
+            " 是源表自动派生的度量列（当前任务无 build 计划），其类型/COMMENT 由语义层决定，"
+            "无法通过审批① DDL 同步到 JSON；可改输出列（" + "、".join(old_names) +
+            "）或让 Analyst 重起草")
+
+    # 识别重命名 / 新增 / 删除（只针对 spec.output_columns 里的列；自动派生列已剔除）
+    ren: dict[str, str] = {}
+    old_set = set(old_names)
+    parsed_base = [n for n in new_names if n not in set(auto_names)]
+    new_set = set(parsed_base)
+    for i in range(min(len(old_names), len(parsed_base))):
+        o, n = old_names[i], parsed_base[i]
+        if o != n and o not in new_set and n not in old_set and o not in ren.values():
+            ren[o] = n
+    renamed_to = {v: k for k, v in ren.items()}
+    added = [n for n in parsed_base if n not in old_set and n not in renamed_to]
+    removed = [o for o in old_names if o not in new_set and o not in ren]
+
+    if build is not None:
+        if added:
+            raise WorkflowError(
+                f"DDL 新增列「{', '.join(added)}」无法自动推导加工口径：请在 JSON 的 build 中声明来源/聚合后再改 DDL"
+                "（DDL 可直接改列名、COMMENT、类型、顺序或删除列）")
+        _ddl_rename_in_build(build, ren)
+        for n in removed:
+            _ddl_drop_in_build(build, n, grain_keys)
+    elif added:
+        # 无 build 的最小闭环：允许把源表已有可查询列（或已授权 restricted 列）加入输出列
+        sem = spec_validate.load_semantics()
+        allowed_restricted = set(new.get("restricted_columns") or [])
+        src_cols: set[str] = set()
+        for t in (new.get("source_tables") or []):
+            tab = (sem.get("tables") or {}).get(t) or {}
+            for c in tab.get("columns") or []:
+                lv = c.get("exposure", "query")
+                if lv == "query" or (lv == "restricted" and c["n"] in allowed_restricted):
+                    src_cols.add(c["n"])
+        bad_add = [n for n in added if n not in src_cols]
+        if bad_add:
+            raise WorkflowError(
+                f"DDL 新增列「{', '.join(bad_add)}」不在源表可查询列中（无法自动推导加工口径）")
+    for k, v in ren.items():
+        changes.append(f"列改名 {k} → {v}")
+    for n in removed:
+        changes.append(f"删除列 {n}")
+    for n in added:
+        changes.append(f"新增列 {n}")
+
+    # metrics / mapping 仍指向语义层指标（列改名不改变已收录指标名，避免校验悬空）
+
+    # 重建 output_columns（按 DDL 顺序与注释 / 类型；自动派生列不进 spec）
+    new_ocs: list[dict] = []
+    for c in cols:
+        name = c["name"]
+        if name in auto_names:
+            continue
+        old = old_map.get(renamed_to.get(name, name)) or old_map.get(name) or {}
+        typ = _hive_to_spec_type(c["type"])
+        cn = c.get("comment") or old.get("cn") or name
+        oc = {"name": name, "type": typ, "cn": cn}
+        if old.get("note"):
+            oc["note"] = old["note"]
+        if old.get("type") and old.get("type") != typ:
+            changes.append(f"列 {name} 类型 {old.get('type')} → {typ}")
+        if old.get("cn") and old.get("cn") != cn:
+            changes.append(f"列 {name} 注释 {old.get('cn')} → {cn}")
+        new_ocs.append(oc)
+    if [c["name"] for c in new_ocs] != old_names and not ren and not added and not removed:
+        changes.append("列顺序调整")
+    new["output_columns"] = new_ocs
+    if build is not None:
+        build["output_columns"] = [c["name"] for c in new_ocs]
+
+    # 最终交给校验器与预览兜底
+    try:
+        analyst.assert_valid(new)
+    except Exception as exc:  # noqa: BLE001
+        raise WorkflowError(f"DDL 同步后 DDL 定义不合规：{exc}") from exc
+    preview = ddl_preview(new)
+    if not preview.get("ok"):
+        raise WorkflowError(f"DDL 同步后无法生成建表口径：{preview.get('error') or '未知错误'}")
+    return {"spec": new, "preview": preview, "changes": changes}
 
 
 def create_session(text: str, role: str = "data_engineer", *,
@@ -415,7 +838,7 @@ def archive_session(sid: str, *, archived: bool = True,
 
 
 def delete_session(sid: str, *, console_dir: Path | str | None = None) -> dict:
-    """删除一条会话目录（含 session.json / trace / 冻结规格 / 沙箱目录）。"""
+    """删除一条会话目录（含 session.json / trace / 冻结DDL / 沙箱目录）。"""
     with _lock(sid):
         d = _session_dir(sid, console_dir)
         if not (d / "session.json").exists():
@@ -520,7 +943,7 @@ def step_router(sid: str, *, console_dir: Path | str | None = None) -> dict:
                 session["candidates"] = cands
                 session["stage"] = "routed_develop"
                 _log(session, d, "Router", "route", "ok",
-                     summary=f"route=develop · intent={intent} · 未精确命中任务集（自由文本），请选择任务或按新需求起草规格{rec_summary}",
+                     summary=f"route=develop · intent={intent} · 未精确命中任务集（自由文本），请选择任务或按新需求起草DDL{rec_summary}",
                      route=route, intent=intent, task_id=None, reason_code=code)
         else:
             session["stage"] = "exit"
@@ -539,10 +962,11 @@ def step_router(sid: str, *, console_dir: Path | str | None = None) -> dict:
 
 def step_analyst(sid: str, *, task_id: str | None = None, new: bool = False,
                  console_dir: Path | str | None = None) -> dict:
-    """② Analyst 起草规格（不冻结）：已注册任务按任务集模板；新需求走 LLM 起草 + 严格校验。
+    """② Analyst 起草DDL（不冻结）：已注册任务按任务集模板；新需求走 LLM 起草 + 严格校验。
 
     - ``task_id`` 给已注册单表任务 → 按任务集条目起草（不调模型）；
-    - ``new=True`` → 不论是否命中已有需求，按全新需求让生成档模型起草新 spec
+    - ``new=True`` → 按全新需求起草：**若 Router 已命中已有需求（推荐了已注册单表任务 / 命中任务）优先按命中任务
+      的模板创建**（确定性、不调模型）；命中任务不可用或未命中时才让生成档模型从零起草新 spec
       （``spec.new_demand.draft_new_spec``：语义层白名单 + 校验 + Developer/用例预演 + 失败重试）；
       失败抛 WorkflowError（草案不落盘，会话停在 routed_develop）；
     - 都不给 → 若 Router 推荐了已上线表对应的已注册任务则优先采用该任务（优先推荐已有表）；
@@ -550,9 +974,48 @@ def step_analyst(sid: str, *, task_id: str | None = None, new: bool = False,
     """
     with _lock(sid):
         session, d = _load_for_update(sid, console_dir)
-        _require_stage(session, "routed_develop", "Analyst 起草规格")
+        _require_stage(session, "routed_develop", "Analyst 起草DDL")
         if new:
             text = session["input"]["text"]
+            # 阶段 8.12：命中已有需求且用户执意按新需求起草 → 优先按命中任务模板创建（不调模型秒出）；
+            # 模板不可用（非单表任务 / 校验失败）再退回 LLM 从零起草。
+            rec = session.get("recommendation") or {}
+            recm = rec.get("recommended") or {}
+            hit_tid = (recm.get("task_id") or rec.get("task_id")) if rec.get("hit") else None
+            hit_spec, hit_skip = None, ""
+            if hit_tid:
+                entry = _entries().get(str(hit_tid))
+                if entry is not None and analyst.is_spec_task(entry):
+                    try:
+                        cand = analyst.draft_spec(entry)
+                        analyst.assert_valid(cand)
+                        hit_spec = cand
+                    except Exception as exc:  # noqa: BLE001
+                        hit_skip = f"{type(exc).__name__}: {exc}"
+                else:
+                    hit_skip = f"任务 {hit_tid} 不是可起草的单表任务"
+            if hit_spec is not None:
+                spec = hit_spec
+                tid = str(hit_tid)
+                session["task_id"] = tid
+                session["spec"] = spec
+                session["approval"] = None
+                session["stage"] = "spec_draft"
+                session["status"] = "active"
+                session["draft_source"] = {
+                    "kind": "registry", "task_id": tid, "via_recommend": False,
+                    "from_new_request": True,
+                }
+                session["new_demand"] = {"text": text, "mode": "hit_task_first", "hit_task_id": tid}
+                spec_sha = _sha(json.dumps(spec, ensure_ascii=False, sort_keys=True))
+                _log(session, d, "Analyst", "draft_new_spec", "ok",
+                     summary=(f"新需求起草 {tid}：命中已有任务，优先按任务 {tid} 模板创建（不调 LLM）："
+                              f"目标 {spec['target']['table']} · 粒度 {spec['target']['grain']} · "
+                              f"输出 {len(spec.get('output_columns') or [])} 列"
+                              f"（草案未冻结，待人工审批）"),
+                     task_id=tid, spec_sha256=spec_sha, draft_source="registry_hit_task")
+                _save(session, d)
+                return _detail(session, d)
             try:
                 res = new_demand.draft_new_spec(text)
             except new_demand.NewDemandError as exc:
@@ -575,6 +1038,8 @@ def step_analyst(sid: str, *, task_id: str | None = None, new: bool = False,
                 "attempts": res.get("attempts"), "log": res.get("log") or [],
                 "base_spec": copy.deepcopy(spec),
             }
+            if hit_skip:
+                session["new_demand"]["hit_task_skipped"] = hit_skip
             spec_sha = _sha(json.dumps(spec, ensure_ascii=False, sort_keys=True))
             _log(session, d, "Analyst", "draft_new_spec", "ok",
                  summary=(f"新需求 LLM 起草 {tid}（{res.get('model')}，第 {res.get('attempts')} 次通过校验）："
@@ -603,12 +1068,12 @@ def step_analyst(sid: str, *, task_id: str | None = None, new: bool = False,
         if entry is None:
             raise WorkflowError(f"未知任务：{tid}")
         if not analyst.is_spec_task(entry):
-            raise WorkflowError(f"{tid} 不是单表开发任务（D 类出口 / C5 流程守卫不进规格起草）")
+            raise WorkflowError(f"{tid} 不是单表开发任务（D 类出口 / C5 流程守卫不进DDL起草）")
         try:
             spec = analyst.draft_spec(entry)
             analyst.assert_valid(spec)
         except Exception as exc:  # noqa: BLE001
-            raise WorkflowError(f"规格起草失败：{exc}") from exc
+            raise WorkflowError(f"DDL起草失败：{exc}") from exc
         session["task_id"] = tid
         session["spec"] = spec
         session["approval"] = None
@@ -619,7 +1084,7 @@ def step_analyst(sid: str, *, task_id: str | None = None, new: bool = False,
             session["new_demand"] = None
         spec_sha = _sha(json.dumps(spec, ensure_ascii=False, sort_keys=True))
         _log(session, d, "Analyst", "draft_spec", "ok",
-             summary=(f"起草 {tid} 规格：目标 {spec['target']['table']} · 粒度 {spec['target']['grain']} · "
+             summary=(f"起草 {tid} DDL：目标 {spec['target']['table']} · 粒度 {spec['target']['grain']} · "
                       f"指标 {len(spec.get('metrics') or [])} 个 · 验收 {len(spec.get('acceptance') or [])} 条"
                       + ("（采用已上线表推荐任务）" if via_recommend else "")
                       + "（草案未冻结，待人工审批）"),
@@ -639,12 +1104,12 @@ _PREFIX = r"^(?:请|帮我|麻烦)?\s*(?:把|将)?\s*"
 _SUFFIX = r"^(?:请|帮我|麻烦)?\s*"
 
 _NL_SWITCH_RE = re.compile(
-    r"^(?:请|帮我|麻烦)?\s*(?:把|将)?(?:当前|这个|现在的)?(?:任务|规格|需求|草稿)?\s*"
+    r"^(?:请|帮我|麻烦)?\s*(?:把|将)?(?:当前|这个|现在的)?(?:任务|DDL|规格|需求|草稿)?\s*"
     r"(?:换成|换为|改成|改为|改用|换做|重做为|切到|切换到|转到|按|用|换)\s*([A-D][1-5])\s*"
-    r"(?:吧|好了|的规格|的草案|的默认草案|的版本|任务|规格|草案)?\s*"
-    r"(?:重新起草|重新生成规格|重新生成|重新起草规格)?\s*$")
+    r"(?:吧|好了|的DDL|的规格|的草案|的默认草案|的版本|任务|DDL|规格|草案)?\s*"
+    r"(?:重新起草|重新生成DDL|重新生成规格|重新生成|重新起草DDL|重新起草规格)?\s*$")
 _NL_RESET_RE = re.compile(
-    r"^(?:请|帮我)?\s*(?:重新起草|重新生成规格|重新生成|重置规格|重置|恢复默认规格|恢复默认|还原默认)"
+    r"^(?:请|帮我)?\s*(?:重新起草|重新生成DDL|重新生成规格|重新生成|重置DDL|重置规格|重置|恢复默认DDL|恢复默认规格|恢复默认|还原默认)"
     r"(?:一下|吧|成默认)?\s*$")
 
 # 每条正则只有 1 个捕获组（names）；多个正则覆盖正常语序 / 把字句 / 后置定语
@@ -715,12 +1180,12 @@ def _first_names(regexes: list[re.Pattern], seg: str) -> str | None:
 
 
 def redraft_spec(sid: str, *, instruction: str = "", task_id: str | None = None,
-                 by: str = "owner", console_dir: Path | str | None = None) -> dict:
-    """【人工审批 1 辅助】按自然语言说明让 Analyst 重起草规格草案（仍不冻结）。
+                 by: str = DEFAULT_OPERATOR, console_dir: Path | str | None = None) -> dict:
+    """【人工审批 1 辅助】按自然语言说明让 Analyst 重起草DDL草案（仍不冻结）。
 
     多条说明用分号 / 换行分隔，顺序执行，全部合法才落盘（任一条失败 → 草案不变）：
-      - 换任务：``换成 A3`` / ``把规格改成 B2`` / ``用 A1 重新起草`` / ``切到 C4``
-      - 重置：``重新起草`` / ``重置规格`` / ``恢复默认``
+      - 换任务：``换成 A3`` / ``把DDL改成 B2`` / ``用 A1 重新起草`` / ``切到 C4``
+      - 重置：``重新起草`` / ``重置DDL`` / ``恢复默认``
       - 输出列增删（仅无 build 计划的任务）：``输出列加上 ltv_total 和 principle_id`` /
         ``把 ltv_total 加到输出列`` / ``去掉输出列 principle_id`` / ``不要 principle_id 列``
       - 指标增删：``指标加上 roi_7d`` / ``删掉指标 ad_expo_cnt`` / ``把 roi_7d 加到指标里``
@@ -729,13 +1194,13 @@ def redraft_spec(sid: str, *, instruction: str = "", task_id: str | None = None,
     """
     with _lock(sid):
         session, d = _load_for_update(sid, console_dir)
-        _require_stage(session, "spec_draft", "Analyst 重起草规格")
+        _require_stage(session, "spec_draft", "Analyst 重起草DDL")
         text = str(instruction or "").strip()
         if not text:
             raise WorkflowError("重起草需要修改说明（例：输出列加上 ltv_total；指标去掉 ad_expo_cnt）")
         spec = copy.deepcopy(session.get("spec") or {})
         if not isinstance(spec, dict) or not spec:
-            raise WorkflowError("会话缺少规格草案，无法重起草")
+            raise WorkflowError("会话缺少DDL草案，无法重起草")
         tid = str(session.get("task_id") or "")
         sem = spec_validate.load_semantics()
         changes: list[str] = []
@@ -749,7 +1214,7 @@ def redraft_spec(sid: str, *, instruction: str = "", task_id: str | None = None,
                     return copy.deepcopy(nd["base_spec"])
                 raise WorkflowError(f"未知任务：{new_tid}")
             if not analyst.is_spec_task(entry):
-                raise WorkflowError(f"{new_tid} 不是单表开发任务（D 类出口 / C5 流程守卫不进规格起草）")
+                raise WorkflowError(f"{new_tid} 不是单表开发任务（D 类出口 / C5 流程守卫不进DDL起草）")
             return analyst.draft_spec(entry)
 
         # 显式 task_id 参数优先（等价于先换任务）
@@ -817,10 +1282,10 @@ def redraft_spec(sid: str, *, instruction: str = "", task_id: str | None = None,
                     if name in have:
                         raise WorkflowError(f"输出列已存在：{name}")
                     if name in sem["pii_cols"]:
-                        raise WorkflowError(f"{name} 是 PII 列，禁止进入规格")
+                        raise WorkflowError(f"{name} 是 PII 列，禁止进入DDL")
                     if name in sem["restricted_cols"]:
                         raise WorkflowError(
-                            f"{name} 是 restricted 列：需在规格 restricted_columns 显式授权，不支持自然语言直接加列")
+                            f"{name} 是 restricted 列：需在DDL restricted_columns 显式授权，不支持自然语言直接加列")
                     if name not in sem["query_cols"]:
                         raise WorkflowError(f"输出列 {name} 不在语义层可查询字段里")
                     ocs.append({"name": name, "type": sem["field_type"].get(name) or "string",
@@ -884,11 +1349,11 @@ def redraft_spec(sid: str, *, instruction: str = "", task_id: str | None = None,
         try:
             analyst.assert_valid(spec)
         except analyst.SpecError as exc:
-            raise WorkflowError(f"重起草后的规格未通过校验：{exc}") from exc
+            raise WorkflowError(f"重起草后的DDL未通过校验：{exc}") from exc
         if spec.get("task_id") != tid:
             raise WorkflowError(
-                f"规格 task_id={spec.get('task_id')!r} 与会话任务 {tid} 不一致，禁止落盘")
-        by = str(by or "").strip() or "owner"
+                f"DDL task_id={spec.get('task_id')!r} 与会话任务 {tid} 不一致，禁止落盘")
+        by = str(by or "").strip() or DEFAULT_OPERATOR
         session["task_id"] = tid
         session["spec"] = spec
         session["approval"] = None
@@ -900,31 +1365,31 @@ def redraft_spec(sid: str, *, instruction: str = "", task_id: str | None = None,
             session["draft_source"] = {**session["draft_source"], "edited_by": by}
         spec_sha = _sha(json.dumps(spec, ensure_ascii=False, sort_keys=True))
         _log(session, d, "Analyst", "redraft_spec", "ok",
-             summary=(f"按说明重起草规格草案（{len(changes)} 处改动：{'；'.join(changes)}；"
+             summary=(f"按说明重起草DDL草案（{len(changes)} 处改动：{'；'.join(changes)}；"
                       f"操作人 {by}）；仍未冻结，待人工审批①"),
              task_id=tid, changes=changes, instruction=text[:200], spec_sha256=spec_sha, by=by)
         _save(session, d)
         return _detail(session, d)
 
 
-def approve_spec(sid: str, *, spec: dict | None = None, confirmed_by: str = "owner",
+def approve_spec(sid: str, *, spec: dict | None = None, confirmed_by: str = DEFAULT_OPERATOR,
                  console_dir: Path | str | None = None) -> dict:
-    """【人工审批 1】确认并冻结规格：校验 → freeze（写 manifest 确认人/时间/sha256）→ 生成 tests.yaml。"""
+    """【人工审批 1】确认并冻结DDL：校验 → freeze（写 manifest 确认人/时间/sha256）→ 生成 tests.yaml。"""
     with _lock(sid):
         session, d = _load_for_update(sid, console_dir)
-        _require_stage(session, "spec_draft", "规格审批确认")
+        _require_stage(session, "spec_draft", "DDL审批确认")
         tid = session.get("task_id")
         candidate = spec if isinstance(spec, dict) else session.get("spec")
         if not isinstance(candidate, dict):
-            raise WorkflowError("缺少规格草案，无法冻结")
+            raise WorkflowError("缺少DDL草案，无法冻结")
         try:
             analyst.assert_valid(candidate)
         except analyst.SpecError as exc:
             raise WorkflowError(str(exc)) from exc
         if candidate.get("task_id") != tid:
             raise WorkflowError(
-                f"规格 task_id={candidate.get('task_id')!r} 与会话任务 {tid} 不一致，禁止冻结")
-        by = str(confirmed_by or "").strip() or "owner"
+                f"DDL task_id={candidate.get('task_id')!r} 与会话任务 {tid} 不一致，禁止冻结")
+        by = str(confirmed_by or "").strip() or DEFAULT_OPERATOR
         specs_dir, tests_dir = d / "specs", d / "tests"
         entries = _entries()
         entry = entries.get(tid)
@@ -962,7 +1427,7 @@ def approve_spec(sid: str, *, spec: dict | None = None, confirmed_by: str = "own
         session["feedback"] = None
         session["last_reasons"] = []
         _log(session, d, "Human", "approve_spec", "ok",
-             summary=(f"人工审批 ①：确认并冻结规格（确认人 {by}，sha256 {str(rec.get('sha256'))[:12]}…）；"
+             summary=(f"人工审批 ①：确认并冻结DDL（操作人 {by}，sha256 {str(rec.get('sha256'))[:12]}…）；"
                       + ("新需求（LLM 起草）" if is_new else f"任务 {tid}")
                       + f"；Tester 生成 tests.yaml → {Path(tpath).name}"),
              confirmed_by=by, sha256=rec.get("sha256"), task_id=tid, new_demand=is_new)
@@ -970,26 +1435,30 @@ def approve_spec(sid: str, *, spec: dict | None = None, confirmed_by: str = "own
         return _detail(session, d)
 
 
-def reject_spec(sid: str, *, reason: str = "", confirmed_by: str = "owner",
+def reject_spec(sid: str, *, reason: str = "", confirmed_by: str = DEFAULT_OPERATOR,
                 console_dir: Path | str | None = None) -> dict:
     """【人工审批 1】驳回终止：不冻结、不进 Developer。"""
     with _lock(sid):
         session, d = _load_for_update(sid, console_dir)
-        _require_stage(session, "spec_draft", "驳回规格")
-        by = str(confirmed_by or "").strip() or "owner"
+        _require_stage(session, "spec_draft", "驳回DDL")
+        by = str(confirmed_by or "").strip() or DEFAULT_OPERATOR
         reason = str(reason or "").strip() or "人工审批不通过"
         session["stage"] = "spec_rejected"
         session["status"] = "rejected"
         session["final"] = {"kind": "spec_rejected", "reason": reason, "by": by}
         _log(session, d, "Human", "reject_spec", "rejected",
-             summary=f"人工审批 ①：驳回规格并终止（{reason}；操作人 {by}）",
+             summary=f"人工审批 ①：驳回DDL并终止（{reason}；操作人 {by}）",
              confirmed_by=by, reason=reason)
         _save(session, d)
         return _detail(session, d)
 
 
 def step_developer(sid: str, *, console_dir: Path | str | None = None) -> dict:
-    """③ Developer：读冻结规格（审批校验）→ DDL + 装载 SQL → 静态校验 → 沙箱建表。"""
+    """③ Developer：读冻结DDL（审批校验）→ DDL + 装载 SQL → 静态校验 → 沙箱建表。
+
+    生成完成后停在 ``await_developer_confirm``：由人工核对并可手工修改 DDL / 加工口径
+    （LOAD SQL），确认后才进入 Tester（不下游自动跳步）。
+    """
     with _lock(sid):
         session, d = _load_for_update(sid, console_dir)
         _require_stage(session, "await_developer", "Developer 生成")
@@ -999,7 +1468,7 @@ def step_developer(sid: str, *, console_dir: Path | str | None = None) -> dict:
         try:
             analyst.load_frozen(tid, specs_dir)  # 校验审批记录 + sha256，未确认读不出
         except Exception as exc:  # noqa: BLE001
-            raise WorkflowError(f"读取冻结规格失败：{exc}") from exc
+            raise WorkflowError(f"读取冻结DDL失败：{exc}") from exc
         a_dir = d / "attempts" / f"a{att}"
         a_dir.mkdir(parents=True, exist_ok=True)
         feedback = session.get("feedback") or None
@@ -1064,14 +1533,95 @@ def step_developer(sid: str, *, console_dir: Path | str | None = None) -> dict:
         session["attempts_used"] = att + 1
         session["repairs_used"] = att
         session["feedback"] = None
-        session["stage"] = "await_tester"
+        session["stage"] = "await_developer_confirm"
         win = res.get("window") or {}
         _log(session, d, "Developer", "generate", "ok",
-             summary=(f"生成 DDL + 装载 SQL：建表 {res.get('rows')} 行 · 窗口 "
+             summary=(f"生成建表 DDL + 加工口径（LOAD SQL）：建表 {res.get('rows')} 行 · 窗口 "
                       f"{win.get('start')}~{win.get('end')}（{win.get('mode')}）· "
-                      f"静态校验通过（feedback_read={feedback is not None}）"),
+                      f"静态校验通过（feedback_read={feedback is not None}）；待人工确认产物（可手工修改 DDL / SQL）"),
              attempt=att, feedback_read=feedback is not None,
              ddl_sha256=_sha(ddl_sql), load_sha256=_sha(load_sql), latency_ms=latency_ms)
+        _save(session, d)
+        return _detail(session, d)
+
+
+def confirm_developer(sid: str, *, ddl_sql: str | None = None, load_sql: str | None = None,
+                      by: str = DEFAULT_OPERATOR, console_dir: Path | str | None = None) -> dict:
+    """【人工确认 ③】核对 Developer 产物：可手工修改建表 DDL / 加工口径（LOAD SQL）→ 确认后进入 ④ Tester。
+
+    修改后的 SQL 必须过 ``developer.validate_output``（命名 / 方言 / R1–R19 / 写 dev schema /
+    窗口过滤等）；校验不过保持当前阶段、返回 400 错误信息，便于页面保留编辑内容再改。
+    """
+    with _lock(sid):
+        session, d = _load_for_update(sid, console_dir)
+        _require_stage(session, "await_developer_confirm", "确认 Developer 产物")
+        tid = session.get("task_id")
+        att = int(session.get("attempt") or 0)
+        a_dir = d / "attempts" / f"a{att}"
+        ddl_p, load_p = a_dir / "ddl.sql", a_dir / "load.sql"
+        if not (ddl_p.exists() and load_p.exists()):
+            raise WorkflowError("缺少 Developer 产物（ddl.sql / load.sql）", code="stage")
+        old_ddl = ddl_p.read_text(encoding="utf-8")
+        old_load = load_p.read_text(encoding="utf-8")
+        new_ddl = old_ddl if ddl_sql is None else str(ddl_sql).replace("\r\n", "\n")
+        new_load = old_load if load_sql is None else str(load_sql).replace("\r\n", "\n")
+        # 仅首尾空白差异视为未改动（保留生成时原文，避免无意义标记为人工修改）
+        if new_ddl.strip() == old_ddl.strip():
+            new_ddl = old_ddl
+        if new_load.strip() == old_load.strip():
+            new_load = old_load
+        if not new_ddl.strip() or not new_load.strip():
+            raise WorkflowError("建表 DDL 与加工口径（LOAD SQL）均不能为空")
+        changed_ddl = new_ddl != old_ddl
+        changed_load = new_load != old_load
+        by = str(by or "").strip() or DEFAULT_OPERATOR
+        rec = _attempt_rec(session, att)
+        if changed_ddl or changed_load:
+            try:
+                spec = analyst.load_frozen(tid, d / "specs")
+            except Exception as exc:  # noqa: BLE001
+                raise WorkflowError(f"读取冻结 DDL 失败：{exc}") from exc
+            try:
+                plan = developer.plan_build(spec)
+            except Exception as exc:  # noqa: BLE001
+                raise WorkflowError(f"生成建表计划失败：{exc}") from exc
+            window = rec.get("window")
+            if not isinstance(window, dict) or not window.get("start"):
+                raise WorkflowError("缺少本轮回刷窗口，无法校验修改后的 SQL", code="stage")
+            errs = developer.validate_output(spec, plan, new_ddl, new_load, window)
+            if errs:
+                raise WorkflowError("手工修改后的 DDL / 加工口径未通过静态校验："
+                                    + "；".join(errs[:8]))
+            if changed_ddl:
+                ddl_p.write_text(new_ddl if new_ddl.endswith("\n") else new_ddl + "\n",
+                                 encoding="utf-8")
+            if changed_load:
+                load_p.write_text(new_load if new_load.endswith("\n") else new_load + "\n",
+                                  encoding="utf-8")
+            rec["edited"] = True
+            rec["edited_by"] = by
+            rec["edited_at"] = _now()
+            rec["ddl_sha256"] = _sha(ddl_p.read_text(encoding="utf-8"))
+            rec["load_sha256"] = _sha(load_p.read_text(encoding="utf-8"))
+            if isinstance(rec.get("validation"), dict):
+                rec["validation"] = {"ok": True, "violations": [], "repaired": False,
+                                     "edited": True}
+        rec["confirmed_by"] = by
+        rec["confirmed_at"] = _now()
+        rec["at"] = _now()
+        session["stage"] = "await_tester"
+        session["status"] = "active"
+        changed = []
+        if changed_ddl:
+            changed.append("建表 DDL")
+        if changed_load:
+            changed.append("加工口径（LOAD SQL）")
+        _log(session, d, "Human", "confirm_developer", "ok",
+             summary=(f"人工确认 ③ Developer 产物（操作人 {by}）："
+                      + (("手工修改 " + "、".join(changed) + " 并通过静态校验") if changed else "未修改")
+                      + " → 进入 ④ Tester"),
+             by=by, attempt=att, edited=bool(changed),
+             edited_ddl=changed_ddl, edited_load=changed_load)
         _save(session, d)
         return _detail(session, d)
 
@@ -1090,7 +1640,7 @@ def step_tester(sid: str, *, console_dir: Path | str | None = None) -> dict:
         try:
             spec = analyst.load_frozen(tid, d / "specs")
         except Exception as exc:  # noqa: BLE001
-            raise WorkflowError(f"读取冻结规格失败：{exc}") from exc
+            raise WorkflowError(f"读取冻结DDL失败：{exc}") from exc
         tests_p = d / "tests" / str(tid) / "tests.yaml"
         if not tests_p.exists():
             raise WorkflowError(f"找不到 tests.yaml：{tests_p}")
@@ -1113,13 +1663,36 @@ def step_tester(sid: str, *, console_dir: Path | str | None = None) -> dict:
             "verdict": report.get("verdict"), "summary": summ,
             "exec_error": report.get("exec_error"), "failed_cases": failed_cases[:10],
         }
-        session["stage"] = "await_reviewer"
+        session["stage"] = "await_tester_confirm"
         _log(session, d, "Tester", "evaluate",
              "pass" if report.get("verdict") == "pass" else "fail",
              summary=(f"Tester {report.get('verdict')}：{summ.get('passed', 0)}/{summ.get('total', 0)} 用例通过"
-                      + (f"（执行错误：{report.get('exec_error')}）" if report.get("exec_error") else "")),
+                      + (f"（执行错误：{report.get('exec_error')}）" if report.get("exec_error") else "")
+                      + "；待人工确认测试结果"),
              attempt=att, report_verdict=report.get("verdict"), failed=len(failed_cases),
              failed_cases=failed_cases[:10], latency_ms=latency_ms)
+        _save(session, d)
+        return _detail(session, d)
+
+
+def confirm_tester(sid: str, *, by: str = DEFAULT_OPERATOR,
+                   console_dir: Path | str | None = None) -> dict:
+    """【人工确认 ④】核对 Tester 报告后确认 → 进入 ⑤ Reviewer（不自动跳步）。"""
+    with _lock(sid):
+        session, d = _load_for_update(sid, console_dir)
+        _require_stage(session, "await_tester_confirm", "确认 Tester 结果")
+        att = int(session.get("attempt") or 0)
+        report = _read_json(d / "attempts" / f"a{att}" / "tester_report.json")
+        if not isinstance(report, dict):
+            raise WorkflowError("缺少 Tester 报告，请先执行 Tester", code="stage")
+        summ = report.get("summary") or {}
+        by = str(by or "").strip() or DEFAULT_OPERATOR
+        session["stage"] = "await_reviewer"
+        session["status"] = "active"
+        _log(session, d, "Human", "confirm_tester", "ok",
+             summary=(f"人工确认 ④ Tester 结果（操作人 {by}）：{report.get('verdict')} · "
+                      f"{summ.get('passed', 0)}/{summ.get('total', 0)} 用例通过 → 进入 ⑤ Reviewer"),
+             by=by, attempt=att, verdict=report.get("verdict"))
         _save(session, d)
         return _detail(session, d)
 
@@ -1135,7 +1708,7 @@ def step_reviewer(sid: str, *, console_dir: Path | str | None = None) -> dict:
         try:
             spec = analyst.load_frozen(tid, d / "specs")
         except Exception as exc:  # noqa: BLE001
-            raise WorkflowError(f"读取冻结规格失败：{exc}") from exc
+            raise WorkflowError(f"读取冻结DDL失败：{exc}") from exc
         tests_p = d / "tests" / str(tid) / "tests.yaml"
         if not tests_p.exists():
             raise WorkflowError(f"找不到 tests.yaml：{tests_p}")
@@ -1170,15 +1743,15 @@ def step_reviewer(sid: str, *, console_dir: Path | str | None = None) -> dict:
             "failed_rules": failed_rules,
         }
         att_rec["reasons"] = reasons
+        session["stage"] = "await_reviewer_confirm"
+        session["status"] = "active"
         if verdict.get("verdict") == "pass":
-            session["stage"] = "await_final_approval"
-            session["status"] = "active"
             session["feedback"] = None
             session["last_reasons"] = []
             _log(session, d, "Reviewer", "review", "ok",
                  summary=(f"Reviewer 放行：规则 {rules_passed}/{len(rules)} 通过，"
                           f"Tester {((report.get('summary') or {}).get('passed'))}/{((report.get('summary') or {}).get('total'))} 用例通过；"
-                          f"等待人工终审"),
+                          f"待人工确认审阅结果"),
                  attempt=att, verdict="pass", rules_passed=rules_passed, rules_total=len(rules),
                  valid_rules=len(rules) == len(reviewer.RULES), latency_ms=latency_ms)
         else:
@@ -1189,37 +1762,173 @@ def step_reviewer(sid: str, *, console_dir: Path | str | None = None) -> dict:
                 "will_retry": att < session["max_repairs"], "reasons": reasons,
             })
             _log(session, d, "Reviewer", "review", "fail",
-                 summary=(f"Reviewer 打回：{len(reasons)} 条理由（失败规则 {', '.join(failed_rules) or '无'}）"
-                          + (f"；等待人工决定是否打回重修（已用修复 {att}/{session['max_repairs']}）"
-                             if att < session["max_repairs"] else "；修复次数已用完，转人工")),
+                 summary=(f"Reviewer 打回：{len(reasons)} 条理由（失败规则 {', '.join(failed_rules) or '无'}）；"
+                          + (f"待人工确认审阅结果后决定是否打回重修（已用修复 {att}/{session['max_repairs']}）"
+                             if att < session["max_repairs"] else "修复次数已用完；待人工确认后转人工")),
                  attempt=att, verdict="reject", rules_passed=rules_passed, rules_total=len(rules),
                  failed_rules=failed_rules, reasons_count=len(reasons), latency_ms=latency_ms)
-            if att < session["max_repairs"]:
-                session["stage"] = "await_repair_decision"
-                session["feedback"] = reasons
-            else:
-                session["stage"] = "human_required"
-                session["status"] = "human_required"
-                session["feedback"] = None
-                session["final"] = {
-                    "kind": "human_required",
-                    "message": f"连续打回：已用完 {session['max_repairs']} 次修复机会（共 {att + 1} 次尝试）仍未放行，转人工裁决",
-                    "reasons": reasons,
-                }
-                _log(session, d, "Human", "escalate", "human_required",
-                     summary=f"转人工裁决：已用完 {session['max_repairs']} 次修复机会",
-                     attempt=att, attempts_used=att + 1)
+        _save(session, d)
+        return _detail(session, d)
+
+
+def confirm_reviewer(sid: str, *, by: str = DEFAULT_OPERATOR,
+                     console_dir: Path | str | None = None) -> dict:
+    """【人工确认 ⑤】核对 Reviewer 裁决后确认 → 通过则进终审放行；打回则进打回决策（或修复用尽转人工）。"""
+    with _lock(sid):
+        session, d = _load_for_update(sid, console_dir)
+        _require_stage(session, "await_reviewer_confirm", "确认 Reviewer 结果")
+        tid = session.get("task_id")
+        att = int(session.get("attempt") or 0)
+        a_dir = d / "attempts" / f"a{att}"
+        verdict = _read_json(a_dir / "verdict.json")
+        if not isinstance(verdict, dict):
+            raise WorkflowError("缺少 Reviewer 裁决，请先执行 Reviewer", code="stage")
+        by = str(by or "").strip() or DEFAULT_OPERATOR
+        rules = verdict.get("rules") or []
+        failed_rules = [r.get("rule") for r in rules if not r.get("passed")]
+        rules_passed = sum(1 for r in rules if r.get("passed"))
+        reasons = verdict.get("reasons") or []
+        report = _read_json(a_dir / "tester_report.json") or {}
+        if verdict.get("verdict") == "pass":
+            session["stage"] = "await_final_approval"
+            session["status"] = "active"
+            session["feedback"] = None
+            session["last_reasons"] = []
+            _log(session, d, "Human", "confirm_reviewer", "ok",
+                 summary=(f"人工确认 ⑤ Reviewer 放行（操作人 {by}）：规则 {rules_passed}/{len(rules)} 通过 · "
+                          f"Tester {(report.get('summary') or {}).get('passed')}/{(report.get('summary') or {}).get('total')} 用例通过 → 进入终审放行"),
+                 by=by, attempt=att, verdict="pass")
+        elif att < int(session.get("max_repairs") or MAX_REPAIRS):
+            session["stage"] = "await_repair_decision"
+            session["status"] = "active"
+            session["feedback"] = reasons
+            session["last_reasons"] = reasons
+            _log(session, d, "Human", "confirm_reviewer", "ok",
+                 summary=(f"人工确认 ⑤ Reviewer 打回（操作人 {by}）：{len(reasons)} 条理由"
+                          f"（失败规则 {', '.join(failed_rules) or '无'}）→ 待决定是否打回重修"
+                          f"（已用修复 {att}/{session['max_repairs']}）"),
+                 by=by, attempt=att, verdict="reject", reasons_count=len(reasons))
+        else:
+            session["stage"] = "human_required"
+            session["status"] = "human_required"
+            session["feedback"] = None
+            session["final"] = {
+                "kind": "human_required",
+                "message": f"连续打回：已用完 {session['max_repairs']} 次修复机会（共 {att + 1} 次尝试）仍未放行，转人工裁决",
+                "reasons": reasons,
+            }
+            _log(session, d, "Human", "escalate", "human_required",
+                 summary=f"人工确认 ⑤ Reviewer 打回后转人工裁决：已用完 {session['max_repairs']} 次修复机会",
+                 attempt=att, attempts_used=att + 1, by=by)
+        _save(session, d)
+        return _detail(session, d)
+
+
+def step_back(sid: str, *, by: str = DEFAULT_OPERATOR,
+              console_dir: Path | str | None = None) -> dict:
+    """【人工】返回上一步：回到确定性前驱阶段，并清掉下游产物/状态（上游 DDL 与草稿保留）。
+
+    终态（done / exit / spec_rejected / human_required）不支持返回。
+    """
+    with _lock(sid):
+        session, d = _load_for_update(sid, console_dir)
+        cur = session.get("stage")
+        target = _back_target(session, d)
+        if target is None:
+            if cur in ("done", "exit", "spec_rejected", "human_required"):
+                raise WorkflowError(f"终态（{cur}）不支持返回上一步", code="stage")
+            raise WorkflowError(f"当前阶段 {cur} 没有可返回的上一步", code="stage")
+        by = str(by or "").strip() or DEFAULT_OPERATOR
+        att = int(session.get("attempt") or 0)
+        a_dir = d / "attempts" / f"a{att}"
+        rec = next((a for a in (session.get("attempts") or []) if a.get("attempt") == att), None)
+
+        def _unlink(*names):
+            for n in names:
+                try:
+                    (a_dir / n).unlink()
+                except OSError:
+                    pass
+
+        def _reset_rec(**kw):
+            if rec is not None:
+                rec.update(kw)
+
+        if target == "new":
+            session.update({"router": None, "recommendation": None, "task_id": None,
+                            "candidates": [], "spec": None, "approval": None,
+                            "draft_source": None, "new_demand": None, "note": "",
+                            "feedback": None, "last_reasons": [], "final": None})
+        elif target == "routed_develop":
+            session.update({"spec": None, "approval": None, "draft_source": None,
+                            "new_demand": None, "feedback": None, "last_reasons": [],
+                            "final": None})
+        elif target == "spec_draft":
+            # 解冻：删冻结 DDL 与 manifest 条目、删 tests.yaml，清空历次 attempt 产物
+            tid = str(session.get("task_id") or "")
+            specs_dir = d / "specs"
+            man_p = specs_dir / "manifest.json"
+            if man_p.exists():
+                man = _read_json(man_p) or {}
+                entries = man.get("entries") or {}
+                entries.pop(tid, None)
+                if entries:
+                    man["entries"] = entries
+                    _write_json(man_p, man)
+                else:
+                    try:
+                        man_p.unlink()
+                    except OSError:
+                        pass
+            for p in (specs_dir / f"{tid}.json", d / "tests" / tid / "tests.yaml"):
+                try:
+                    p.unlink()
+                except OSError:
+                    pass
+            shutil.rmtree(d / "attempts", ignore_errors=True)
+            session.update({"approval": None, "attempt": 0, "attempts_used": 0,
+                            "repairs_used": 0, "attempts": [], "feedback": None,
+                            "last_reasons": [], "final": None})
+        elif target == "await_developer":
+            _unlink("ddl.sql", "load.sql", "tester_report.json", "verdict.json", "feedback.json")
+            _reset_rec(developer=None, tester=None, reviewer=None, reasons=[],
+                       rows=None, window=None, validation=None, edited=None)
+            if rec is not None:
+                for k in ("error", "edited_by", "edited_at", "confirmed_by", "confirmed_at"):
+                    rec.pop(k, None)
+            session.update({"attempts_used": att, "repairs_used": att,
+                            "feedback": None, "last_reasons": [], "final": None})
+        elif target in ("await_developer_confirm", "await_tester"):
+            _unlink("tester_report.json", "verdict.json", "feedback.json")
+            _reset_rec(tester=None, reviewer=None, reasons=[])
+            session.update({"feedback": None, "last_reasons": [], "final": None})
+        elif target == "await_tester_confirm":
+            _unlink("verdict.json", "feedback.json")
+            _reset_rec(reviewer=None, reasons=[])
+            session.update({"feedback": None, "last_reasons": [], "final": None})
+        elif target == "await_reviewer":
+            _unlink("verdict.json", "feedback.json")
+            _reset_rec(reviewer=None, reasons=[])
+            session.update({"feedback": None, "last_reasons": [], "final": None})
+        elif target == "await_reviewer_confirm":
+            _unlink("feedback.json")
+            session.update({"feedback": None, "final": None})
+        session["stage"] = target
+        session["status"] = "active"
+        _log(session, d, "Human", "step_back", "ok",
+             summary=f"人工返回上一步：{cur} → {target}（操作人 {by}；已清除下游产物）",
+             by=by, from_stage=cur, to_stage=target)
         _save(session, d)
         return _detail(session, d)
 
 
 def decide_repair(sid: str, *, approve: bool = True, reason: str = "",
-                  by: str = "owner", console_dir: Path | str | None = None) -> dict:
+                  by: str = DEFAULT_OPERATOR, console_dir: Path | str | None = None) -> dict:
     """【人工审批 2/3】Reviewer 打回（或 Developer 失败）后：同意打回重修 / 转人工终止。"""
     with _lock(sid):
         session, d = _load_for_update(sid, console_dir)
         _require_stage(session, "await_repair_decision", "打回重修决策")
-        by = str(by or "").strip() or "owner"
+        by = str(by or "").strip() or DEFAULT_OPERATOR
         att = int(session.get("attempt") or 0)
         if approve:
             if att >= int(session.get("max_repairs") or MAX_REPAIRS):
@@ -1244,12 +1953,84 @@ def decide_repair(sid: str, *, approve: bool = True, reason: str = "",
         return _detail(session, d)
 
 
-def final_approve(sid: str, *, by: str = "owner", console_dir: Path | str | None = None) -> dict:
-    """【人工审批 2】Reviewer 放行后的终审确认：验收交付 → done。"""
+_PUBLISH_LOCK = threading.RLock()
+
+
+def _rewrite_sql_to_adadm(sql: str) -> str:
+    """把沙箱 SQL（dev schema）改写为上线 SQL（adadm schema）：去建 schema、dev. → adadm."""
+    out = []
+    for ln in sql.splitlines():
+        if re.match(r"^\s*CREATE\s+SCHEMA\b", ln, re.I):
+            continue
+        out.append(re.sub(r"\bdev\.", "adadm.", ln))
+    return "\n".join(out).strip()
+
+
+def publish_delivery(session: dict, d: Path, *, db_path: Path | str | None = None) -> dict:
+    """交付放行后把目标表发布上线到底库 ``adadm.<target>``（用冻结产物 DDL + 加工口径重放）。
+
+    - 幂等：``adadm.<target>`` 已有数据（已上线）则跳过，不覆盖已有物理表；
+    - 发布失败不抛出，返回 ``error`` 记入 ``final.published``（交付本身不因发布回滚）。
+    """
+    spec = session.get("spec") or {}
+    target = str((spec.get("target") or {}).get("table") or "")
+    if not re.match(r"^[A-Za-z_][A-Za-z0-9_]*$", target):
+        return {"published": False, "table": target, "error": "DDL缺少合法目标表名"}
+    db = demand._db_path(db_path)
+    if not db.exists():
+        return {"published": False, "table": target, "error": f"底库不存在：{db}"}
+    cur = demand.table_status(target, db_path=db)
+    if cur["online"]:
+        return {"published": False, "table": target, "already_online": True,
+                "rows": cur["rows"], "at": _now(),
+                "note": f"adadm.{target} 已上线，跳过重复发布"}
+    att = int(session.get("attempt") or 0)
+    a_dir = d / "attempts" / f"a{att}"
+    ddl_p, load_p = a_dir / "ddl.sql", a_dir / "load.sql"
+    if not (ddl_p.exists() and load_p.exists()):
+        return {"published": False, "table": target,
+                "error": "缺少 Developer 产物（ddl.sql / load.sql）"}
+    ddl_sql = _rewrite_sql_to_adadm(ddl_p.read_text(encoding="utf-8"))
+    load_sql = _rewrite_sql_to_adadm(load_p.read_text(encoding="utf-8"))
+    try:
+        con = duckdb.connect(str(db))
+    except Exception as exc:  # noqa: BLE001
+        return {"published": False, "table": target, "error": f"打开底库失败：{exc}"}
+    try:
+        con.execute("BEGIN")
+        for stmt in [x.strip() for x in ddl_sql.split(";") if x.strip()]:
+            con.execute(stmt)
+        for stmt in [x.strip() for x in load_sql.split(";") if x.strip()]:
+            con.execute(stmt)
+        rows = int(con.execute(f"select count(*) from adadm.{target}").fetchone()[0])
+        con.execute("COMMIT")
+        return {"published": True, "table": target, "rows": rows, "at": _now(),
+                "note": f"adadm.{target} 已上线（{rows} 行）"}
+    except Exception as exc:  # noqa: BLE001
+        try:
+            con.execute("ROLLBACK")
+        except Exception:  # noqa: BLE001
+            pass
+        return {"published": False, "table": target,
+                "error": f"{type(exc).__name__}: {exc}"[:300]}
+    finally:
+        con.close()
+
+
+def final_approve(sid: str, *, by: str = DEFAULT_OPERATOR,
+                  console_dir: Path | str | None = None) -> dict:
+    """【人工审批 2】Reviewer 放行后的终审确认：验收交付 → done，并把目标表发布上线 adadm."""
     with _lock(sid):
         session, d = _load_for_update(sid, console_dir)
         _require_stage(session, "await_final_approval", "终审放行")
-        by = str(by or "").strip() or "owner"
+        by = str(by or "").strip() or DEFAULT_OPERATOR
+        pub = {"published": False, "skipped": True}
+        if not os.environ.get("ADQUEST_NO_PUBLISH"):
+            with _PUBLISH_LOCK:
+                try:
+                    pub = publish_delivery(session, d)
+                except Exception as exc:  # noqa: BLE001
+                    pub = {"published": False, "error": f"{type(exc).__name__}: {exc}"[:300]}
         session["stage"] = "done"
         session["status"] = "done"
         session["final"] = {
@@ -1258,10 +2039,19 @@ def final_approve(sid: str, *, by: str = "owner", console_dir: Path | str | None
             "attempts_used": session.get("attempts_used"),
             "repairs_used": session.get("repairs_used"),
             "spec_sha256": (session.get("approval") or {}).get("sha256"),
+            "published": pub,
         }
+        pub_note = ""
+        if pub.get("published"):
+            pub_note = f"；目标表上线 adadm.{pub.get('table')}（{pub.get('rows')} 行）"
+        elif pub.get("already_online"):
+            pub_note = f"；目标表 adadm.{pub.get('table')} 已上线（跳过重复发布）"
+        elif pub.get("error"):
+            pub_note = f"；目标表上线失败：{str(pub.get('error'))[:80]}"
         _log(session, d, "Human", "final_approve", "ok",
              summary=(f"人工终审放行（{by}）→ 已交付 {session.get('task_id')}："
-                      f"attempts={session.get('attempts_used')}，修复 {session.get('repairs_used')} 次"),
-             by=by, task_id=session.get("task_id"))
+                      f"attempts={session.get('attempts_used')}，修复 {session.get('repairs_used')} 次"
+                      f"{pub_note}"),
+             by=by, task_id=session.get("task_id"), published=pub)
         _save(session, d)
         return _detail(session, d)

@@ -34,6 +34,12 @@ from sqlglot import exp
 ROOT = Path(__file__).resolve().parents[3]
 BASE_DB = ROOT / "adquest.duckdb"
 RUNS = ROOT / "runs"
+
+
+def base_db_path() -> Path:
+    """底库路径：默认 ROOT/adquest.duckdb；可用环境变量 ADQUEST_BASE_DB 指向一份副本（测试隔离 / 演练）。"""
+    env = os.environ.get("ADQUEST_BASE_DB")
+    return Path(env) if env else BASE_DB
 TABLES_YAML = ROOT / "semantic" / "tables.yaml"
 
 ALLOWED_TOOLS = frozenset({"execute_sql", "read_file", "write_file"})
@@ -161,7 +167,7 @@ class Sandbox:
             raise ValueError(f"run_id 非法：{run_id!r}（只许字母数字与 _.-）")
         self.run_id = str(run_id)
         self.runs_dir = Path(runs_dir) if runs_dir else RUNS
-        self.base_db = Path(base_db) if base_db else BASE_DB
+        self.base_db = Path(base_db) if base_db else base_db_path()
         self.run_dir = (self.runs_dir / self.run_id).resolve()
         if self.run_dir.parent != self.runs_dir.resolve():
             raise ValueError(f"run_dir 越界：{self.run_dir}")

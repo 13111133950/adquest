@@ -240,12 +240,17 @@ def plan_build(spec: dict, sem: dict | None = None) -> dict:
         raise DeveloperError(f"源表 {source} 没有可加数值列，无法生成建表计划")
 
     columns: list[dict] = []
+    spec_out = {oc["name"]: oc for oc in (spec.get("output_columns") or [])}
     for name in group_cols:
+        meta = spec_out.get(name) or {}
+        src_c = src_cols[name]
+        # 输出列以规格（审批① 冻结的 output_columns）为准：改 DDL 注释/类型后同步 JSON，预演须随之更新；
+        # 未在 output_columns 里的度量列（自动派生）仍取语义层。
         columns.append({
             "name": name,
-            "type": _sql_type(src_cols[name].get("type", "string")),
+            "type": _sql_type(meta.get("type") or src_c.get("type", "string")),
             "agg": None,
-            "cn": src_cols[name].get("cn", name),
+            "cn": meta.get("cn") or src_c.get("cn", name),
         })
     for name in measures:
         columns.append({
@@ -724,8 +729,15 @@ def validate_ddl(spec: dict, plan: dict, ddl_sql: str) -> list[str]:
     return errs
 
 
-def _extended_schema_and_whitelist(plan: dict) -> tuple[dict, dict]:
-    """把目标表临时登记进 schema / 白名单，供 R1–R19 校验建表 SQL 引用目标表。"""
+def _extended_schema_and_whitelist(plan: dict, authorized: set[str] | None = None) -> tuple[dict, dict]:
+    """把目标表临时登记进 schema / 白名单，供 R1–R19 校验建表 SQL 引用目标表。
+
+    ``build/whitelist.json`` 只收 exposure=query 列；devagent 冻结规格可通过 ``restricted_columns``
+    显式授权受限列（能算数、不点名）。这类列 R4 由 ``allowed_restricted`` 放行，但 R3 的列白名单
+    原本没有它们 —— 带别名前缀的 SQL（`s0.pay_amt`）或派生表里的无前缀列（`principle_name`）
+    会被误报「不在该表白名单」（2026-12-17 会话 N261217_dda9 实测）。这里把规格授权、且确实存在于
+    源表 schema 的受限列补进对应表白名单（仅 devagent 校验用，不改 build/whitelist.json）。
+    """
     schema = copy.deepcopy(load_schema(ROOT))
     schema["tables"].append({
         "name": plan["target"],
@@ -752,16 +764,30 @@ def _extended_schema_and_whitelist(plan: dict) -> tuple[dict, dict]:
         wl["tables"][plan["target"]] = merged
     else:
         wl["tables"][plan["target"]] = target_cols
+    authorized = set(authorized or ())
+    if authorized and isinstance(wl.get("tables"), dict):
+        for tab in schema["tables"]:
+            tname = tab.get("name")
+            if tname not in wl["tables"]:
+                continue
+            cols = {c.get("n") for c in (tab.get("columns") or [])}
+            extra = [c for c in sorted(authorized) if c in cols]
+            if not extra:
+                continue
+            cur = list(wl["tables"].get(tname) or [])
+            cur += [c for c in extra if c not in cur]
+            wl["tables"][tname] = cur
     return schema, wl
 
 
 def validate_load_sql(spec: dict, plan: dict, load_sql: str, window: dict) -> list[str]:
-    schema, wl = _extended_schema_and_whitelist(plan)
+    authorized = set(spec.get("restricted_columns") or [])
+    schema, wl = _extended_schema_and_whitelist(plan, authorized)
     res = check_sql(
         load_sql, schema, whitelist=wl,
         question=spec["raw"]["business_ask"],
         window=(window["start"], window["end"]),
-        allowed_restricted=set(spec.get("restricted_columns") or []),
+        allowed_restricted=authorized,
         allowed_schemas={WORK_SCHEMA},
     )
     errs = [f"[{v.code}] {v.msg}" for v in res.violations]

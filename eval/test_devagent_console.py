@@ -21,6 +21,7 @@
 from __future__ import annotations
 
 import json
+import os
 import shutil
 import sys
 import tempfile
@@ -30,6 +31,7 @@ import urllib.request
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
+os.environ.setdefault("ADQUEST_NO_PUBLISH", "1")  # 单测不改真实 adadm 底库（上线发布另有专测）
 sys.path.insert(0, str(ROOT / "src"))
 sys.path.insert(0, str(ROOT / "eval"))
 
@@ -190,12 +192,63 @@ def main() -> int:
             s["stage"] == "spec_draft" and s["spec"]["target"]["table"] == "mid_buy_convert_group_1d"
             and not (d / "specs" / "A1.json").exists() and not (d / "specs" / "manifest.json").exists())
         pv = s.get("ddl_preview") or {}
-        chk("审批① DDL 预览：起草后即带目标表建表 DDL（CREATE TABLE / PRIMARY KEY / 粒度键）与源表结构",
+        src_ddl = (pv.get("source_ddl") or [{}])[0].get("ddl", "")
+        chk("审批① DDL 预览（HiveSQL）：目标表带分区字段 dt + 逐列 COMMENT，源表同样 HiveSQL 口径",
             pv.get("ok") is True
-            and "CREATE TABLE dev.mid_buy_convert_group_1d" in (pv.get("target_ddl") or "")
-            and "PRIMARY KEY (group_id, dt)" in (pv.get("target_ddl") or "")
+            and "CREATE TABLE IF NOT EXISTS adadm.mid_buy_convert_group_1d (" in (pv.get("target_ddl") or "")
+            and "group_id STRING COMMENT '投放单元 ID'" in (pv.get("target_ddl") or "")
+            and "ad_cost DECIMAL(18,2) COMMENT '投放消耗'" in (pv.get("target_ddl") or "")
+            and "PARTITIONED BY (dt STRING COMMENT '分区日期（yyyyMMdd）')" in (pv.get("target_ddl") or "")
+            and "STORED AS PARQUET;" in (pv.get("target_ddl") or "")
+            and "PRIMARY KEY" not in (pv.get("target_ddl") or "")
+            and "CREATE TABLE dev.mid_buy_convert_group_1d" in (pv.get("sandbox_ddl") or "")
+            and "PRIMARY KEY (group_id, dt)" in (pv.get("sandbox_ddl") or "")
             and (pv.get("source_ddl") or [{}])[0].get("table") == "mid_buy_convert_1d"
-            and "CREATE TABLE adadm.mid_buy_convert_1d" in (pv.get("source_ddl") or [{}])[0].get("ddl", ""))
+            and "CREATE TABLE IF NOT EXISTS adadm.mid_buy_convert_1d (" in src_ddl
+            and "pay_amt DECIMAL(18,2) COMMENT '付费金额 [restricted]'" in src_ddl
+            and "PARTITIONED BY (dt STRING COMMENT" in src_ddl)
+        # 审批① DDL 手工修改 → 反向同步 spec JSON（阶段 8.11）
+        # A1 为最小闭环（无 build）：输出列 group_id / dt / principle_id 可改；ad_cost / pay_amt 等度量列由语义层自动派生、只读
+        rt = workflow.ddl_sync(s["spec"], pv["target_ddl"])
+        chk("ddl_sync 往返：原样 DDL → spec 不变（零改动）",
+            rt["spec"] == s["spec"] and rt["changes"] == [] and rt["preview"]["ok"] is True)
+        ddl_c = pv["target_ddl"].replace("COMMENT '投放单元 ID'", "COMMENT '投放单元编号'")
+        syn_c = workflow.ddl_sync(s["spec"], ddl_c)
+        oc_gid = next(c for c in syn_c["spec"]["output_columns"] if c["name"] == "group_id")
+        chk("ddl_sync 改列 COMMENT：JSON output_columns.cn 同步，预演 DDL 带新注释",
+            oc_gid["cn"] == "投放单元编号"
+            and any("group_id 注释 投放单元 ID → 投放单元编号" in x for x in syn_c["changes"])
+            and "COMMENT '投放单元编号'" in syn_c["preview"]["target_ddl"])
+        ddl_t = pv["target_ddl"].replace("principle_id STRING", "principle_id BIGINT")
+        syn_t = workflow.ddl_sync(s["spec"], ddl_t)
+        chk("ddl_sync 改列类型：JSON output_columns.type 同步为 bigint",
+            next(c for c in syn_t["spec"]["output_columns"] if c["name"] == "principle_id")["type"] == "bigint"
+            and any("principle_id 类型 string → bigint" in x for x in syn_t["changes"])
+            and "principle_id BIGINT COMMENT '委托人 ID'" in syn_t["preview"]["target_ddl"])
+        ddl_del = "\n".join(l for l in pv["target_ddl"].splitlines()
+                            if not l.strip().startswith("principle_id "))
+        syn_d = workflow.ddl_sync(s["spec"], ddl_del)
+        chk("ddl_sync 删列：未被依赖的输出列从 JSON 与预演 DDL 移除",
+            not any(c["name"] == "principle_id" for c in syn_d["spec"]["output_columns"])
+            and "principle_id" not in syn_d["preview"]["target_ddl"]
+            and any("删除列 principle_id" in x for x in syn_d["changes"]))
+        err_auto = str(_expect_error(
+            lambda: workflow.ddl_sync(s["spec"], pv["target_ddl"].replace("pay_amt DECIMAL(18,2)", "pay_amt BIGINT")),
+            "bad_request") or "")
+        chk("ddl_sync 拒绝：无 build 任务的自动派生度量列（pay_amt）类型/COMMENT 不可改，提示可改的输出列",
+            "自动派生" in err_auto and "可改输出列" in err_auto and "group_id" in err_auto)
+        ddl_del_grain = "\n".join(l for l in pv["target_ddl"].splitlines() if not l.strip().startswith("group_id "))
+        ddl_add = pv["target_ddl"].replace(
+            "  principle_id STRING COMMENT '委托人 ID'",
+            "  principle_id STRING COMMENT '委托人 ID',\n  new_col BIGINT COMMENT '新列'")
+        err_grain = str(_expect_error(lambda: workflow.ddl_sync(s["spec"], ddl_del_grain), "bad_request") or "")
+        err_add = str(_expect_error(lambda: workflow.ddl_sync(s["spec"], ddl_add), "bad_request") or "")
+        chk("ddl_sync 拒绝：删粒度键 / 乱加列 / 非法 DDL / 空 spec → bad_request 且不改原 spec",
+            "粒度键" in err_grain and "新增列" in err_add
+            and _expect_error(lambda: workflow.ddl_sync(s["spec"], "hello"), "bad_request") is not None
+            and _expect_error(lambda: workflow.ddl_sync(None, pv["target_ddl"]), "bad_request") is not None
+            and workflow.get_session(fid, console_dir=cdir)["spec"] == s["spec"]
+            and not (d / "specs" / "manifest.json").exists())
         # 非法编辑：改坏目标表 → 校验不过、不冻结
         bad_spec = json.loads(json.dumps(s["spec"]))
         bad_spec["target"]["table"] = ""
@@ -234,34 +287,49 @@ def main() -> int:
         s = workflow.step_developer(fid, console_dir=cdir)
         art = s["artifacts"]
         cur = next(a for a in s["attempts"] if a["attempt"] == 0)
-        chk("Developer：生成 DDL / 装载 SQL，沙箱建表 >0 行，窗口已解析",
-            s["stage"] == "await_tester" and "CREATE TABLE" in art["ddl_sql"].upper()
+        chk("Developer：生成 DDL / 装载 SQL，沙箱建表 >0 行，窗口已解析；停在产物人工确认",
+            s["stage"] == "await_developer_confirm" and "CREATE TABLE" in art["ddl_sql"].upper()
             and "adadm.mid_buy_convert_1d" in art["load_sql"] and cur["rows"] > 0
             and cur["developer"] == "ok" and cur["validation"]["ok"] is True
-            and bool((cur.get("window") or {}).get("start")) and bool((cur.get("window") or {}).get("end")))
+            and bool((cur.get("window") or {}).get("start")) and bool((cur.get("window") or {}).get("end"))
+            and s.get("can_back") is True and s.get("back_to") == "await_developer")
         chk("Developer 产物落 attempts/a0/{ddl,load}.sql",
             (d / "attempts" / "a0" / "ddl.sql").exists() and (d / "attempts" / "a0" / "load.sql").exists())
+        s = workflow.confirm_developer(fid, by="李一飞", console_dir=cdir)
+        cur = next(a for a in s["attempts"] if a["attempt"] == 0)
+        chk("人工确认 ③ Developer 产物（未修改）→ await_tester，记录 confirmed_by / edited 不置真",
+            s["stage"] == "await_tester" and cur.get("confirmed_by") == "李一飞"
+            and bool(cur.get("confirmed_at")) and cur.get("edited") is not True
+            and any(e["role"] == "Human" and e["action"] == "confirm_developer" for e in s["steps"]))
         s = workflow.step_tester(fid, console_dir=cdir)
         rep = s["artifacts"]["tester_report"] or {}
         dbs = list((d / "sandboxes").glob("*/work.duckdb"))
-        chk("Tester：报告 pass 且用例全过（total>0），沙箱 work.duckdb 已截断为 0 字节",
-            s["stage"] == "await_reviewer" and rep.get("verdict") == "pass"
+        chk("Tester：报告 pass 且用例全过（total>0），沙箱 work.duckdb 已截断为 0 字节；停在结果人工确认",
+            s["stage"] == "await_tester_confirm" and rep.get("verdict") == "pass"
             and rep["summary"]["total"] > 0 and rep["summary"]["passed"] == rep["summary"]["total"]
             and (d / "attempts" / "a0" / "tester_report.json").exists()
             and bool(dbs) and all(p.stat().st_size == 0 for p in dbs))
+        s = workflow.confirm_tester(fid, by="李一飞", console_dir=cdir)
+        chk("人工确认 ④ Tester 结果 → await_reviewer",
+            s["stage"] == "await_reviewer"
+            and any(e["role"] == "Human" and e["action"] == "confirm_tester" for e in s["steps"]))
         s = workflow.step_reviewer(fid, console_dir=cdir)
         vd = s["artifacts"]["verdict"] or {}
-        chk("Reviewer：七规则全过 → await_final_approval（等人工终审，不自动交付）",
-            s["stage"] == "await_final_approval" and vd.get("verdict") == "pass"
+        chk("Reviewer：七规则全过，停在裁决人工确认（await_reviewer_confirm，不自动交付）",
+            s["stage"] == "await_reviewer_confirm" and vd.get("verdict") == "pass"
             and vd["summary"]["rules_total"] == len(reviewer.RULES)
             and vd["summary"]["rules_passed"] == len(reviewer.RULES)
             and not (vd.get("reasons") or []) and s["status"] == "active")
+        s = workflow.confirm_reviewer(fid, by="李一飞", console_dir=cdir)
+        chk("人工确认 ⑤ Reviewer 放行 → await_final_approval",
+            s["stage"] == "await_final_approval"
+            and any(e["role"] == "Human" and e["action"] == "confirm_reviewer" for e in s["steps"]))
         s = workflow.final_approve(fid, by="李一飞", console_dir=cdir)
         trace_lines = [x for x in (d / "trace.jsonl").read_text(encoding="utf-8").splitlines() if x.strip()]
         chk("人工终审放行：stage=done / status=done，attempts=1、修复 0，日志与 trace 对齐",
             s["stage"] == "done" and s["status"] == "done"
             and s["final"]["approved_by"] == "李一飞" and s["attempts_used"] == 1
-            and s["repairs_used"] == 0 and len(s["steps"]) == 8 and len(trace_lines) == 8
+            and s["repairs_used"] == 0 and len(s["steps"]) == 11 and len(trace_lines) == 11
             and any(e["role"] == "Human" and e["action"] == "approve_spec" for e in s["steps"])
             and any(e["role"] == "Human" and e["action"] == "final_approve" for e in s["steps"]))
         chk("终态后继续操作 → stage 错误；会话详情带 artifacts / files",
@@ -417,17 +485,22 @@ def main() -> int:
         workflow.step_analyst(rp_id, console_dir=cdir)
         workflow.approve_spec(rp_id, console_dir=cdir)
         workflow.step_developer(rp_id, console_dir=cdir)
+        workflow.confirm_developer(rp_id, console_dir=cdir)
         workflow.step_tester(rp_id, console_dir=cdir)
+        workflow.confirm_tester(rp_id, console_dir=cdir)
 
         orig_review = reviewer.review
         orig_dev = workflow.developer.run_frozen
         try:
             reviewer.review = lambda spec, ddl_sql, load_sql, tests=None, report=None, **kw: _fake_reject(spec)
             s = workflow.step_reviewer(rp_id, console_dir=cdir)
+            s_conf = s
+            s = workflow.confirm_reviewer(rp_id, by="李一飞", console_dir=cdir)
         finally:
             reviewer.review = orig_review
-        chk("Reviewer 打回 → await_repair_decision（不自动重修，等人工审批②）",
-            s["stage"] == "await_repair_decision" and s["status"] == "active"
+        chk("Reviewer 打回：先停在 await_reviewer_confirm，人工确认后才进 await_repair_decision（不自动重修）",
+            s_conf["stage"] == "await_reviewer_confirm"
+            and s["stage"] == "await_repair_decision" and s["status"] == "active"
             and len(s["last_reasons"]) == 1 and s["last_reasons"][0]["code"] == "FAKE_RULE"
             and s["attempt"] == 0 and s["feedback"]
             and (cdir / rp_id / "attempts" / "a0" / "feedback.json").exists()
@@ -458,8 +531,11 @@ def main() -> int:
         s = workflow.decide_repair(rp_id, approve=True, console_dir=cdir)
         chk("再次同意重修 → attempt=2（上限内）", s["attempt"] == 2 and s["stage"] == "await_developer")
         s = workflow.step_developer(rp_id, console_dir=cdir)
+        s = workflow.confirm_developer(rp_id, console_dir=cdir)
         s = workflow.step_tester(rp_id, console_dir=cdir)
+        s = workflow.confirm_tester(rp_id, console_dir=cdir)
         s = workflow.step_reviewer(rp_id, console_dir=cdir)
+        s = workflow.confirm_reviewer(rp_id, console_dir=cdir)
         s = workflow.final_approve(rp_id, by="李一飞", console_dir=cdir)
         chk("第 3 次尝试通过 → 终审交付：attempts=3、修复 2，尝试历史完整",
             s["stage"] == "done" and s["attempts_used"] == 3 and s["repairs_used"] == 2
@@ -477,18 +553,29 @@ def main() -> int:
         try:
             reviewer.review = lambda spec, ddl_sql, load_sql, tests=None, report=None, **kw: _fake_reject(spec)
             workflow.step_developer(lim_id, console_dir=cdir)
+            workflow.confirm_developer(lim_id, console_dir=cdir)
             workflow.step_tester(lim_id, console_dir=cdir)
+            workflow.confirm_tester(lim_id, console_dir=cdir)
             s = workflow.step_reviewer(lim_id, console_dir=cdir)
-            chk("第 1 次打回：await_repair_decision", s["stage"] == "await_repair_decision")
+            chk("第 1 次打回：Reviewer 停在 await_reviewer_confirm，确认后 await_repair_decision",
+                s["stage"] == "await_reviewer_confirm"
+                and workflow.confirm_reviewer(lim_id, console_dir=cdir)["stage"] == "await_repair_decision")
             workflow.decide_repair(lim_id, approve=True, console_dir=cdir)
             workflow.step_developer(lim_id, console_dir=cdir)
+            workflow.confirm_developer(lim_id, console_dir=cdir)
             workflow.step_tester(lim_id, console_dir=cdir)
+            workflow.confirm_tester(lim_id, console_dir=cdir)
             s = workflow.step_reviewer(lim_id, console_dir=cdir)
-            chk("第 2 次打回（已用修复 1/2）：仍 await_repair_decision", s["stage"] == "await_repair_decision")
+            chk("第 2 次打回（已用修复 1/2）：仍 await_repair_decision",
+                s["stage"] == "await_reviewer_confirm"
+                and workflow.confirm_reviewer(lim_id, console_dir=cdir)["stage"] == "await_repair_decision")
             workflow.decide_repair(lim_id, approve=True, console_dir=cdir)
             workflow.step_developer(lim_id, console_dir=cdir)
+            workflow.confirm_developer(lim_id, console_dir=cdir)
             workflow.step_tester(lim_id, console_dir=cdir)
+            workflow.confirm_tester(lim_id, console_dir=cdir)
             s = workflow.step_reviewer(lim_id, console_dir=cdir)
+            s = workflow.confirm_reviewer(lim_id, console_dir=cdir)
         finally:
             reviewer.review = orig_review
         chk("第 3 次打回（修复已用尽 2/2）：自动 human_required，不再给重修按钮，转人工有日志",
@@ -510,8 +597,11 @@ def main() -> int:
         try:
             reviewer.review = lambda spec, ddl_sql, load_sql, tests=None, report=None, **kw: _fake_reject(spec)
             workflow.step_developer(esc_id, console_dir=cdir)
+            workflow.confirm_developer(esc_id, console_dir=cdir)
             workflow.step_tester(esc_id, console_dir=cdir)
+            workflow.confirm_tester(esc_id, console_dir=cdir)
             workflow.step_reviewer(esc_id, console_dir=cdir)
+            workflow.confirm_reviewer(esc_id, console_dir=cdir)
         finally:
             reviewer.review = orig_review
         s = workflow.decide_repair(esc_id, approve=False, reason="修复方向需人工定夺", by="李一飞",
@@ -540,7 +630,48 @@ def main() -> int:
                 and 'id="req-role"' not in html and "数据研发工程师" in html
                 and "renderDdlPreview" in html and "ddl-preview" in html
                 and "推荐已有表" in html and "按新需求起草" in html
-                and "query_sql" in html and "btn-draft-new" in html and "new: true" in html)
+                and "query_sql" in html and "btn-draft-new" in html and "new: true" in html
+                and 'id="side-flow"' in html and "Agent 工作流" in html
+                and "renderSideFlow" in html and "sideFlowModel" in html and "sf-node" in html
+                and "Agent 编队" not in html and "工作台不调用" not in html
+                and "HiveSQL" in html and "PARTITIONED BY" not in html
+                and "加工口径（LOAD SQL）" in html and "固定判据" in html and "用例明细" in html
+                and "核查依据" in html and "ruleEvidence" in html and "RULE_DESC" in html
+                and 'id="approver-name"' not in html and "引擎在线" not in html
+                and "side-foot" not in html and "终审人" not in html)
+            chk("GET /（1.4.2）：返回上一步按钮 / 推荐主按钮复制 SQL / 新建入口折叠 / 三个确认面板可编辑 SQL / 无「规格」字样",
+                'id="btn-back"' in html and "doAction('back'" in html
+                and 'id="btn-copy-sql-main"' in html and "复制查询 SQL 直接取数" in html
+                and '<details class="new-build">' in html and "仍要新建表 / 重新开发" in html
+                and 'id="btn-draft-new">✨ 按新需求起草新 DDL（LLM）</button>' in html
+                and 'id="dev-ddl"' in html and 'id="dev-load"' in html
+                and 'id="btn-confirm-dev"' in html and "confirm-developer" in html
+                and 'id="btn-confirm-tester"' in html and "confirm-tester" in html
+                and 'id="btn-confirm-reviewer"' in html and "confirm-reviewer" in html
+                and "await_developer_confirm" in html and "await_tester_confirm" in html
+                and "await_reviewer_confirm" in html
+                and "规格" not in html)
+            chk("GET /（1.4.3）：右上角工作区切换 / 侧栏 SVG 动态流程图 / 审批① 可改 DDL + JSON 折叠 + ddl-sync / ④⑤ 报告内嵌确认框",
+                'id="ws-tabs"' in html and 'class="ws-tab' in html and "工作区选择" in html
+                and "flow-canvas" in html and "ff-link" in html
+                and "ff-loop" in html and "flowGrad" in html and 'id="side-flow-bar"' in html
+                and "renderSideFlow" in html and "flow-node" in html
+                and 'id="spec-ddl-edit"' in html and 'class="spec-json-fold"' in html
+                and "ddl-sync" in html and "spec-json-fold" in html
+                and 'id="spec-ddl-edit"' in html and "JSON 已同步" in html
+                and "testerReportInner" in html and "reviewerVerdictInner" in html
+                and "hcheck-report" in html and "hcheck-btn" in html
+                and "nb-opt" not in html and "btn-use-rec" not in html
+                and "复用任务模板" not in html and "LLM 全新起草" not in html)
+            chk("GET /（1.4.5）：推荐卡主操作区只留复制 SQL、LLM 起草按钮收进折叠且旧两张说明卡移除 / 执行确认后滚回执行链路顶部 scrollToExecHead",
+                html.index('id="btn-copy-sql-main"') < html.index('<details class="new-build"')
+                and html.index('<details class="new-build"') < html.index('id="btn-draft-new"')
+                and "命中已有任务优先按模板创建" in html
+                and "按新需求起草 · 命中已有任务优先按模板创建" in html
+                and "function scrollToExecHead" in html and "scrollToExecHead();" in html
+                and 'id="bench-exec-head"' in html
+                and "keepViewport" not in html
+                and "bench-flow-hint" in html)
 
             st, tj = _http(base, "/api/console/tasks")
             chk("GET /api/console/tasks：20 条任务目录（14 is_spec）",
@@ -578,10 +709,29 @@ def main() -> int:
             _http(base, f"/api/console/sessions/{rid}/analyst", method="POST", body={})
             st, rj = _http(base, f"/api/console/sessions/{rid}/ddl-preview", method="POST", body={})
             pv0 = (rj or {}).get("preview") or {}
-            chk("POST ddl-preview（当前草案）→ 200，带目标表 DDL 预览",
+            chk("POST ddl-preview（当前草案）→ 200，带目标表 HiveSQL DDL 预览（分区 + COMMENT）",
                 st == 200 and rj.get("ok") is True and pv0.get("ok") is True
-                and "CREATE TABLE dev." in (pv0.get("target_ddl") or "")
-                and "PRIMARY KEY" in (pv0.get("target_ddl") or ""))
+                and "CREATE TABLE IF NOT EXISTS adadm.mid_buy_convert_group_1d (" in (pv0.get("target_ddl") or "")
+                and "PARTITIONED BY (dt STRING COMMENT" in (pv0.get("target_ddl") or "")
+                and "COMMENT '投放消耗'" in (pv0.get("target_ddl") or "")
+                and "CREATE TABLE dev." in (pv0.get("sandbox_ddl") or "")
+                and "PRIMARY KEY" in (pv0.get("sandbox_ddl") or ""))
+            cur_spec = workflow.get_session(rid, console_dir=cdir)["spec"]
+            ddl_edit = pv0["target_ddl"].replace("COMMENT '投放单元 ID'", "COMMENT '投放单元编号-HTTP改'")
+            st, rj = _http(base, f"/api/console/sessions/{rid}/ddl-sync", method="POST",
+                           body={"spec": cur_spec, "ddl": ddl_edit})
+            chk("POST ddl-sync：手工改 DDL → 200，返回同步后的 spec（cn 更新 + changes）与预览，不落盘会话草案",
+                st == 200 and rj.get("ok") is True
+                and next(c for c in rj["spec"]["output_columns"] if c["name"] == "group_id")["cn"] == "投放单元编号-HTTP改"
+                and any("投放单元编号-HTTP改" in x for x in (rj.get("changes") or []))
+                and "COMMENT '投放单元编号-HTTP改'" in ((rj.get("preview") or {}).get("target_ddl") or "")
+                and workflow.get_session(rid, console_dir=cdir)["spec"] == cur_spec
+                and workflow.get_session(rid, console_dir=cdir)["stage"] == "spec_draft")
+            st, rj = _http(base, f"/api/console/sessions/{rid}/ddl-sync", method="POST",
+                           body={"spec": cur_spec, "ddl": "not a ddl"})
+            chk("POST ddl-sync 非法 DDL → 400 code=bad_request",
+                st == 400 and rj["ok"] is False and rj.get("code") == "bad_request"
+                and "解析失败" in (rj.get("error") or ""))
             st, rj = _http(base, f"/api/console/sessions/{rid}/redraft-spec", method="POST",
                            body={"instruction": "瞎改一通"})
             chk("POST redraft-spec 无法识别的说明 → 400 code=bad_request",
@@ -610,16 +760,19 @@ def main() -> int:
             hid = rj["session"]["id"]
             steps = [("router", {}), ("analyst", {}),
                      ("redraft-spec", {"instruction": "重新起草", "by": "HTTP测试员"}),
-                     ("approve-spec", {}), ("developer", {}), ("tester", {}), ("reviewer", {})]
+                     ("approve-spec", {}), ("developer", {}), ("confirm-developer", {}),
+                     ("tester", {}), ("confirm-tester", {}),
+                     ("reviewer", {}), ("confirm-reviewer", {})]
             last = None
             for act, body in steps:
                 st, rj = _http(base, f"/api/console/sessions/{hid}/{act}", method="POST", body=body)
                 last = (st, rj)
                 if not (st == 200 and rj["ok"]):
                     break
-            chk("HTTP 逐环推进 A1：router→analyst→redraft-spec→approve-spec→developer→tester→reviewer 全 200",
+            chk("HTTP 逐环推进 A1：router→analyst→redraft-spec→approve-spec→developer→confirm-developer→tester→confirm-tester→reviewer→confirm-reviewer 全 200（未传确认人默认数据研发工程师）",
                 last is not None and last[0] == 200 and last[1]["session"]["stage"] == "await_final_approval"
-                and last[1]["session"]["artifacts"]["verdict"]["verdict"] == "pass",
+                and last[1]["session"]["artifacts"]["verdict"]["verdict"] == "pass"
+                and last[1]["session"]["approval"]["confirmed_by"] == "数据研发工程师",
                 str(last)[:180])
             st, rj = _http(base, f"/api/console/sessions/{hid}/final-approve", method="POST",
                            body={"by": "HTTP测试员"})
@@ -655,6 +808,68 @@ def main() -> int:
             chk("POST delete → 删除会话目录，GET 详情 404，重复删除 404",
                 st == 200 and rj.get("ok") is True and rj.get("deleted") == sid2
                 and st2 == 404 and st3 == 404 and rj3["ok"] is False)
+
+            # ---------- 8b. HTTP：③ 产物人工修改 + 返回上一步 ----------
+            st, rj = _http(base, "/api/console/sessions", method="POST",
+                           body={"text": entries["A1"]["raw"], "role": "data_engineer"})
+            eid = rj["session"]["id"]
+            for act, body in [("router", {}), ("analyst", {}), ("approve-spec", {}), ("developer", {})]:
+                st, rj = _http(base, f"/api/console/sessions/{eid}/{act}", method="POST", body=body)
+            ed = cdir / eid
+            orig_load = (ed / "attempts" / "a0" / "load.sql").read_text(encoding="utf-8")
+            bad_load = orig_load.replace("adadm.mid_buy_convert_1d", "adadm.mid_not_exist_1d")
+            st, rj = _http(base, f"/api/console/sessions/{eid}/confirm-developer", method="POST",
+                           body={"load_sql": bad_load, "by": "HTTP测试员"})
+            st_after = workflow.get_session(eid, console_dir=cdir)
+            chk("HTTP confirm-developer 非法修改 → 400，提示静态校验失败，阶段与产物不变",
+                st == 400 and rj["ok"] is False and "静态校验" in (rj.get("error") or "")
+                and st_after["stage"] == "await_developer_confirm"
+                and (ed / "attempts" / "a0" / "load.sql").read_text(encoding="utf-8") == orig_load)
+            good_load = orig_load.rstrip("\n") + "\n-- 人工核对：口径无误\n"
+            st, rj = _http(base, f"/api/console/sessions/{eid}/confirm-developer", method="POST",
+                           body={"load_sql": good_load, "by": "HTTP测试员"})
+            att0 = next(a for a in (rj.get("session") or {}).get("attempts", []) if a.get("attempt") == 0)
+            chk("HTTP confirm-developer 合法修改 → 200 await_tester，产物文件更新且 attempts[0].edited=True",
+                st == 200 and rj["session"]["stage"] == "await_tester"
+                and att0.get("edited") is True and att0.get("edited_by") == "HTTP测试员"
+                and att0.get("confirmed_by") == "HTTP测试员"
+                and "-- 人工核对：口径无误" in (ed / "attempts" / "a0" / "load.sql").read_text(encoding="utf-8")
+                and any(e["action"] == "confirm_developer" and e.get("edited") is True
+                        for e in rj["session"]["steps"]))
+            st, rj = _http(base, f"/api/console/sessions/{eid}/back", method="POST", body={"by": "HTTP测试员"})
+            chk("HTTP back：await_tester → await_developer_confirm，保留 ddl/load 产物",
+                st == 200 and rj["session"]["stage"] == "await_developer_confirm"
+                and (ed / "attempts" / "a0" / "load.sql").exists()
+                and any(e["action"] == "step_back" and e.get("by") == "HTTP测试员"
+                        for e in rj["session"]["steps"]))
+            st, rj = _http(base, f"/api/console/sessions/{eid}/back", method="POST", body={})
+            chk("HTTP back：await_developer_confirm → await_developer，清掉 ddl/load 等产物",
+                st == 200 and rj["session"]["stage"] == "await_developer"
+                and not (ed / "attempts" / "a0" / "load.sql").exists()
+                and not (ed / "attempts" / "a0" / "ddl.sql").exists())
+            st, rj = _http(base, f"/api/console/sessions/{eid}/back", method="POST", body={})
+            chk("HTTP back：await_developer → spec_draft，解冻 DDL（删 spec / manifest 条目 / tests.yaml / attempts）",
+                st == 200 and rj["session"]["stage"] == "spec_draft"
+                and rj["session"]["approval"] is None
+                and not (ed / "specs" / "A1.json").exists()
+                and not (ed / "tests" / "A1" / "tests.yaml").exists()
+                and not (ed / "attempts").exists()
+                and rj["session"]["spec"] is not None)
+            st, rj = _http(base, f"/api/console/sessions/{eid}/back", method="POST", body={})
+            chk("HTTP back：spec_draft → routed_develop，清 DDL 草案与 draft_source",
+                st == 200 and rj["session"]["stage"] == "routed_develop"
+                and rj["session"]["spec"] is None and rj["session"]["draft_source"] is None)
+            st, rj = _http(base, f"/api/console/sessions/{eid}/back", method="POST", body={})
+            chk("HTTP back：routed_develop → new，清路由结论与推荐",
+                st == 200 and rj["session"]["stage"] == "new"
+                and rj["session"]["router"] is None and rj["session"]["recommendation"] is None)
+            st, rj = _http(base, f"/api/console/sessions/{eid}/back", method="POST", body={})
+            st_done, _ = _http(base, f"/api/console/sessions/{hid}/back", method="POST", body={})
+            chk("HTTP back：初始阶段 new 再返回 → 409 code=stage；已完成会话 hid 返回 → 409",
+                st == 409 and rj["ok"] is False and rj.get("code") == "stage" and st_done == 409)
+            st, rj = _http(base, f"/api/console/sessions/{eid}/confirm-developer", method="POST", body={})
+            chk("HTTP confirm-developer 阶段不符（new）→ 409 code=stage",
+                st == 409 and rj["ok"] is False and rj.get("code") == "stage")
         finally:
             srv.shutdown()
             srv.server_close()

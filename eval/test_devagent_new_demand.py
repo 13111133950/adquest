@@ -26,6 +26,7 @@ from __future__ import annotations
 
 import copy
 import json
+import os
 import re
 import shutil
 import sys
@@ -38,10 +39,11 @@ from pathlib import Path
 import duckdb
 
 ROOT = Path(__file__).resolve().parents[1]
+os.environ.setdefault("ADQUEST_NO_PUBLISH", "1")  # 单测默认不改真实底库；上线发布用例用临时副本库显式验证
 sys.path.insert(0, str(ROOT / "src"))
 sys.path.insert(0, str(ROOT / "eval"))
 
-from adquest.devagent import demand, reviewer, webapp, workflow  # noqa: E402
+from adquest.devagent import demand, developer, reviewer, webapp, workflow  # noqa: E402
 from adquest.devagent.spec import analyst, new_demand, validate as spec_validate  # noqa: E402
 from adquest.generation import llm  # noqa: E402
 
@@ -150,12 +152,14 @@ def main() -> int:
             and len(rm.get("sample_columns") or []) == len(rm["sample_rows"][0]),
             str(rm)[:200])
 
-        r_a1 = demand.recommend(entries["A1"]["raw"], task_id="A1")
-        chk("命中已有需求 A1 但目标表未上线 → 不推荐直查，提示可按任务 A1 起草开发",
-            r_a1["hit"] is True and r_a1["task_id"] == "A1" and r_a1["recommended"] is None
-            and "尚未上线" in r_a1["note"] and "A1" in r_a1["note"]
-            and r_a1["candidates"][0]["table_online"] is False
-            and r_a1["candidates"][0]["target_table"] == "mid_buy_convert_group_1d")
+        off_e = entries["A2"]
+        off_table = off_e["target_table"]
+        r_off = demand.recommend(off_e["raw"], task_id="A2")
+        chk("命中已有需求 A2 但目标表未上线 → 不推荐直查，提示可按任务 A2 起草开发",
+            r_off["hit"] is True and r_off["task_id"] == "A2" and r_off["recommended"] is None
+            and "尚未上线" in r_off["note"] and "A2" in r_off["note"]
+            and r_off["candidates"][0]["table_online"] is False
+            and r_off["candidates"][0]["target_table"] == off_table)
 
         r_tab = demand.recommend("从 mid_game_1d 看每天各行业的投放消耗与激活量")
         rm2 = r_tab.get("recommended") or {}
@@ -184,28 +188,28 @@ def main() -> int:
                 "mid_game_1d", ["dt", "game_id"], grain=["dt", "game_id"], dt_max="20261212"
             ).count("game_id") >= 2)
 
-        # 用临时库模拟「A1 目标表已上线」→ 提示切换为推荐
+        # 用临时库模拟「A2 目标表已上线」→ 提示切换为推荐
         tmpdb = tmp / "mini.duckdb"
-        spec_a1 = analyst.draft_spec(entries["A1"])
-        out_names = [c["name"] for c in spec_a1["output_columns"]]
+        spec_off = analyst.draft_spec(off_e)
+        out_names = [c["name"] for c in spec_off["output_columns"]]
         con = duckdb.connect(str(tmpdb))
         con.execute("CREATE SCHEMA adadm")
-        con.execute("CREATE TABLE adadm.mid_buy_convert_group_1d ("
+        con.execute(f"CREATE TABLE adadm.{off_table} ("
                     + ", ".join(f'"{c}" VARCHAR' if c != "dt" else '"dt" VARCHAR' for c in out_names)
                     + ")")
-        row = ["g1" if c == "group_id" else ("20261212" if c == "dt" else "1") for c in out_names]
-        con.execute(f"INSERT INTO adadm.mid_buy_convert_group_1d VALUES ({', '.join(['?'] * len(row))})", row)
+        row = ["20261212" if c == "dt" else "1" for c in out_names]
+        con.execute(f"INSERT INTO adadm.{off_table} VALUES ({', '.join(['?'] * len(row))})", row)
         con.execute("CREATE TABLE adadm.empty_t (dt VARCHAR)")
         con.close()
         st_empty = demand.table_status("empty_t", db_path=tmpdb)
         chk("table_status（临时库）：0 行表不算上线",
             st_empty["rows"] == 0 and st_empty["online"] is False and "无数据" in st_empty["reason"])
-        r_tmp = demand.recommend(entries["A1"]["raw"], task_id="A1", db_path=tmpdb)
+        r_tmp = demand.recommend(off_e["raw"], task_id="A2", db_path=tmpdb)
         rm3 = r_tmp.get("recommended") or {}
         chk("目标表一上线 → 同一需求改为推荐已有表，查询 SQL 在临时库实测返回 1 行",
-            r_tmp["hit"] is True and rm3.get("table") == "mid_buy_convert_group_1d"
+            r_tmp["hit"] is True and rm3.get("table") == off_table
             and rm3.get("query_ok") is True and rm3.get("query_rows") == 1
-            and "adadm.mid_buy_convert_group_1d" in rm3.get("query_sql", "")
+            and f"adadm.{off_table}" in rm3.get("query_sql", "")
             and "WHERE dt BETWEEN '20261206' AND '20261212'" in rm3.get("query_sql", ""))
 
         # ================= 4. 新需求规范化 + 严格校验 =================
@@ -342,6 +346,51 @@ def main() -> int:
             and e_r_no and "restricted" in e_r_no[0] and "base_cost" in e_r_no[0]
             and e_r_ok == [] and sp_r_ok.get("restricted_columns") == ["base_cost"],
             f"{e_pii[:1]} | {e_r_no[:1]} | {e_r_ok[:1]}")
+
+        # 回归（阶段 8.12）：join 派生表 + 显式授权的受限列（pay_amt / principle_name）——
+        # 修复前 R3 白名单只收 exposure=query 列，授权列仍被误报「不在该表白名单」，
+        # 且预演不跑静态校验 → 草案能过审、到 Developer 才报错（会话 N261217_dda9）。
+        doc_rc = {
+            "target": {"layer": "mid", "table": "mid_buy_convert_group_1d", "grain": "group_id × dt"},
+            "source_tables": ["mid_buy_convert_1d", "dim_principle_df"],
+            "metrics": ["ad_cost", "ad_expo_cnt", "ad_clk_cnt", "activate_cnt"],
+            "refresh_range": {"mode": "full"},
+            "restricted_columns": ["pay_amt", "principle_name"],
+            "build": {
+                "sources": [{"alias": "s1", "table": "mid_buy_convert_1d"},
+                            {"alias": "g", "table": "dim_principle_df"}],
+                "joins": [{"left": "s1", "right": "g", "keys": ["principle_id"], "how": "left",
+                           "columns": ["principle_name"]}],
+                "day_columns": [
+                    {"name": "ad_cost", "alias": "s1", "col": "ad_cost", "agg": "sum"},
+                    {"name": "ad_expo_cnt", "alias": "s1", "col": "ad_expo_cnt", "agg": "sum"},
+                    {"name": "ad_clk_cnt", "alias": "s1", "col": "ad_clk_cnt", "agg": "sum"},
+                    {"name": "activate_cnt", "alias": "s1", "col": "activate_cnt", "agg": "sum"},
+                    {"name": "pay_cnt", "alias": "s1", "col": "pay_cnt", "agg": "sum"},
+                    {"name": "pay_amt", "alias": "s1", "col": "pay_amt", "agg": "sum"},
+                ],
+                "output_columns": ["group_id", "dt", "ad_cost", "ad_expo_cnt",
+                                   "ad_clk_cnt", "activate_cnt", "pay_cnt", "pay_amt"],
+            },
+        }
+        sp_rc = new_demand.normalize_spec(
+            copy.deepcopy(doc_rc),
+            "投放组想每天按投放单元看买量转化（消耗 / 曝光 / 点击 / 激活 / 付费笔数 / 付费金额），还要能找回委托人",
+            "N261217_rc01", sem)
+        e_rc = new_demand.validate_new_spec(sp_rc, sem=sem)
+        pl_rc = developer.plan_build(sp_rc, sem)
+        win_rc = developer.resolve_window(sp_rc["refresh_range"], new_demand._source_span(
+            sp_rc["source_tables"], sem))
+        sql_rc = developer.build_load_sql(pl_rc, win_rc)
+        chk("回归：join 派生表 + 授权受限列（pay_amt / principle_name）预演静态校验通过（R3 白名单补齐授权列）",
+            e_rc == [] and "s0.pay_amt" in sql_rc and "principle_name" in sql_rc
+            and developer.validate_load_sql(sp_rc, pl_rc, sql_rc, win_rc) == [],
+            str(e_rc)[:200])
+        bad_rc = copy.deepcopy(sp_rc)
+        bad_rc["restricted_columns"] = []
+        e_bad_rc = new_demand.validate_new_spec(bad_rc, sem=sem)
+        chk("回归：受限列未授权 → 预演阶段即拦下（不等到 Developer 才报）",
+            bool(e_bad_rc) and any("restricted" in x for x in e_bad_rc), str(e_bad_rc)[:160])
 
         # ================= 5. draft_new_spec（mock LLM） =================
         good_text = json.dumps(DOC_TRAFFIC, ensure_ascii=False)
@@ -483,11 +532,17 @@ def main() -> int:
                 and any(e["role"] == "Analyst" and e["action"] == "draft_new_spec"
                         and e.get("draft_source") == "llm_new" for e in s["steps"]))
             pv = s.get("ddl_preview") or {}
-            chk("新需求审批①：起草后即带目标表 DDL 预览（CREATE TABLE dev.mid_traffic_channel_1d / 主键 / 源表结构）",
+            chk("新需求审批①：起草后即带 HiveSQL 目标表 DDL 预览（分区 dt + 字段 COMMENT + 源表结构）",
                 pv.get("ok") is True
-                and "CREATE TABLE dev.mid_traffic_channel_1d" in (pv.get("target_ddl") or "")
-                and "PRIMARY KEY (game_id, channel, dt)" in (pv.get("target_ddl") or "")
-                and (pv.get("source_ddl") or [{}])[0].get("table") == "mid_traffic_1d",
+                and "CREATE TABLE IF NOT EXISTS adadm.mid_traffic_channel_1d (" in (pv.get("target_ddl") or "")
+                and "dau BIGINT COMMENT '日活用户数'" in (pv.get("target_ddl") or "")
+                and "PARTITIONED BY (dt STRING COMMENT '分区日期（yyyyMMdd）')" in (pv.get("target_ddl") or "")
+                and "STORED AS PARQUET;" in (pv.get("target_ddl") or "")
+                and "CREATE TABLE dev.mid_traffic_channel_1d" in (pv.get("sandbox_ddl") or "")
+                and "PRIMARY KEY (game_id, channel, dt)" in (pv.get("sandbox_ddl") or "")
+                and (pv.get("source_ddl") or [{}])[0].get("table") == "mid_traffic_1d"
+                and "CREATE TABLE IF NOT EXISTS adadm.mid_traffic_1d (" in
+                    (pv.get("source_ddl") or [{}])[0].get("ddl", ""),
                 str(pv)[:160])
 
             s = workflow.redraft_spec(nid, instruction="验收加一条：建表后行数大于 0", by="李一飞", console_dir=cdir)
@@ -506,6 +561,40 @@ def main() -> int:
             chk("新需求带 build 计划：自然语言增删输出列被拒，提示由 build.output_columns 决定（草案不变）",
                 err_addcol is not None and "build" in str(err_addcol)
                 and workflow.get_session(nid, console_dir=cdir)["spec"]["task_id"] == "N261216_beef")
+            pv_now = s.get("ddl_preview") or {}
+            ddl_now = pv_now.get("target_ddl") or ""
+            syn_n = workflow.ddl_sync(s["spec"], ddl_now.replace("COMMENT '", "COMMENT '改-", 1))
+            chk("新需求 ddl_sync：审批① 手工改 DDL COMMENT → N 任务 spec JSON 同步、校验与预演通过",
+                syn_n["preview"]["ok"] is True and syn_n["spec"]["task_id"] == "N261216_beef"
+                and syn_n["spec"]["output_columns"][0]["cn"].startswith("改-")
+                and any("注释" in x for x in syn_n["changes"]),
+                str(syn_n.get("changes"))[:120])
+            # 带 build 计划：列改名 / 删列要同步 build 引用；乱加列被拒（由 build 声明来源与聚合）
+            syn_ren = workflow.ddl_sync(s["spec"], ddl_now.replace("  dau BIGINT", "  dau_cnt BIGINT"))
+            chk("新需求 ddl_sync：带 build 计划时列改名 → day_columns / output_columns 引用同步改名",
+                syn_ren["preview"]["ok"] is True
+                and syn_ren["spec"]["build"]["day_columns"][0]["name"] == "dau_cnt"
+                and syn_ren["spec"]["build"]["day_columns"][0]["col"] == "dau"
+                and "dau_cnt" in syn_ren["spec"]["build"]["output_columns"]
+                and "dau_cnt" not in [c["name"] for c in s["spec"]["output_columns"]]
+                and "dau_cnt BIGINT COMMENT '日活用户数'" in syn_ren["preview"]["target_ddl"]
+                and any("列改名 dau → dau_cnt" in x for x in syn_ren["changes"]))
+            ddl_drop_dau = "\n".join(l for l in ddl_now.splitlines() if not l.strip().startswith("dau "))
+            syn_drop = workflow.ddl_sync(s["spec"], ddl_drop_dau)
+            chk("新需求 ddl_sync：带 build 计划时删列 → day_columns / output_columns 移除该列",
+                syn_drop["preview"]["ok"] is True
+                and not any(dc["name"] == "dau" for dc in syn_drop["spec"]["build"]["day_columns"])
+                and "dau" not in syn_drop["spec"]["build"]["output_columns"]
+                and "dau" not in [c["name"] for c in syn_drop["spec"]["output_columns"]]
+                and "dau BIGINT" not in syn_drop["preview"]["target_ddl"]
+                and any("删除列 dau" in x for x in syn_drop["changes"]))
+            err_newcol = str(_expect_error(
+                lambda: workflow.ddl_sync(s["spec"], ddl_now.replace(
+                    "  dau BIGINT COMMENT '日活用户数',",
+                    "  dau BIGINT COMMENT '日活用户数',\n  extra_cnt BIGINT COMMENT '新列',")),
+                "bad_request") or "")
+            chk("新需求 ddl_sync：带 build 计划时直接加列 → 400 提示在 JSON 的 build 中声明来源/聚合",
+                "新增列" in err_newcol and "build" in err_newcol)
 
             s = workflow.approve_spec(nid, confirmed_by="李一飞", console_dir=cdir)
             man = json.loads((d / "specs" / "manifest.json").read_text(encoding="utf-8"))
@@ -524,32 +613,103 @@ def main() -> int:
 
             s = workflow.step_developer(nid, console_dir=cdir)
             cur = next(a for a in s["attempts"] if a["attempt"] == 0)
-            chk("新需求 Developer：生成 DDL/LOAD SQL、沙箱建表 > 0 行、静态校验通过",
-                s["stage"] == "await_tester"
+            chk("新需求 Developer：生成 DDL/LOAD SQL、沙箱建表 > 0 行、静态校验通过，停在产物人工确认",
+                s["stage"] == "await_developer_confirm"
+                and s.get("can_back") is True and s.get("back_to") == "await_developer"
                 and "CREATE TABLE" in s["artifacts"]["ddl_sql"].upper()
                 and "mid_traffic_channel_1d" in s["artifacts"]["ddl_sql"]
                 and "adadm.mid_traffic_1d" in s["artifacts"]["load_sql"]
                 and cur["rows"] > 0 and cur["validation"]["ok"] is True,
                 f"rows={cur.get('rows')} val={cur.get('validation')}"[:160])
+            s = workflow.confirm_developer(nid, by="李一飞", console_dir=cdir)
+            cur = next(a for a in s["attempts"] if a["attempt"] == 0)
+            chk("新需求人工确认 ③ 产物（未修改）：await_tester，记录 confirmed_by / edited=False",
+                s["stage"] == "await_tester" and cur.get("confirmed_by") == "李一飞"
+                and cur.get("edited") is not True
+                and any(e["action"] == "confirm_developer" for e in s["steps"]))
             s = workflow.step_tester(nid, console_dir=cdir)
             rep = s["artifacts"]["tester_report"] or {}
-            chk("新需求 Tester：独立沙箱跑 tests.yaml，固定判据 + 派生用例全过",
-                s["stage"] == "await_reviewer" and rep.get("verdict") == "pass"
+            chk("新需求 Tester：独立沙箱跑 tests.yaml，固定判据 + 派生用例全过，停在结果人工确认",
+                s["stage"] == "await_tester_confirm" and rep.get("verdict") == "pass"
                 and rep["summary"]["total"] > 0
                 and rep["summary"]["passed"] == rep["summary"]["total"],
                 str(rep.get("summary")) + str(rep.get("exec_error"))[:80])
+            s = workflow.confirm_tester(nid, by="李一飞", console_dir=cdir)
+            chk("新需求人工确认 ④ Tester 结果：await_reviewer",
+                s["stage"] == "await_reviewer"
+                and any(e["action"] == "confirm_tester" for e in s["steps"]))
             s = workflow.step_reviewer(nid, console_dir=cdir)
             vd = s["artifacts"]["verdict"] or {}
-            chk("新需求 Reviewer：naming / dialect / write_scope / scan_volume / permission / lineage / test_coverage 七规则全过",
-                s["stage"] == "await_final_approval" and vd.get("verdict") == "pass"
+            chk("新需求 Reviewer：naming / dialect / write_scope / scan_volume / permission / lineage / test_coverage 七规则全过，停在裁决人工确认",
+                s["stage"] == "await_reviewer_confirm" and vd.get("verdict") == "pass"
                 and vd["summary"]["rules_passed"] == vd["summary"]["rules_total"]
                 and len(vd["summary"]) and vd["summary"]["rules_total"] == len(reviewer.RULES),
                 str(vd.get("reasons"))[:200])
+            s = workflow.confirm_reviewer(nid, by="李一飞", console_dir=cdir)
+            chk("新需求人工确认 ⑤ Reviewer 放行：await_final_approval",
+                s["stage"] == "await_final_approval"
+                and any(e["action"] == "confirm_reviewer" for e in s["steps"]))
             s = workflow.final_approve(nid, by="李一飞", console_dir=cdir)
-            chk("新需求终审交付：done，attempts=1、修复 0，日志含 draft_new_spec 与 approve_spec",
+            chk("新需求终审交付：done，attempts=1、修复 0，日志含 draft_new_spec 与 approve_spec（单测模式不发布底库）",
                 s["stage"] == "done" and s["status"] == "done" and s["attempts_used"] == 1
                 and s["repairs_used"] == 0 and s["final"]["approved_by"] == "李一飞"
-                and any(e["action"] == "draft_new_spec" for e in s["steps"]))
+                and any(e["action"] == "draft_new_spec" for e in s["steps"])
+                and s["final"]["published"].get("skipped") is True)
+
+            # 6b. 交付放行 → 目标表发布上线 adadm（用临时副本库，不碰真实底库）
+            copy_db = tmp / "copy_base.duckdb"
+            shutil.copy2(ROOT / "adquest.duckdb", copy_db)
+            # 真实底库可能已回填发布过该表；副本里先删掉，保证从「未上线」开始验证发布
+            _con = duckdb.connect(str(copy_db))
+            _con.execute("DROP TABLE IF EXISTS adadm.mid_traffic_channel_1d")
+            _con.close()
+            saved_base = os.environ.get("ADQUEST_BASE_DB")
+            saved_nopub = os.environ.pop("ADQUEST_NO_PUBLISH", None)
+            try:
+                os.environ["ADQUEST_BASE_DB"] = str(copy_db)
+                s_pub = workflow.create_session(NEW_TEXT, "data_engineer", console_dir=cdir)
+                pid = s_pub["id"]
+                workflow.step_router(pid, console_dir=cdir)
+                workflow.step_analyst(pid, new=True, console_dir=cdir)
+                workflow.approve_spec(pid, console_dir=cdir)
+                workflow.step_developer(pid, console_dir=cdir)
+                workflow.confirm_developer(pid, console_dir=cdir)
+                workflow.step_tester(pid, console_dir=cdir)
+                workflow.confirm_tester(pid, console_dir=cdir)
+                workflow.step_reviewer(pid, console_dir=cdir)
+                workflow.confirm_reviewer(pid, console_dir=cdir)
+                before = demand.table_status("mid_traffic_channel_1d", db_path=copy_db)
+                s_pub = workflow.final_approve(pid, console_dir=cdir)
+                pub = s_pub["final"].get("published") or {}
+                after = demand.table_status("mid_traffic_channel_1d", db_path=copy_db)
+                r_after = demand.recommend("从 mid_traffic_channel_1d 看每天各渠道流量（DAU、新增）",
+                                           db_path=copy_db)
+                rm_after = r_after.get("recommended") or {}
+                chk("交付放行 → 目标表发布上线 adadm.mid_traffic_channel_1d（可只读查询；同需求再提改为推荐已有表）",
+                    before["online"] is False
+                    and pub.get("published") is True and pub.get("table") == "mid_traffic_channel_1d"
+                    and pub.get("rows", 0) > 0
+                    and after["online"] is True and after["rows"] == pub.get("rows")
+                    and s_pub["final"]["approved_by"] == "数据研发工程师"
+                    and "目标表上线 adadm.mid_traffic_channel_1d" in
+                        next(e["summary"] for e in s_pub["steps"] if e["action"] == "final_approve")
+                    and r_after["hit"] is True and r_after["basis"] == "table_name"
+                    and rm_after.get("kind") == "online_table"
+                    and rm_after.get("table") == "mid_traffic_channel_1d"
+                    and rm_after.get("query_ok") is True and rm_after.get("query_rows", 0) > 0
+                    and "adadm.mid_traffic_channel_1d" in rm_after.get("query_sql", ""))
+                # 幂等：已上线不重复发布、不覆盖
+                pub_again = workflow.publish_delivery(s_pub, cdir / pid, db_path=copy_db)
+                chk("发布幂等：目标表已上线则跳过，不覆盖已有物理表",
+                    pub_again.get("published") is False and pub_again.get("already_online") is True
+                    and pub_again.get("rows") == pub.get("rows"))
+            finally:
+                if saved_base is None:
+                    os.environ.pop("ADQUEST_BASE_DB", None)
+                else:
+                    os.environ["ADQUEST_BASE_DB"] = saved_base
+                if saved_nopub is not None:
+                    os.environ["ADQUEST_NO_PUBLISH"] = saved_nopub
 
             # 起草失败：不落盘、停在 routed_develop
             def _fail(text, **kw):
@@ -567,6 +727,56 @@ def main() -> int:
                 and still["stage"] == "routed_develop" and still["spec"] is None
                 and still.get("new_demand") is None
                 and not (cdir / fid2 / "specs" / "manifest.json").exists())
+        finally:
+            workflow.new_demand.draft_new_spec = orig_draft
+
+        # ================= 6c. 命中已有需求 → 按新需求起草优先按命中任务模板创建（阶段 8.12） =================
+        hit_calls = {"llm": 0}
+
+        def _llm_should_not_run(text, **kw):
+            hit_calls["llm"] += 1
+            raise new_demand.NewDemandError("命中已有任务时不应调用 LLM")
+
+        workflow.new_demand.draft_new_spec = _llm_should_not_run
+        try:
+            s_hit = workflow.create_session(entries["A1"]["raw"], "data_engineer", console_dir=cdir)
+            hid1 = s_hit["id"]
+            workflow.step_router(hid1, console_dir=cdir)
+            s_hit = workflow.step_analyst(hid1, new=True, console_dir=cdir)
+            chk("命中已有需求后 new=True：优先按命中任务 A1 模板创建（不调 LLM），标 from_new_request",
+                s_hit["stage"] == "spec_draft" and s_hit["task_id"] == "A1"
+                and s_hit["draft_source"]["kind"] == "registry"
+                and s_hit["draft_source"].get("from_new_request") is True
+                and (s_hit.get("new_demand") or {}).get("mode") == "hit_task_first"
+                and hit_calls["llm"] == 0
+                and any("优先按任务 A1 模板创建" in (e.get("summary") or "") for e in s_hit["steps"]))
+
+            # 命中任务模板不可用 → 退回 LLM 从零起草（记录 hit_task_skipped）
+            orig_ds = workflow.analyst.draft_spec
+            llm_calls = {"n": 0}
+
+            def _bad_template(entry, *a, **kw):
+                raise RuntimeError("模板不可用（模拟）")
+
+            def _llm_ok(text, **kw):
+                llm_calls["n"] += 1
+                return copy.deepcopy(mock_res)
+
+            workflow.new_demand.draft_new_spec = _llm_ok
+            try:
+                s_hit2 = workflow.create_session(entries["A1"]["raw"], "data_engineer", console_dir=cdir)
+                hid2 = s_hit2["id"]
+                workflow.step_router(hid2, console_dir=cdir)
+                # 注意：Router 算推荐时也会用 draft_spec，所以打桩放在 step_router 之后
+                workflow.analyst.draft_spec = _bad_template
+                s_hit2 = workflow.step_analyst(hid2, new=True, console_dir=cdir)
+            finally:
+                workflow.analyst.draft_spec = orig_ds
+            chk("命中任务模板不可用 → new=True 退回 LLM 起草，new_demand 记 hit_task_skipped",
+                s_hit2["stage"] == "spec_draft"
+                and s_hit2["draft_source"]["kind"] == "llm_new"
+                and llm_calls["n"] == 1
+                and "模板不可用" in str((s_hit2.get("new_demand") or {}).get("hit_task_skipped")))
         finally:
             workflow.new_demand.draft_new_spec = orig_draft
 
@@ -605,7 +815,31 @@ def main() -> int:
                 and "rec-card" in html and "new-req" in html and "draft_source" in html
                 and "query_sql" in html and "new: true" in html
                 and "采用已上线表推荐" in html and "新需求 · LLM 起草" in html
-                and "请先选择任务或按新需求起草" in html)
+                and "请先选择任务或按新需求起草" in html
+                and "HiveSQL" in html and "加工口径（LOAD SQL）" in html
+                and "固定判据" in html and "用例明细" in html and "核查依据" in html
+                and 'id="approver-name"' not in html and "引擎在线" not in html and "终审人" not in html)
+            chk("页面（1.4.2）：返回上一步 / 推荐卡主按钮复制 SQL / 新建入口折叠 / 三个确认面板可编辑 SQL / 用语已改 DDL",
+                'id="btn-back"' in html and "doAction('back'" in html
+                and 'id="btn-copy-sql-main"' in html and "复制查询 SQL 直接取数" in html
+                and '<details class="new-build">' in html and "仍要新建表 / 重新开发" in html
+                and 'id="btn-draft-new">✨ 按新需求起草新 DDL（LLM）</button>' in html
+                and 'id="dev-ddl"' in html and 'id="dev-load"' in html
+                and 'id="btn-confirm-dev"' in html and "confirm-developer" in html
+                and 'id="btn-confirm-tester"' in html and "confirm-tester" in html
+                and 'id="btn-confirm-reviewer"' in html and "confirm-reviewer" in html
+                and "规格" not in html
+                and "await_developer_confirm" in html and "await_tester_confirm" in html
+                and "await_reviewer_confirm" in html)
+            chk("页面（1.4.3）：右上角工作区切换 / SVG 动态流程图 / 审批① 可编辑 DDL + JSON 折叠 / 推荐新建两路径说明 / 报告内嵌确认框",
+                'id="ws-tabs"' in html and "flow-canvas" in html and "ff-link" in html
+                and "ff-loop" in html and 'id="side-flow-bar"' in html
+                and 'id="spec-ddl-edit"' in html and 'class="spec-json-fold"' in html
+                and "ddl-sync" in html and "testerReportInner" in html
+                and "reviewerVerdictInner" in html and "hcheck-report" in html
+                and "nb-opt" not in html and "btn-use-rec" not in html
+                and "LLM 起草中…" in html and "工作区选择" in html
+                and "scrollToExecHead" in html and 'id="bench-exec-head"' in html)
 
             st, rj = _http(base, "/api/console/sessions", method="POST",
                            body={"text": NEW_TEXT, "role": "data_engineer"})
@@ -624,9 +858,12 @@ def main() -> int:
                 st == 409 and rj["ok"] is False and rj.get("code") == "stage")
             st, rj = _http(base, f"/api/console/sessions/{hid}/ddl-preview", method="POST", body={})
             pv_h = (rj or {}).get("preview") or {}
-            chk("HTTP：新需求 ddl-preview → 200，带目标表建表 DDL",
+            chk("HTTP：新需求 ddl-preview → 200，带目标表 HiveSQL 建表 DDL（分区 + COMMENT）",
                 st == 200 and pv_h.get("ok") is True
-                and "CREATE TABLE dev.mid_traffic_channel_1d" in (pv_h.get("target_ddl") or ""))
+                and "CREATE TABLE IF NOT EXISTS adadm.mid_traffic_channel_1d (" in (pv_h.get("target_ddl") or "")
+                and "PARTITIONED BY (dt STRING COMMENT" in (pv_h.get("target_ddl") or "")
+                and "COMMENT '日活用户数'" in (pv_h.get("target_ddl") or "")
+                and "CREATE TABLE dev.mid_traffic_channel_1d" in (pv_h.get("sandbox_ddl") or ""))
             st, rj = _http(base, f"/api/console/sessions/{hid}/approve-spec", method="POST",
                            body={"confirmed_by": "HTTP测试员"})
             chk("HTTP：新需求 approve-spec → 200 await_developer，manifest 记新任务号",

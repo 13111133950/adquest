@@ -186,11 +186,11 @@ uv run python -m adquest.devagent.caliber --db adquest.duckdb   # 口径核验�
 uv run python -m adquest.devagent.webapp          # 本地 HTML 演示服务 → http://127.0.0.1:8760（两页签：交互工作台 + 评测看板）
 
 # 项目一 devagent（阶段 8.5/8.6：交互工作台：输入需求 → 逐环执行 + 人工审批 + 口语重起草 + 归档删除）
-uv run python eval/test_devagent_console.py       # 逐环推进 / 自然语言重起草 / 三个审批卡点 / 打回重修 / 修复上限 / 归档删除 / DDL 预览 / HTTP 全端点自测（74 条）
+uv run python eval/test_devagent_console.py       # 逐环推进 / 自然语言重起草 / 三个审批卡点 / 打回重修 / 修复上限 / 归档删除 / HiveSQL DDL 预览 / HTTP 全端点自测（74 条）
 uv run python eval/test_devagent_gate_auto.py     # 门禁边界自动核验：LLM 调用台账 / 升级率判据 / caliber 正反例 / --prod-db 集成（15 条）
 
-# 项目一 devagent（阶段 8.7：相似度 >90% 推荐已上线表 + 查询 SQL / 全新需求 LLM 起草 + 校验器预演 + 审批冻结）
-uv run python eval/test_devagent_new_demand.py    # 推荐 / 查询 SQL 实测 / 新需求规范化与校验拒绝 / mock LLM 重试红线 / 新需求端到端交付 / HTTP 与页面（42 条）
+# 项目一 devagent（阶段 8.7/8.9/8.10：相似度 >90% 推荐已上线表 + 查询 SQL / 全新需求 LLM 起草 + 交付放行上线 + 逐环人工确认 / 返回上一步）
+uv run python eval/test_devagent_new_demand.py    # 推荐 / 查询 SQL 实测 / 新需求规范化与校验拒绝 / mock LLM 重试红线 / 新需求端到端交付（含人工确认卡点）/ 交付发布上线与幂等 / 点名交付表推荐 / HTTP 与页面（57 条）
 uv run python -m adquest.devagent.demand "从 mid_game_1d 看每天各行业的投放消耗与激活量"   # 推荐已上线表 + 可执行查询 SQL（--task-id A1 等）
 uv run python -m adquest.devagent.spec.new_demand --text "按游戏和渠道看每天各渠道的流量表现（DAU、新增、活跃、付费用户）"  # 新需求 LLM 起草（真实调 qwen4-35b-a3b）
 uv run python -m adquest.devagent.webapp          # 默认「交互工作台」页签（浅色界面）：输入需求 → Router(推荐已有表/查询 SQL 或新需求起草)→Analyst→审批冻结(含 DDL 预览)→Developer→Tester→Reviewer→终审
@@ -230,14 +230,14 @@ ADQUEST_PORT=8010 ADQUEST_W_VEC=0 uv run adquest-serve   # 换端口 / 显式关
 注：单 Agent `temperature=0` 不保证逐字复现，同代码多轮实测 0.5667 / 0.5167 / 0.5333；成绩按单轮抽样照报、并另报一致率（0.90）。
 限制照写：多 Agent 侧当前是确定性规格驱动（不调 LLM），不是「同模型换架构」的纯对照；
 单 Agent 判分仍用既有 `tests.yaml` 作尺子（不喂给模型）；样本为合成数据 + 反推任务集（`label: paraphrase`）。
-本地演示服务：`uv run python -m adquest.devagent.webapp` → http://127.0.0.1:8760（1.4.0，浅色玻璃拟态视觉，两页签）：
-- **交互工作台**（阶段 8.5/8.6/8.7）：输入业务需求 → ① Router 分诊（同时判断是否已有需求：相似度 **>90%** 且目标表已上线 → **优先推荐已有表**并直接给只读实测过的**查询 SQL** + 样例行可复制；点名已上线表也直接推荐；命中但表未上线提示按任务开发；都不命中 → **按新需求起草**：生成档 `qwen4-35b-a3b` 起草新规格（任务号 `N<yymmdd>_<4位hex>`）+ 校验器严格预演（语义层白名单 / build 计划 / PII·restricted / Developer 预演 / 测试覆盖）+ 失败带错误重试 1 次，绝不升 Max）→ ② Analyst 起草规格 → **人工审批① 口语重起草 / 快捷 chips / 目标表+源表 DDL 预览 / 来源标记（新需求 · LLM 起草 或 采用已上线表推荐）/ 确认冻结 / 驳回** →
-  ③ Developer → ④ Tester → ⑤ Reviewer → **人工审批② 打回重修/转人工** 或 **人工审批③ 终审放行**；
+本地演示服务：`uv run python -m adquest.devagent.webapp` → http://127.0.0.1:8760（1.4.5，浅色玻璃拟态视觉，工作区切换在右上角：交互工作台 / 评测看板）：
+- **交互工作台**（阶段 8.5–8.13）：输入业务需求 → ① Router 分诊（同时判断是否已有需求：相似度 **>90%** 且目标表已上线 → **优先推荐已有表**并直接给只读实测过的**查询 SQL** + 样例行可复制；点名已上线表也直接推荐；命中但表未上线提示按任务开发；都不命中 → **按新需求起草**：生成档 `qwen4-35b-a3b` 起草新规格（任务号 `N<yymmdd>_<4位hex>`）+ 校验器严格预演（语义层白名单 / build 计划 / PII·restricted / Developer 预演 / 测试覆盖）+ 失败带错误重试 1 次，绝不升 Max）→ ② Analyst 起草规格 → **人工审批① 口语重起草 / 快捷 chips / HiveSQL DDL 预览（分区字段 + 字段 COMMENT）/ 来源标记（新需求 · LLM 起草 或 采用已上线表推荐）/ 确认冻结 / 驳回** →
+  ③ Developer（主展示加工口径（LOAD SQL），建表 DDL 折叠）→ **人工确认产物（可手工改 DDL / LOAD SQL，改动过静态校验）** → ④ Tester（固定判据 + 全部用例明细 + 每条 SQL）→ **人工确认测试结果** → ⑤ Reviewer（七规则核查依据表）→ **人工确认审阅裁决** → **人工审批② 打回重修/转人工** 或 **人工审批③ 终审放行**；（放行即发布上线 `adadm.<target>`，幂等；审批①/②/③ 均不索要确认人/操作人/终审人）；
   提交身份固定为数据研发工程师（拥有全流程权限，页面不设角色选择入口）；
   每步人工点击推进一环（会话态自动折叠 Hero 与输入卡，点「＋ 新需求」再展开；需求框 Enter/Ctrl+Enter 提交，错误右下角 toast），
-  会话条支持归档 / 取消归档 / 显示已归档 / 删除，会话落 `runs/console/<sid>/`，接口 `/api/console/*`
+  命中已有需求且表已上线时推荐卡主按钮为「复制查询 SQL 直接取数」，「仍要新建表 / 重新开发（不推荐）」收进折叠入口；会话条支持**返回上一步**（回到前驱阶段并清下游产物，终态不支持）/ 归档 / 取消归档 / 显示已归档 / 删除，会话落 `runs/console/<sid>/`，接口 `/api/console/*`
   （详见 [演示说明](docs/devagent-demo.md) 第五节）；审批① 的 DDL 预览随 JSON 编辑实时刷新（`POST .../ddl-preview`）；
-  界面：左侧导航（品牌 / 页签 / 6 Agent 编队 / 引擎在线卡）+
+  界面：左侧 332px 全给 SVG 动态流程图（主链 9 节点 + 审批② 紧凑卡 + 打回虚线回环，渐变描边 / 脉冲 / 进度条 / 图例）+ 工作区切换在顶栏右上角（交互工作台 / 评测看板）+ 审批① 以可编辑 HiveSQL DDL 为核心（改 DDL 自动 `ddl-sync` 反向同步 JSON，JSON 默认折叠）+ ④⑤ / 终审 / 审批② 确认框内嵌 Tester 报告与 Reviewer 裁决 + 推荐卡主操作区只留复制 SQL、「按新需求起草新 DDL（LLM）」收进折叠（命中已有任务优先按模板创建）+ 执行确认后滚回执行链路顶部 +
   顶栏 + Hero + 渐变边框输入卡 + 6 节点执行链路 + 审批面板（spec 摘要 tiles + DDL 预览）+ 产物卡 + trace 日志；
 - **评测看板**：`/api/report`、`/api/tasks`、`/api/task/<id>`、`POST /api/run/<id>` 现场跑一条。
 详见 [阶段 8 说明](docs/devagent-demo.md)。
@@ -289,7 +289,7 @@ adquest/
 ├── uv.lock               # 锁定版本（入库，保证可复现）
 ├── HANDOFF.md            # 交接说明：恢复现场、当前进度、已锁定纪律
 ├── src/adquest/          # 包本体：generation/（生成·校验·修复·三个出口）、retrieval/（BM25+向量）、service/（阶段 7 HTTP 层 + 单页）
-├── src/adquest/devagent/ # 项目一 数据研发多 Agent（阶段 0–8.7）：Analyst 规格冻结（读前审批）+ 新需求 LLM 起草（spec/new_demand.py）/ Developer 最小闭环 + build 计划 / Tester 测试 YAML+报告 / Reviewer 七类规则 + 有限次修复循环 / Router 入口 / demand（相似度 >90% 推荐已上线表 + 查询 SQL）/ harness（状态图·检查点续跑·上下文契约·预算硬上限·逐跳 trace）/ batch（20 条×3 跑批 + 单 Agent 同题对照）/ workflow（交互工作台会话引擎：逐环执行 + 三个审批卡点 + 口语重起草 + 推荐采用 + 新需求留档 + 归档删除）/ caliber（真实库口径 7 项核验）/ webapp + webapp_page（本地 HTML 两页签：浅色玻璃拟态交互工作台 + 评测看板，1.4.0）
+├── src/adquest/devagent/ # 项目一 数据研发多 Agent（阶段 0–8.13）：Analyst 规格冻结（读前审批）+ 新需求 LLM 起草（spec/new_demand.py）/ Developer 最小闭环 + build 计划 / Tester 测试 YAML+报告 / Reviewer 七类规则 + 有限次修复循环 / Router 入口 / demand（相似度 >90% 推荐已上线表 + 查询 SQL）/ harness（状态图·检查点续跑·上下文契约·预算硬上限·逐跳 trace）/ batch（20 条×3 跑批 + 单 Agent 同题对照）/ workflow（交互工作台会话引擎：逐环执行 + 三个审批卡点 + 口语重起草 + 推荐采用 + 新需求留档 + 归档删除）/ caliber（真实库口径 7 项核验）/ webapp + webapp_page（本地 HTML 两页签：浅色玻璃拟态交互工作台 + 评测看板，1.4.5）
 ├── Dockerfile            # 镜像内自己造数建库；无 ollama 时退 BM25（/api/health 会明说）
 ├── docker-compose.yml    # docker compose up --build → :8000
 ├── sql/schema.sql        # 22 张表 DDL（DuckDB，本地可执行 / 唯一来源）
@@ -509,8 +509,8 @@ adquest/
 
 **还没做的。**
 项目二阶段 8 作品化（3 分钟演示录屏 + 对外结果卡）尚未做。项目一阶段 8 已有结果卡
-`build/devagent_gate_card.md` 与本地演示服务（`python -m adquest.devagent.webapp`，1.4.0 浅色界面，含「交互工作台」逐环执行 + 人工审批
-+ 口语重起草 + 权限固定为数据研发工程师 + 审批① DDL 预览 + 相似度 >90% 推荐已上线表与查询 SQL + 全新需求 LLM 起草 + 归档删除，与「评测看板」两页签），但演示录屏与云端部署按要求暂停、未做。
+`build/devagent_gate_card.md` 与本地演示服务（`python -m adquest.devagent.webapp`，1.4.5 浅色界面，含「交互工作台」逐环执行 + 人工审批（审批① 可编辑 HiveSQL DDL 反向同步 JSON）+ 人工确认卡点（③ 可手工改 DDL / LOAD SQL）+ 返回上一步
++ 口语重起草 + 权限固定为数据研发工程师 + 审批① HiveSQL DDL 预览 + ③ 加工口径 ④⑤ 明细卡 + 终审放行即发布上线 + 相似度 >90% 推荐已上线表与查询 SQL + 全新需求 LLM 起草 + 归档删除，与「评测看板」两页签），但演示录屏与云端部署按要求暂停、未做。
 项目一的门禁边界两项已改为自动核验（升级率走 LLM 调用台账；真实库口径接 `--prod-db` 跑 `caliber.py`）——
 前者有模型调用才是真判据（离线仍标未自动核验），后者要对**生产库快照**接 `--prod-db` 才算 PASS
 （未接入仍标未自动核验并写明合成库自洽 7/7）；项目二 `eval/gate.py` 这两项仍照旧标「未自动核验」。

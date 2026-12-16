@@ -362,7 +362,7 @@ def _routing_reason(text: str, sem: dict) -> tuple[str, dict]:
         return "develop", {
             "intent": "develop",
             "reason": {"code": "DEVELOP_REQUIREMENT",
-                       "message": "需求开发入口：交 Analyst 规格契约（冻结后进 Developer ↔ Tester ↔ Reviewer 循环）"},
+                       "message": "需求开发入口：交 Analyst 生成 DDL（冻结后进 Developer ↔ Tester ↔ Reviewer 循环）"},
             "exit": {"kind": "develop", "handler": "adquest.devagent.loop.run_loop",
                      "requires": ["冻结 spec", "主体内部角色"],
                      "note": "Router 只做入口判断，不生成 SQL；开发需求交阶段 5 循环"},
@@ -551,7 +551,7 @@ def dispatch(task_id: str, *, specs_dir: Path | str | None = None,
              tests_dir: Path | str | None = None, runs_dir: Path | str | None = None,
              run_id: str | None = None, max_repairs: int = 2,
              scan_budget: int | None = None) -> dict:
-    """develop 出口的下一步：把已注册任务交阶段 5 循环（Analyst 冻结规格 → 闭环）。"""
+    """develop 出口的下一步：把已注册任务交阶段 5 循环（Analyst 冻结 DDL → 闭环）。"""
     entries = {e["id"]: e for e in analyst.load_tasks()}
     e = entries.get(task_id)
     if not e:

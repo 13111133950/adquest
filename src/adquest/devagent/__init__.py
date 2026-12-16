@@ -100,7 +100,7 @@ token AYZgdDysToNoRYxkD0ocVYTGnjb）。与项目二（generation / retrieval / s
   Developer 预演（`plan_build/build_ddl/_source_span/resolve_window/build_load_sql`，不执行）+
   `tester.derive_tests` 固定判据无 manual；失败带错误回喂重试（默认 2 次，temperature=0），仍失败
   `NewDemandError` 草案不落盘；留档 usage/log
-- `spec/validate.py` / `spec.schema.json` —— 任务号正则放行 `N\d{6}_[a-z0-9]{4}`，新任务号跳过 tasks.yaml 对照
+- `spec/validate.py` / `spec.schema.json` —— 任务号正则放行 `N\\d{6}_[a-z0-9]{4}`，新任务号跳过 tasks.yaml 对照
 - `demand.py` —— 已有需求相似度命中（SequenceMatcher 归一化相似度 > 90%，精确命中/点名表名 = 1.0）+
   已上线表推荐：`table_status` 只读查 `adadm.<table>`（有数据才算上线）；命中且上线 → 推荐已有表 +
   只选 `exposure=query` 列、近 7 分区、LIMIT 200 的查询 SQL，并只读实测返回行数与前 3 行样例；
@@ -116,7 +116,113 @@ token AYZgdDysToNoRYxkD0ocVYTGnjb）。与项目二（generation / retrieval / s
 - 自测：`eval/test_devagent_new_demand.py` 42/42；回归 `test_devagent_console.py` 74/74、
   `test_devagent_stage8.py` 55/55、`test_devagent_gate_auto.py` 15/15
 
-阶段 0–8.7 已收口（2026-12-16）。
+阶段 8.8（2026-12-16 左侧竖向 Agent 工作流实时进度）：
+- `webapp_page.py` —— 侧边栏「Agent 编队」名单替换为竖向工作流节点 `#side-flow`（`sideFlowModel` / `renderSideFlow`）：
+  需求受理 → Router → Analyst → 审批① → Developer → Tester → Reviewer → 审批② → 审批③ → 交付完成，
+  `done` 绿勾 / `active` 脉冲（人工节点琥珀）/ `error` 红 / `pending` / `skip`，节点副文案实时摘要；
+  右上进度标签 `未开始 / 3 / 10 / 执行中… / 已交付`（`busyOn/busyOff` 同步）；修 stale 文案「0 外部模型调用」
+- 自测：`eval/test_devagent_console.py` 页面断言补 `side-flow` / `Agent 工作流` / `sf-node`（74/74 不变）
+
+阶段 8.9（2026-12-16 审批/结果透明化 + 交付即上线，webapp 1.4.1）：
+- `workflow.py` —— `_hive_type` / `_sql_comment` / `_hive_target_ddl` / `_source_ddl` 统一 HiveSQL 口径
+  （`CREATE TABLE IF NOT EXISTS adadm.<target>`、每列 `COMMENT`、表 `COMMENT`、`PARTITIONED BY (dt STRING COMMENT …)`、
+  `STORED AS PARQUET;`）；`ddl_preview` 增 `sandbox_ddl` 保留 DuckDB 沙箱 DDL；`DEFAULT_OPERATOR = 数据研发工程师`
+  （全部审批省略操作人 / 确认人 / 终审人默认该值）；新增 `publish_delivery`：`final_approve` 在底库事务内重放
+  冻结产物（`dev.` → `adadm.`）发布目标表（幂等，已上线跳过，失败记 `final.published.error` 不回滚交付），
+  支持 `ADQUEST_BASE_DB` / `ADQUEST_NO_PUBLISH` 测试隔离
+- `demand.py` —— `recommend` 点名表名补底库已上线物理表（新需求交付表未登记语义层也能点名推荐）；`_db_path` 用 `base_db_path()`
+- `sandbox.py` —— `base_db_path()`（`ADQUEST_BASE_DB` 覆写底库路径）
+- `webapp.py` 1.4.1 —— 审批参数省略默认数据研发工程师；`final-approve` 返回/记录发布结果
+- `webapp_page.py` —— 审批① HiveSQL DDL 预览（无确认人输入）；删侧栏左下引擎卡；③ Developer 主展示加工口径（LOAD SQL）+
+  建表 DDL 折叠；④ Tester 固定判据表 + 用例明细 + 每条 SQL；⑤ Reviewer 七规则核查依据表（`RULE_DESC` / `ruleEvidence`）；
+  审批②/③ 无操作人/终审人输入；交付完成与侧栏显示「已上线 adadm.X（N 行）」
+- 自测：`eval/test_devagent_new_demand.py` 42 → 44/44；`test_devagent_console.py` 74/74；`stage8` 55/55；`gate_auto` 15/15
+
+阶段 8.10（2026-12-16 人工确认卡点 + 返回上一步 + 可手工改 SQL/DDL + 用语规范，webapp 1.4.2）：
+- `workflow.py` —— 状态机增加三个「人工确认」阶段：③ 产物 `await_developer_confirm`（`confirm_developer`，可传
+  `ddl_sql` / `load_sql` 手工修改，改动需过 `developer.validate_output` 静态校验否则 400 草案不变；记录
+  `edited / edited_by / ddl_sha256 / load_sha256 / confirmed_by`）、④ 结果 `await_tester_confirm`（`confirm_tester`）、
+  ⑤ 裁决 `await_reviewer_confirm`（`confirm_reviewer`：pass → `await_final_approval`；reject → `await_repair_decision`
+  或修复用尽 `human_required`）；`step_developer / step_tester / step_reviewer` 跑完都停在确认阶段不自动跳步；
+  新增 `step_back`（`BACK_MAP` 确定性前驱 + `await_repair_decision` 按 verdict 动态判定；回到 spec_draft 解冻
+  manifest / 删 spec / tests.yaml / attempts；回到 await_developer 清 ddl/load/tester_report/verdict 并重置 attempt 记录；
+  终态 done/exit/spec_rejected/human_required 不支持）；`_detail` 增 `can_back / back_to`；日志新增
+  `confirm_developer / confirm_tester / confirm_reviewer / step_back`；文案「规格」→「DDL」（重起草正则保留
+  「规格」别名兼容）
+- `webapp.py` 1.4.2 —— 新增 `POST .../confirm-developer`（`{ddl_sql?, load_sql?, by?}`）、`confirm-tester`、
+  `confirm-reviewer`、`back` 四个动作
+- `webapp_page.py` —— 会话条 `#btn-back`（返回上一步，带确认）；命中已有需求且表已上线时推荐卡主按钮改
+  「📋 复制查询 SQL 直接取数」，新建入口收进 `<details class="new-build">`「仍要新建表 / 重新开发（不推荐）」折叠；
+  三个确认面板：③ `#dev-ddl` / `#dev-load` 可编辑 textarea + `#btn-confirm-dev`、④ `#btn-confirm-tester`、
+  ⑤ `#btn-confirm-reviewer`；`STAGE_LABEL` / 侧栏 `sideFlowModel` / `nodeStates` 补三阶段；页面 39 处「规格」→「DDL」
+- `demand.py / router.py / spec/analyst.py / spec/new_demand.py / spec/validate.py` —— 用户可见文案同步「规格」→「DDL」
+- `caliber.py` —— 表集合核验：语义层表必须齐全（缺表失败），库内另有未登记语义层的表（交付上线新表 / 生产库未建模表）
+  只提示不判失败
+- 自测：`eval/test_devagent_new_demand.py` 44 → 48/48；`test_devagent_console.py` 74 → 87/87（新增 confirm_* /
+  step_back / 手工改 SQL 合法与非法 / HTTP back 链）；`stage8` 55/55；`gate_auto` 15/15；stage1–7 + bc 全绿；
+  内嵌 JS `node --check` 通过
+
+阶段 8.11（2026-12-16 可编辑 HiveSQL DDL 为核心的审批① + 动态流程图 + 报告内嵌确认框，webapp 1.4.3）：
+- `workflow.py` —— 新增 `ddl_sync(spec, ddl)`：解析审批① 的 HiveSQL 建表 DDL（`_parse_hive_ddl` / `_hive_to_spec_type`，
+  列 名+类型+COMMENT、`DECIMAL(p,s)`、`PARTITIONED BY (dt …)`、忽略 `--` 注释行）→ 反向同步 spec JSON：改列
+  COMMENT / 类型 / 列顺序、改目标表名（已注册任务不可改，校验层前缀与合法表名）、删列（粒度键与 build 依赖拒绝）、
+  有 build 时列改名同步 `day_columns / window / ratio / add / joins / output_columns` 引用（`_ddl_rename_in_build`）、
+  删列同步移除（`_ddl_drop_in_build`）；新增列：有 build 要求去 JSON 的 build 声明来源/聚合，最小闭环只允许源表
+  `query` 列或已授权 `restricted` 列；**无 build（A1 最小闭环）的自动派生度量列**（`developer.plan_build` 推出、
+  不在 `output_columns` 中的列）类型/COMMENT 由语义层决定、只读，改动报错提示可改输出列；不同步 metrics/mapping；
+  以 `analyst.assert_valid` + `ddl_preview` 兜底；返回 `{spec, preview, changes}`；非法 DDL 抛 WorkflowError(bad_request)
+- `developer.py` —— `plan_build` 最小闭环分支：`output_columns` 里的输出列 type/cn 以规格为准（此前取源表语义层），
+  保证改 DDL 注释/类型同步 JSON 后 `ddl_preview` 立即反映；未在 output_columns 中的自动派生度量列仍取语义层
+- `webapp.py` 1.4.3 —— 新增 `POST .../ddl-sync`（`{spec?, ddl}` → `{ok, spec, preview, changes}`，不落盘）
+- `webapp_page.py` —— **布局**：左栏 242→332px 全给 `AGENT 工作流 · 动态流程图`（`renderSideFlow` 重写为 SVG：
+  `viewBox 0 0 300 H`，主链 9 节点 + Reviewer 右侧紧凑卡「审批②」+ 其底部回环到 Developer 的虚线 `ff-loop`
+  （live 时带箭头与流动动画），渐变描边/脉冲/已完成绿/人工卡点琥珀虚线/error 红/skip 半透；进度条 + 图例；
+  点击 live 节点滚到确认面板）；删除左侧「工作区」导航，工作区切换（交互工作台 / 评测看板）移到顶栏右上角
+  `#ws-tabs`（`.ws-tab` 分段控件）；**审批①**：核心交互改为可编辑 HiveSQL DDL `#spec-ddl-edit`
+  （`renderDdlPreview` 重写：`setDdl/keepText/keepStatus/keepNote`），输入 debounce 420ms 调 `ddl-sync`
+  （`syncDdlNow`：`ddlSeq` 防乱序回写，成功同步 `specDraft` 与 JSON 文本、刷新 spec-tile、状态显示
+  「JSON 已同步 · 改动 N 处」），失败显示原因并保持 `ddlDirty`；JSON 收进默认折叠
+  `<details class="spec-json-fold">`（高级模式），改 JSON debounce 调 `ddl-preview` 反向刷新 DDL；
+  `btn-approve-spec` 前若 `ddlDirty` 先强制同步、不通过则拦下冻结；源表 DDL 收进 `<details>`；
+  **命中已有需求**：新建折叠内改成两路径并列 `.nb-opt`——①「复用任务模板：按 X 起草」（`#btn-use-rec`，
+  不调模型秒出）②「LLM 全新起草：按本次需求原文从零生成」（`#btn-draft-new`，4–10 秒，结构可能不同），各带说明；
+  **确认框内嵌报告**：抽 `testerReportInner(rep)` / `reviewerVerdictInner(v)`，④ `await_tester_confirm` 框内嵌
+  Tester 报告（`#hcheck-tester-report`）、⑤ `await_reviewer_confirm` 框内嵌 Reviewer 裁决
+  （`#hcheck-reviewer-report`）、审批② 打回面板 `<details>` 展开裁决明细、终审框内嵌两份报告，
+  按钮放标题右侧 `.hcheck-btn`；卡列表不再重复展示这些报告；
+  **doAction 第 4 参 btn**：点击后禁用 + `⏳ 文案`（`analyst new` → LLM 起草中… 等），`toast(msg, isErr, sticky)`
+  支持常驻提示、`busyOn` 同步 flash+toast；所有动作按钮传 btn
+- 自测：`eval/test_devagent_console.py` 87 → 96/96（新增 ddl_sync 往返/改注释/改类型/删列/自动派生列只读/拒绝项、
+  HTTP ddl-sync 与非法 DDL、页面 1.4.3 元素）；`test_devagent_new_demand.py` 48 → 53/53（带 build 的
+  ddl_sync 改注释/改名同步 build 引用/删列/乱加列被拒）；stage1–8 + bc + gate_auto 全绿；内嵌 JS `node --check` 通过
+
+阶段 8.12（2026-12-17 命中已有需求后的新表入口 + 授权受限列静态校验修复 + 预演静态校验 + 执行后恢复滚动，webapp 1.4.4）：
+- `webapp_page.py` —— 推荐卡主操作区直接露出按钮「✨ 按新需求起草新 DDL（LLM）」（`#btn-draft-new`，与「📋 复制查询 SQL 直接取数」并列，
+  不再藏在折叠里）；折叠内保留「复用任务模板」`#btn-use-rec` 与 LLM 路径说明；审批① 来源徽标增
+  「按新需求起草 · 命中已有任务优先按模板创建」；新增 `keepViewport(saved)`：`doAction` 执行前记录 `window.scrollY`，
+  重渲染后恢复（页面变短时回到当前确认面板顶部而不是沉到最底），修复「每步确认后跳到页面最下面」
+- `workflow.py` —— `step_analyst(new=True)`：若 Router 推荐命中已有需求（`recommendation.hit`，取 `recommended.task_id`
+  或 `task_id`）且该任务是单表任务，**优先按命中任务模板创建 DDL**（不调 LLM；`draft_source = {kind: registry,
+  from_new_request: True}`，`new_demand = {mode: hit_task_first, hit_task_id}`，日志 summary 记「优先按任务 X 模板创建」）；
+  命中任务模板不可用（非单表 / 校验失败）才退回 `new_demand.draft_new_spec` LLM 起草并记 `new_demand.hit_task_skipped`
+- `developer.py` —— `_extended_schema_and_whitelist(plan, authorized)`：把规格 `restricted_columns` 显式授权、且存在于源表
+  schema 的受限列补进对应表的校验白名单（仅 devagent 校验用，不改 `build/whitelist.json`）。修复「授权受限列（pay_amt /
+  principle_name）在带别名或 join 派生表的 SQL 中被 R3_COLUMN 误报不在白名单」导致 freeze 后 Developer 反复失败
+  （2026-12-17 会话 N261217_dda9 实测）
+- `spec/new_demand.py` —— `validate_new_spec` 预演加入 `developer.validate_output`（静态校验：R3 白名单 / R5 方言 /
+  R4 受限列 / 命名等），LLM 草案不合规在起草阶段就带错误重试，不再等冻结后才在 Developer 报错
+- 自测：`eval/test_devagent_console.py` 96 → 97/97（1.4.4 页面元素：按钮露出顺序 / `keepViewport` / 来源徽标文案）；
+  `eval/test_devagent_new_demand.py` 53 → 57/57（join 派生表 + 授权受限列静态校验回归 / 未授权受限列预演即拦 /
+  命中已有需求 new=True 优先命中任务模板 / 模板不可用回退 LLM）；stage1–8 + bc + gate_auto 全绿；Node `--check` 通过
+
+阶段 8.13（2026-12-17）：
+- 推荐卡主操作区只留「复制查询 SQL 直接取数」；「✨ 按新需求起草新 DDL（LLM）」收进「仍要新建表 / 重新开发」折叠，
+  折叠内原「复用任务模板 / LLM 全新起草」两张说明卡与 `btn-use-rec` 移除（命中已有任务优先按模板创建已合并进新按钮）
+- 页面执行 / 确认后统一滚回「执行链路」顶部（`#bench-exec-head`，`scrollToExecHead` 扣顶栏高度），
+  替代原 `keepViewport`（恢复原阅读位置仍会停在页面靠下的确认按钮处）
+- 自测：`eval/test_devagent_console.py` 97/97、`eval/test_devagent_new_demand.py` 57/57（页面 1.4.5 断言）；stage1–8 + bc + gate_auto 全绿
+
+阶段 0–8.13 已收口（2026-12-17）。
 """
 
-__version__ = "0.14.0"
+__version__ = "0.15.3"

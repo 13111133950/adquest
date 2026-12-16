@@ -275,7 +275,7 @@ def validate_spec(spec, *, sem: dict | None = None, tasks: dict | None = None) -
         else:
             for x in rcols:
                 if x in sem["pii_cols"]:
-                    errs.append(f"restricted_columns 出现 PII 列：{x}（PII 永不允许进规格 / SQL）")
+                    errs.append(f"restricted_columns 出现 PII 列：{x}（PII 永不允许进 DDL / SQL）")
                 elif x not in sem["restricted_cols"]:
                     errs.append(f"restricted_columns 里的 {x!r} 不是语义层声明的 restricted 列")
 

@@ -403,10 +403,16 @@ def validate_new_spec(spec: dict, *, sem: dict | None = None) -> list[str]:
     try:
         from .. import developer
         plan = developer.plan_build(spec, sem)
-        developer.build_ddl(plan)
+        ddl = developer.build_ddl(plan)
         span = _source_span(list(spec.get("source_tables") or []), sem)
         window = developer.resolve_window(spec["refresh_range"], span)
-        developer.build_load_sql(plan, window)
+        load_sql = developer.build_load_sql(plan, window)
+        # 静态校验也放进预演：白名单列 / 方言 / 受限列授权 / 命名等问题若等到 Developer 才报，
+        # 草案已经冻结，只能靠打回重修空耗次数（2026-12-17 N261217_dda9 实测）。
+        static_errs = developer.validate_output(spec, plan, ddl, load_sql, window)
+        if static_errs:
+            errs.append("Developer 静态校验未通过（预演）：" + "；".join(static_errs[:8]))
+            return errs
     except Exception as exc:  # noqa: BLE001
         errs.append(f"Developer 预演失败：{type(exc).__name__}: {exc}")
         return errs
@@ -489,7 +495,7 @@ def draft_new_spec(text: str, *, task_id: str | None = None, sem: dict | None = 
                 {"role": "user", "content": _repair_prompt(errs)},
             ]
     raise NewDemandError(
-        f"新需求规格起草失败（已尝试 {attempts} 次，仍未通过校验）：" + "；".join(last_errs[:6]),
+        f"新需求 DDL 起草失败（已尝试 {attempts} 次，仍未通过校验）：" + "；".join(last_errs[:6]),
         errors=last_errs, log=log)
 
 

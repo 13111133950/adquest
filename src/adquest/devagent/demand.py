@@ -7,7 +7,7 @@
   - 命中已有需求且目标表已在库里（``adadm.<target>`` 有数据）→ **优先推荐已有表**，
     并直接给出可执行的查询 SQL（按最近 7 个分区 / 最多 200 行实测跑过再返回）；
   - 命中已有需求但目标表尚未上线 → 不推荐直查（表都还没有，给 SQL 是假的），
-    提示「可按该任务起草规格开发」；
+    提示「可按该任务起草 DDL 开发」；
   - 未命中但文本点名了语义层里已上线的物理表（expose=true 且 adadm 有数据）→
     推荐该表 + 查询 SQL；
   - 都不命中 → 交给 ``spec.new_demand`` 按全新需求起草（LLM + 校验器 + 审批冻结）。
@@ -27,7 +27,7 @@ from pathlib import Path
 
 import duckdb
 
-from .sandbox import BASE_DB
+from .sandbox import base_db_path
 from .spec import analyst, validate as spec_validate
 
 SIMILARITY_THRESHOLD = 0.90
@@ -70,7 +70,7 @@ def _ident(name: str) -> str:
 
 
 def _db_path(db_path: Path | str | None = None) -> Path:
-    return Path(db_path) if db_path else Path(BASE_DB)
+    return Path(db_path) if db_path else base_db_path()
 
 
 def table_status(table: str, *, db_path: Path | str | None = None) -> dict:
@@ -180,6 +180,25 @@ def _task_entries(sem: dict) -> list[dict]:
     return [e for e in analyst.load_tasks() if analyst.is_spec_task(e)]
 
 
+def _physical_names(db_path: Path | str | None = None) -> list[tuple]:
+    """底库 adadm schema 下的物理表名（只读）。"""
+    p = _db_path(db_path)
+    if not p.exists():
+        return []
+    try:
+        con = duckdb.connect(str(p), read_only=True)
+    except Exception:  # noqa: BLE001
+        return []
+    try:
+        return con.execute(
+            "select table_name from information_schema.tables "
+            "where table_schema = 'adadm' order by table_name").fetchall()
+    except Exception:  # noqa: BLE001
+        return []
+    finally:
+        con.close()
+
+
 def _recommend_payload(*, task_id: str | None, table: str, similarity_value: float,
                        basis: str, status: dict, spec: dict | None = None,
                        sem: dict | None = None, db_path: Path | str | None = None) -> dict:
@@ -197,10 +216,11 @@ def _recommend_payload(*, task_id: str | None, table: str, similarity_value: flo
         grain = [x.strip() for x in re.split(r"\s*×\s*|\s+[xX]\s+", str(tab["grain"])) if x.strip()]
     if spec:
         grain = _grain_keys(spec) or grain
-        for oc in (spec.get("output_columns") or []):
-            n = oc.get("name")
-            if n in cols_physical and n not in pick:
-                pick.append(n)
+        if tab:  # 目标表在语义层时才按 DDL 输出列精简选列；已上线交付表（无语义条目）直接选全部物理列
+            for oc in (spec.get("output_columns") or []):
+                n = oc.get("name")
+                if n in cols_physical and n not in pick:
+                    pick.append(n)
     if not pick:
         pick = cols_physical[:24]
     sql = build_query_sql(table, pick, grain=grain, dt_max=status.get("dt_max"))
@@ -288,17 +308,25 @@ def recommend(text: str, *, task_id: str | None = None,
         else:
             out["note"] = (f"命中已有需求 {best_id}（相似度 {pct}），但目标表 adadm.{table} "
                            f"尚未上线（{st.get('reason') or '未上线'}），不能直接查询；"
-                           f"可按任务 {best_id} 起草规格进入开发。")
+                           f"可按任务 {best_id} 起草 DDL 进入开发。")
         return out
 
     # 未命中已有需求：文本明确点名已上线表 → 推荐该表直查（长表名优先，避免子串误命中）
+    # 候选 = 语义层表 ∪ 底库里已上线的物理表（含新需求交付后发布上线、尚未登记语义层的 adadm 表）
     names = []
     for tname, tab in (sem.get("tables") or {}).items():
         if tab.get("expose", True) is False:
             continue
         if tname in text:
             names.append(tname)
-    names.sort(key=len, reverse=True)
+    try:
+        phys = [r[0] for r in _physical_names(db_path)]
+    except Exception:  # noqa: BLE001
+        phys = []
+    for tname in phys:
+        if tname not in (sem.get("tables") or {}) and tname in text:
+            names.append(tname)
+    names = sorted(set(names), key=len, reverse=True)
     for tname in names:
         st = table_status(tname, db_path=db_path)
         if st["online"]:
@@ -315,7 +343,7 @@ def recommend(text: str, *, task_id: str | None = None,
         out["note"] = (f"与已注册任务 {best_id} 相似度 {best_sim * 100:.1f}%（未超过 "
                        f"{threshold * 100:.0f}% 阈值），按新需求起草")
     else:
-        out["note"] = "未命中已有需求，可按全新需求起草规格"
+        out["note"] = "未命中已有需求，可按全新需求起草 DDL"
     return out
 
 

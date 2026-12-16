@@ -104,13 +104,18 @@ def check_db(db_path: Path | str | None = None, *,
         checks.append({"key": key, "name": name, "ok": bool(ok), "detail": detail})
 
     try:
-        # 1. 表集合：YAML 的表 = 库里的表（schema 内）
+        # 1. 表集合：语义层声明的表必须都在库里（缺表 = 失败）；库内另有未登记语义层的表
+        #    （工作台交付上线的新表 / 生产库里的未建模表）只在详情里提示，不判失败。
         missing = sorted(set(tbls) - set(shape))
         extra = sorted(set(shape) - set(tbls))
-        ok = not missing and not extra
-        detail = f"{len(tbls)} 张表" if ok else (
-            (f"缺表 {missing}；" if missing else "") + (f"多表 {extra}" if extra else ""))
-        add("tables", "表集合（语义层 ↔ 物理库）", ok, detail.strip())
+        ok = not missing
+        if ok and not extra:
+            detail = f"{len(tbls)} 张表"
+        elif ok:
+            detail = f"{len(tbls)} 张语义层表齐全；另有 {len(extra)} 张未登记语义层的表：{extra}"
+        else:
+            detail = f"缺表 {missing}" + (f"；另有未登记表 {extra}" if extra else "")
+        add("tables", "表集合（语义层 ↔ 物理库）", ok, detail)
 
         # 2. 字段名称 / 顺序 / 类型
         mismatches: list[str] = []

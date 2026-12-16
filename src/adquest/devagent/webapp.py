@@ -8,16 +8,21 @@
        GET  /api/console/sessions                    —— 会话列表（默认隐藏已归档；?include_archived=1 含归档）
        GET  /api/console/sessions/<sid>              —— 会话详情（含当前轮产物 + spec 的 DDL 预览 + 已有表推荐 recommendation）
        POST /api/console/sessions/<sid>/router       —— ① Router 分诊（develop 后算已有需求相似度命中 / 已上线表推荐 + 查询 SQL）
-       POST /api/console/sessions/<sid>/analyst      —— ② Analyst 起草规格 {task_id?} 或 {new: true} 走新需求 LLM 起草
-       POST /api/console/sessions/<sid>/ddl-preview  —— 审批① 辅助：按传入/当前 spec 生成建表 DDL 预览 {spec?}
-       POST /api/console/sessions/<sid>/approve-spec —— 人工审批① 确认冻结 {spec?, confirmed_by?}
+       POST /api/console/sessions/<sid>/analyst      —— ② Analyst 起草 DDL {task_id?} 或 {new: true} 走新需求 LLM 起草
+       POST /api/console/sessions/<sid>/ddl-preview  —— 审批① 辅助：按传入/当前 spec 生成 HiveSQL 建表 DDL 预览 {spec?}
+       POST /api/console/sessions/<sid>/ddl-sync     —— 审批① 辅助：手工修改 DDL → 反向同步 spec JSON {spec?, ddl}（改注释/类型/顺序/改名/删列）
+       POST /api/console/sessions/<sid>/approve-spec —— 人工审批① 确认冻结 {spec?, confirmed_by?}（省略记数据研发工程师）
        POST /api/console/sessions/<sid>/redraft-spec —— 人工审批① 按自然语言重起草草案 {instruction, task_id?, by?}
        POST /api/console/sessions/<sid>/reject-spec  —— 人工审批① 驳回终止 {reason?}
-       POST /api/console/sessions/<sid>/developer    —— ③ Developer 生成 DDL / 装载 SQL
-       POST /api/console/sessions/<sid>/tester       —— ④ Tester 独立沙箱跑 tests.yaml
-       POST /api/console/sessions/<sid>/reviewer     —— ⑤ Reviewer 七规则审阅
+       POST /api/console/sessions/<sid>/developer    —— ③ Developer 生成建表 DDL + 加工口径（LOAD SQL）+ 沙箱建表（停在产物待确认）
+       POST /api/console/sessions/<sid>/confirm-developer —— 人工核对 ③ 产物：可手工修改 DDL / 加工口径（静态校验）→ 进入 ④ Tester
+       POST /api/console/sessions/<sid>/tester       —— ④ Tester 独立沙箱跑 tests.yaml（停在测试结果待确认）
+       POST /api/console/sessions/<sid>/confirm-tester —— 人工确认 ④ 测试结果 → 进入 ⑤ Reviewer
+       POST /api/console/sessions/<sid>/reviewer     —— ⑤ Reviewer 七规则审阅（停在审阅结果待确认）
+       POST /api/console/sessions/<sid>/confirm-reviewer —— 人工确认 ⑤ 审阅结果 → 终审放行 / 打回决策
        POST /api/console/sessions/<sid>/repair       —— 人工审批② 打回重修 / 转人工 {approve}
-       POST /api/console/sessions/<sid>/final-approve —— 人工审批③ 终审放行 {by?}
+       POST /api/console/sessions/<sid>/back         —— 返回上一步（回到前驱阶段并清掉下游产物；终态不支持）
+       POST /api/console/sessions/<sid>/final-approve —— 人工审批③ 终审放行 {by?}（放行后目标表发布上线 adadm）
        POST /api/console/sessions/<sid>/archive      —— 归档 / 取消归档 {archived?: true}
        POST /api/console/sessions/<sid>/delete       —— 删除会话（删会话目录）
        GET  /api/console/tasks                       —— 20 条任务目录（含 kind / is_spec）
@@ -29,7 +34,7 @@
        GET  /api/task/<id>     —— 单条任务详情（冻结 spec / 多 Agent 产物 / trace / 单 Agent 对照）
        POST /api/run/<id>      —— 现场跑一条多 Agent 闭环（真实执行，返回结论与新产物）
 
-交互会话产物落 runs/console/<sid>/，不写 build/devagent/ 下的冻结规格与结果卡。
+交互会话产物落 runs/console/<sid>/，不写 build/devagent/ 下的冻结 DDL 与结果卡。
 
 启动：
     uv run python -m adquest.devagent.webapp               # http://127.0.0.1:8760
@@ -61,7 +66,7 @@ DEFAULT_TESTS = BUILD / "devagent" / "tests"
 DEFAULT_SINGLE = ROOT / "runs" / "stage8_single"
 DEFAULT_CONSOLE = ROOT / "runs" / "console"
 SERVICE = "adquest-devagent-demo"
-VERSION = "1.4.0"
+VERSION = "1.4.5"
 
 
 def _read_json(path: Path, default=None):
@@ -401,30 +406,43 @@ class Handler(BaseHTTPRequestHandler):
                 elif action == "approve-spec":
                     sess = workflow.approve_spec(
                         sid, spec=body.get("spec"),
-                        confirmed_by=body.get("confirmed_by") or "owner", console_dir=cd)
+                        confirmed_by=body.get("confirmed_by") or workflow.DEFAULT_OPERATOR, console_dir=cd)
                 elif action == "redraft-spec":
                     sess = workflow.redraft_spec(
                         sid, instruction=body.get("instruction") or "",
-                        task_id=body.get("task_id"), by=body.get("by") or "owner",
+                        task_id=body.get("task_id"), by=body.get("by") or workflow.DEFAULT_OPERATOR,
                         console_dir=cd)
                 elif action == "reject-spec":
                     sess = workflow.reject_spec(
                         sid, reason=body.get("reason") or "",
-                        confirmed_by=body.get("confirmed_by") or "owner", console_dir=cd)
+                        confirmed_by=body.get("confirmed_by") or workflow.DEFAULT_OPERATOR, console_dir=cd)
                 elif action == "developer":
                     sess = workflow.step_developer(sid, console_dir=cd)
+                elif action == "confirm-developer":
+                    sess = workflow.confirm_developer(
+                        sid, ddl_sql=body.get("ddl_sql"), load_sql=body.get("load_sql"),
+                        by=body.get("by") or workflow.DEFAULT_OPERATOR, console_dir=cd)
                 elif action == "tester":
                     sess = workflow.step_tester(sid, console_dir=cd)
+                elif action == "confirm-tester":
+                    sess = workflow.confirm_tester(
+                        sid, by=body.get("by") or workflow.DEFAULT_OPERATOR, console_dir=cd)
                 elif action == "reviewer":
                     sess = workflow.step_reviewer(sid, console_dir=cd)
+                elif action == "confirm-reviewer":
+                    sess = workflow.confirm_reviewer(
+                        sid, by=body.get("by") or workflow.DEFAULT_OPERATOR, console_dir=cd)
+                elif action == "back":
+                    sess = workflow.step_back(
+                        sid, by=body.get("by") or workflow.DEFAULT_OPERATOR, console_dir=cd)
                 elif action == "repair":
                     sess = workflow.decide_repair(
                         sid, approve=bool(body.get("approve", True)),
-                        reason=body.get("reason") or "", by=body.get("by") or "owner",
+                        reason=body.get("reason") or "", by=body.get("by") or workflow.DEFAULT_OPERATOR,
                         console_dir=cd)
                 elif action == "final-approve":
                     sess = workflow.final_approve(
-                        sid, by=body.get("by") or "owner", console_dir=cd)
+                        sid, by=body.get("by") or workflow.DEFAULT_OPERATOR, console_dir=cd)
                 elif action == "archive":
                     sess = workflow.archive_session(
                         sid, archived=bool(body.get("archived", True)), console_dir=cd)
@@ -435,6 +453,16 @@ class Handler(BaseHTTPRequestHandler):
                         return
                     spec = body.get("spec") if "spec" in body else cur.get("spec")
                     self._json({"ok": True, "preview": workflow.ddl_preview(spec)})
+                    return
+                elif action == "ddl-sync":
+                    cur = workflow.get_session(sid, console_dir=cd)
+                    if cur is None:
+                        self._json({"ok": False, "error": f"会话不存在：{sid}"}, code=404)
+                        return
+                    spec = body.get("spec") if "spec" in body else cur.get("spec")
+                    res = workflow.ddl_sync(spec, body.get("ddl") or "")
+                    self._json({"ok": True, "spec": res["spec"], "preview": res["preview"],
+                                "changes": res["changes"]})
                     return
                 elif action == "delete":
                     self._json(workflow.delete_session(sid, console_dir=cd))

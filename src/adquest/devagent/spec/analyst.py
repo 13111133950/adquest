@@ -47,7 +47,7 @@ SCHEMA_VERSION = "1"
 
 
 class SpecError(Exception):
-    """规格不合规 / 冻结被改 / 未确认。"""
+    """DDL 定义不合规 / 冻结被改 / 未确认。"""
 
 
 class ApprovalError(SpecError):
@@ -686,7 +686,7 @@ def _load_manifest(out_dir: Path) -> dict:
 def assert_valid(spec: dict) -> None:
     errs = validate.validate_spec(spec)
     if errs:
-        raise SpecError("规格不合规：" + "；".join(errs))
+        raise SpecError("DDL 定义不合规：" + "；".join(errs))
 
 
 def freeze(spec: dict, out_dir: Path | str, *, confirm: bool = False,
@@ -699,7 +699,7 @@ def freeze(spec: dict, out_dir: Path | str, *, confirm: bool = False,
     - 阶段 7 把 ``confirmed_by / confirmed_at`` 固化成审批校验（没有确认记录不许下游读）。
     """
     if not confirm:
-        raise SpecError("规格冻结需人工确认：传 confirm=True（CLI 用 --confirm）")
+        raise SpecError("DDL 冻结需人工确认：传 confirm=True（CLI 用 --confirm）")
     if not str(confirmed_by or "").strip():
         raise SpecError("冻结必须记确认人：confirmed_by 不能为空")
     assert_valid(spec)
@@ -807,7 +807,7 @@ def _summary(entries: list[dict]) -> int:
 
 
 def main(argv=None) -> int:
-    ap = argparse.ArgumentParser(description="Analyst：规格草案 / 冻结")
+    ap = argparse.ArgumentParser(description="Analyst：DDL 草案 / 冻结")
     ap.add_argument("--out", default=str(DEFAULT_OUT))
     ap.add_argument("--draft", action="store_true", help="生成全部单表任务的 spec 草案并校验")
     ap.add_argument("--freeze", action="store_true", help="校验并冻结（必须同时 --confirm）")
