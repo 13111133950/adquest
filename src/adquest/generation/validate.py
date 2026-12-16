@@ -193,18 +193,26 @@ def _is_top1(tree) -> bool:
 def check_sql(sql: str, schema: dict, whitelist: dict | None = None, denylist: dict | None = None,
               required_filters: dict[str, str] | None = None, question: str = "",
               window: tuple[str, str] | None = None,
-              compare: dict | None = None) -> Check:
+              compare: dict | None = None,
+              allowed_restricted: set[str] | None = None,
+              allowed_schemas: set[str] | None = None) -> Check:
     """`window=(start, end)` 传了才校 R19；`compare` 里的上期也允许出现在 dt 里。
 
     为什么不给默认值（比如「不传就不校」）就算完：**生产路径必须传**。
     `pipeline.ask` 算完窗口就传进来，于是「模型把 `20261206` 敲成 `20260606`」
     这种 8 位但越界的错，会在执行前被拦住并进修复轮——它原来会直接出数，差半年。
+
+    两个仅 devagent 用的扩展参数（默认行为与原校验完全一致）：
+      · `allowed_restricted`：冻结规格里显式授权（`restricted_columns`）的受限列；
+      · `allowed_schemas`：额外允许的库名（如沙箱工作区 `dev`，用于校验建表 SQL）。
     """
     wl = whitelist or _load("whitelist.json")
     dl = denylist or _load("denylist.json")
     allowed_tables = {name: set(wl["tables"].get(name, [])) for name in wl["allowed_tables"]}
     restricted = {c for cols in (dl.get("restricted") or {}).values() for c in cols}
     pii = {c for cols in (dl.get("pii") or {}).values() for c in cols}
+    authorized = set(allowed_restricted or ())
+    schemas = {"adadm"} | set(allowed_schemas or ())
     additive_false = {
         c["n"]
         for t in schema["tables"]
@@ -233,8 +241,9 @@ def check_sql(sql: str, schema: dict, whitelist: dict | None = None, denylist: d
         out.tables.append(f"{db}.{name}" if db else name)
         if not db:
             out.violations.append(Violation("R2_TABLE", f"表 {name} 缺库名前缀，应为 adadm.{name}"))
-        elif db != "adadm":
-            out.violations.append(Violation("R2_TABLE", f"库名 {db} 不在白名单（只允许 adadm）"))
+        elif db not in schemas:
+            out.violations.append(Violation(
+                "R2_TABLE", f"库名 {db} 不在白名单（只允许 {' / '.join(sorted(schemas))}）"))
         if name not in allowed_tables:
             out.violations.append(Violation("R2_TABLE", f"表 {name} 不在白名单"))
         # 没写别名时，Hive 里列的前缀就是表名，所以 name→name 也要登记（R11 反查左表要用）
@@ -260,8 +269,19 @@ def check_sql(sql: str, schema: dict, whitelist: dict | None = None, denylist: d
                 scope_tables.add(t.name)
     for c in tree.find_all(exp.Column):
         col = c.name
+        # 别名引用（order by / group by 里的 c）跳过；但 `sum(pay_amt) as pay_amt` 里
+        # 被聚合的那个真实列必须继续检查——旧写法按名字一律跳过，会漏掉自别名列的
+        # R3/R4（2026-12-16 阶段 3 实测：未授权 pay_amt 因此逃过 R4）。
         if col in aliases and not c.table:
-            continue
+            same_name_alias = False
+            anc = c.parent
+            while anc is not None:
+                if isinstance(anc, exp.Alias) and anc.alias == col:
+                    same_name_alias = True
+                    break
+                anc = anc.parent
+            if not same_name_alias:
+                continue
         if c.table and c.table in derived:
             continue
         out.columns.append(col)
@@ -291,7 +311,7 @@ def check_sql(sql: str, schema: dict, whitelist: dict | None = None, denylist: d
                 out.violations.append(Violation("R3_COLUMN", f"字段 {col} 不属于{where}"))
         if col in pii:
             out.violations.append(Violation("R4_RESTRICTED", f"{col} 属 PII，永不进 SQL"))
-        elif col in restricted:
+        elif col in restricted and col not in authorized:
             out.violations.append(Violation("R4_RESTRICTED", f"{col} 属受限字段（默认拒答，需显式授权）"))
 
     # R6 分区过滤

@@ -183,8 +183,9 @@ def _output_columns(entry: dict, sem: dict) -> list[dict]:
 
 
 def _restricted_columns(entry: dict, sem: dict) -> list[str]:
-    """验收判据里显式点名的 restricted 列（需要白名单授权）；PII 永不出现在规格。"""
-    text = " ".join(entry.get("acceptance") or [])
+    """原话 / 验收 / 备注里显式点名的 restricted 列（需要规格白名单授权）；PII 永不出现在规格。"""
+    text = " ".join([entry.get("raw", "")] + list(entry.get("acceptance") or [])
+                    + ([entry["note"]] if entry.get("note") else []))
     out = []
     for col in sorted(sem["restricted_cols"]):
         if re.search(r"(?<![a-z0-9_])" + re.escape(col) + r"(?![a-z0-9_])", text):

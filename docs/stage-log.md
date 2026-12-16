@@ -16,6 +16,8 @@
 
 **2b 向量档切换（2026-12-16）**：embedding/rerank 按《项目一》文档第五节改硅基流动免费 bge-m3 + bge-reranker-v2-m3；`build_vectors.py --force` 重建 202×1024（`build/vectors_BAAI-bge-m3_1024.json`）。实测 L1 混合 Recall@5 **0.977** / 全覆盖 **0.964** / MRR **0.932** / Hit@5 0.991；纯 BM25 0.955 / 0.937 / 0.949；门禁 PASS。对比旧 qwen3-embedding 档（0.991/0.982/0.938）略降，按文档选型沿用 bge；缺 key 回退 ollama，`/health` 报实际 backend。
 
+**3 Developer 最小闭环（devagent，2026-12-16）**：`devagent/developer.py` 从冻结 spec + 语义层检索片段生成 A1 的 `ddl.sql` / `load.sql`（`dev.mid_buy_convert_group_1d`，主键 group_id,dt，六项 SUM），静态校验 0 违规后在沙箱执行：**8000 行**、主键唯一、六项度量逐列对账一致。修两处真实缺陷：校验器自别名列跳过导致未授权 restricted 列逃过 R4（现 `SUM(pay_amt) AS pay_amt` 必检）；Analyst 的 restricted 列识别扩到原话/备注（A1 显式授权 pay_amt）。自测 `test_devagent_stage3.py` **28/28**；门禁 `--offline` 14 套 PASS。
+
 **3 受控生成**：Qwen4-35B-A3B，thinking 默认关；当时口径 10 条 ×3 → 执行 0.875 / 准确 0.875 / 拒答 1.000 / 稳定 1.000；静态校验 R1–R8 反例 19/19；缺口＝无人审自修 → 阶段 4（后已扩到 41 条、R1–R14）。
 
 **4 校验与自修复**：受控修复（只修 `invalid` / `error`、每轮全量复校、无进展即停、拒答不是入口）；题库 10 → **41 条**（33 SQL + 8 该拒，10 条 hard）；扩题当场抓出 **5 处规则/尺子缺陷**（单日求和误拦、派生列误拦、跨天累计漏判、槽位替用户分组、int 型 `*_id` 被当数值），全部修在规则侧；41 条 ×3 两档均 **1.000**、稳定 1.000、修复 0 触发；校验器当时 27/27（4.5 后 45/45）、比对器 16/16、修复器 24/24（5 上线后 25/25）。

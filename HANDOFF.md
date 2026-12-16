@@ -277,6 +277,32 @@ vs `eval/bad_sql.yaml`（50 条 + gold 33/33 回归，只测 `validate.py` 规�
 - 环境坑：duckdb 副本文件名 `work.duckdb` 的 catalog 名就是 `work`，schema 再叫 `work` 会报
   `Ambiguous reference to catalog or schema "work"`；工作 schema 用 `dev`。
 
+**2026-12-16 续：阶段 3 Developer 最小闭环落地 + bge 实测。**
+- 新文件 `src/adquest/devagent/developer.py`：输入 = 冻结 spec（`analyst.load_frozen` 校验 sha256）
+  + 语义层检索片段（复用 202 单元混合检索，缺 key 退 BM25）；A1 生成 `runs/<run_id>/files/ddl.sql`
+  （`CREATE SCHEMA dev` + `CREATE TABLE dev.<target>` + `PRIMARY KEY`）与 `load.sql`
+  （`INSERT INTO dev.<target> SELECT <非聚合列>, SUM(<可加度量>) ... FROM adadm.<source> WHERE dt BETWEEN ... GROUP BY`）；
+  静态校验 0 违规才执行：R1–R19 复用 `check_sql`、命名复用 `check_naming` TABLE_RE/LAYERS、方言复用 `check_dialect.lint`；
+  失败只做一轮确定性方言修复（nvl→coalesce / ::→CAST），窗口越界绝不自动改；非单源表 / 派生列 / 不可加列显式抛
+  `DeveloperError`（B1 已验）。产物落 `runs/<run_id>/files/{ddl,load}.sql`，每 run 独立 `work.duckdb`。
+- 实测 A1：窗口 full 20260527–20261212，装载 **8000 行**（= 底表按 group_id,dt 分组数），主键唯一无 NULL，
+  principle_id 保留非空，六项度量（ad_cost/ad_expo_cnt/ad_clk_cnt/activate_cnt/pay_cnt/pay_amt）逐列对账一致；
+  `eval/test_devagent_stage3.py` **28/28**。
+- 顺带修两处真实缺陷（都已进自测/门禁）：
+  1. `generation/validate.py` `check_sql` 新增可选 `allowed_restricted` / `allowed_schemas`（默认不变），
+     供冻结规格授权受限列（A1 pay_amt）与沙箱 `dev` schema 建表 SQL 复用 R1–R19；
+     **同时修掉「自别名列绕过 R3/R4」漏洞**：`SUM(pay_amt) AS pay_amt` 的 `pay_amt` 以前因名字命中别名被跳过，
+     未授权 restricted 列因此逃过 R4；现仅跳过真正的别名引用，`test_validator` 39 bad/33 gold 仍全符合预期。
+  2. `spec/analyst.py` `_restricted_columns` 扩到扫描 raw + acceptance + note；A1 草案现在显式带
+     `restricted_columns: ["pay_amt"]`（tasks.yaml A1 备注里把「principle_name」改成「委托人名称」，避免误授权）。
+- **bge 实测补数（P0）**：`build/vectors_BAAI-bge-m3_1024.json` 202×1024；L1 混合 Recall@5 **0.977** /
+  全覆盖 **0.964** / MRR **0.932** / Hit@5 0.991；纯 BM25 0.955/0.937/0.949；门禁 0.90/0.70 PASS
+  （旧 qwen3 档 0.991/0.982/0.938 略降）。README / HANDOFF / eval README / docs/stage-log 已同步。
+- 门禁：`check_models` PASS、`check_naming` ✅、`check_dialect` 7/7、`test_devagent_stage1` 27/27、
+  `stage2` 29/29、`stage3` 28/28、`test_embedding_backend` 8/8、`gate.py --offline` 14 套 PASS（77s）。
+- 未做：14 份 spec 仍为草稿，**冻结需业务/数仓负责人逐条确认**（`analyst --freeze --confirm`）；
+  阶段 3 只覆盖 A1 单源表可加汇总最小闭环，多源 join / 派生窗口列 / 不可加列口径留后续。
+
 ## 3. 已锁定纪律（不回退）
 
 1. **库（项目名）`adadm`，表名不带项目前缀**：`mid_*_1d` / `adm_*_ds` / `dim_*_df`；SQL 一律全限定 `adadm.<表名>`。由 `check_naming.py` 守卫。

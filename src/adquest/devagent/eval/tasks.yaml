@@ -45,7 +45,7 @@ entries:
       - 主键（group_id, dt）唯一
       - 分组汇总与底表 mid_buy_convert_1d 逐列对账一致（消耗 / 曝光 / 点击 / 激活 / 付费笔数 / 付费金额）
       - 输出保留 principle_id
-    note: pay_amt（付费金额）在底表为 restricted（商业敏感）；建中间层往 group 粒度上卷属研发职责，须权限白名单显式授权，不得带出 principle_name 等 restricted 标识列。
+    note: pay_amt（付费金额）在底表为 restricted（商业敏感）；建中间层往 group 粒度上卷属研发职责，须权限白名单显式授权，不得带出委托人名称等 restricted 标识列。
 
   - id: A2
     category: A

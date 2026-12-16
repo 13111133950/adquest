@@ -1,0 +1,496 @@
+#!/usr/bin/env python
+# -*- coding: utf-8 -*-
+"""Developer（阶段 3）：冻结 spec → DDL + 加工 SQL → 静态校验 → 沙箱执行。
+
+输入只有两样（不拿 Analyst 对话）：
+  1. **冻结规格** ``spec.json``（必须经 ``analyst.load_frozen``，校验和不对直接拒）；
+  2. **按规格检索到的语义层单元**（复用项目二 202 单元混合检索；向量不可用退回 BM25）。
+
+产物落文件不靠上下文传递：``runs/<run_id>/files/ddl.sql`` 与 ``load.sql``。
+生成后先过静态校验，零违规才执行；有错只试一轮确定性修复，修不好就抛错不硬跑：
+  · R1–R19：复用 ``adquest.generation.validate.check_sql``（含 R19 窗口越界）；
+  · 命名：复用 ``scripts/check_naming.py`` 的 TABLE_RE / LAYERS 判 mid_/adm_/dim_；
+  · 方言：复用 ``scripts/check_dialect.py`` 的 lint（禁 QUALIFY / :: / nvl / 日期函数）；
+  · 列权限：只能使用规格 ``restricted_columns`` 显式授权的受限列（如 A1 的 pay_amt），
+    PII 永不出现；未授权交给静态校验 R4 + 沙箱双重拦截。
+
+最小闭环（阶段 3 验收范围）：**单源表、按粒度分组、可加列求和**的建表任务（A1）。
+其它形态（多源 join / 非可加列口径）显式抛 ``DeveloperError``，不硬写一条看起来对的 SQL。
+
+用法：
+    python -m adquest.devagent.developer --task A1 --specs build/devagent/specs
+    python -m adquest.devagent.developer --task A1 --specs <dir> --run-id dev_A1_try
+"""
+
+from __future__ import annotations
+
+import argparse
+import copy
+import json
+import re
+import sys
+from datetime import datetime, timedelta
+from pathlib import Path
+
+import sqlglot
+from sqlglot import exp
+
+from .sandbox import Sandbox, WORK_SCHEMA
+from .spec import analyst, validate as spec_validate
+from ..generation.validate import check_sql
+from ..retrieval import build_units, corpus_text, load_schema
+from ..retrieval.hybrid import HybridSearcher
+
+ROOT = Path(__file__).resolve().parents[3]
+TABLES_YAML = ROOT / "semantic" / "tables.yaml"
+NUMERIC_TYPES = ("bigint", "int", "integer", "decimal", "numeric", "double", "float", "hugeint")
+
+
+class DeveloperError(Exception):
+    """规格不支持 / 静态校验不过 / 沙箱执行失败。"""
+
+
+# --------------------------------------------------------------------------- #
+# 命名与方言守卫（复用项目二现成件）
+# --------------------------------------------------------------------------- #
+def _naming_rules():
+    """复用 scripts/check_naming.py 的表名正则与分层集合。"""
+    if str(ROOT) not in sys.path:
+        sys.path.insert(0, str(ROOT))
+    try:
+        from scripts.check_naming import LAYERS, TABLE_RE  # type: ignore
+        return TABLE_RE, LAYERS
+    except Exception:  # noqa: BLE001  脚本不可导入时等价兜底（并仍由 validate 校验命名）
+        return re.compile(r"CREATE (?:OR REPLACE )?TABLE (?:IF NOT EXISTS )?([\w.]+) \("), {"mid", "adm", "dim"}
+
+
+def _dialect_lint(sql: str) -> list[str]:
+    """复用 scripts/check_dialect.py 的禁用方言词表。"""
+    if str(ROOT) not in sys.path:
+        sys.path.insert(0, str(ROOT))
+    try:
+        from scripts.check_dialect import lint  # type: ignore
+        return lint(sql)
+    except Exception:  # noqa: BLE001
+        return []
+
+
+# --------------------------------------------------------------------------- #
+# 语义层片段检索（Developer 只拿 spec + 检索到的单元）
+# --------------------------------------------------------------------------- #
+def retrieve_context(spec: dict, top_k: int = 8) -> dict:
+    """按规格检索语义层单元；向量不可用时退回 BM25 并如实标 backend。"""
+    query = " ".join([
+        spec["raw"]["business_ask"],
+        spec["target"]["table"],
+        spec["target"]["grain"],
+        " ".join(spec.get("source_tables") or []),
+    ])
+    schema = load_schema(ROOT)
+    units = build_units(schema)
+    texts = corpus_text(units)
+    backend = "hybrid"
+    ranked: list[tuple[int, float]] = []
+    try:
+        searcher = HybridSearcher(units, texts)
+        ranked = searcher.search(query, n=top_k)
+    except (Exception, SystemExit):  # noqa: BLE001  缺 key / 缓存缺失 → BM25 兜底
+        from ..retrieval.bm25 import BM25
+        backend = "bm25-only"
+        scores = BM25(texts).scores(query)
+        ranked = sorted(enumerate(scores), key=lambda kv: (-kv[1], kv[0]))[:top_k]
+    hits = []
+    for idx, score in ranked:
+        u = units[idx]
+        hits.append({
+            "unit": u.id, "kind": u.kind, "name": u.name, "table": u.table,
+            "score": round(float(score), 6),
+        })
+    return {"backend": backend, "query": query, "units": hits}
+
+
+# --------------------------------------------------------------------------- #
+# 规格 → 建表计划
+# --------------------------------------------------------------------------- #
+def _grain_keys(spec: dict) -> list[str]:
+    grain = spec["target"]["grain"]
+    keys = [x.strip() for x in re.split(r"\s*×\s*|\s+[xX]\s+", grain) if x.strip()]
+    if "dt" not in keys:
+        raise DeveloperError(f"粒度不含 dt：{grain!r}（建表必须按 dt 分区）")
+    return keys
+
+
+def _sql_type(t: str) -> str:
+    t = (t or "").strip().lower()
+    if t.startswith("varchar") or t in ("string", "text", "char"):
+        return "VARCHAR"
+    if t.startswith("decimal") or t.startswith("numeric"):
+        m = re.match(r"(?:decimal|numeric)\((\d+)\s*,\s*(\d+)\)", t)
+        return f"DECIMAL({m.group(1)},{m.group(2)})" if m else "DECIMAL(18,2)"
+    if t in ("bigint", "int8", "long"):
+        return "BIGINT"
+    if t in ("int", "integer", "int4"):
+        return "INTEGER"
+    if t in ("double", "float8"):
+        return "DOUBLE"
+    return "VARCHAR"
+
+
+def plan_build(spec: dict, sem: dict | None = None) -> dict:
+    """最小闭环计划：单源表 + 粒度分组 + 可加数值列 SUM。
+
+    留白/不支持的形态一律抛 DeveloperError，不猜、不静默丢列。
+    """
+    sem = sem or spec_validate.load_semantics()
+    sources = list(spec.get("source_tables") or [])
+    if len(sources) != 1:
+        raise DeveloperError(f"最小闭环只支持单源表，得到 {sources!r}（多源 join 留阶段 3 后续）")
+    source = sources[0]
+    if source not in sem["tables"]:
+        raise DeveloperError(f"源表不在语义层：{source}")
+    src_tab = sem["tables"][source]
+    if not src_tab.get("expose", True):
+        raise DeveloperError(f"源表未暴露，禁止读取：{source}")
+    src_cols = {c["n"]: c for c in src_tab["columns"]}
+
+    grain_keys = _grain_keys(spec)
+    for k in grain_keys:
+        if k not in src_cols:
+            raise DeveloperError(f"粒度键 {k} 不在源表 {source}")
+
+    allowed_restricted = set(spec.get("restricted_columns") or [])
+    target = spec["target"]["table"]
+    layer = spec["target"]["layer"]
+
+    # 非聚合输出列：粒度键 + 规格 output_columns 里其余的字段列（如 principle_id）
+    group_cols: list[str] = list(grain_keys)
+    for oc in spec.get("output_columns") or []:
+        name = oc["name"]
+        if name in grain_keys:
+            continue
+        if name not in src_cols:
+            raise DeveloperError(f"输出列 {name} 不在源表 {source}（最小闭环不做派生列）")
+        if name not in group_cols:
+            group_cols.append(name)
+
+    # 可加数值列：源表里参与 SUM 的度量；非可加列若被规格点名则明确拒绝
+    metric_names = {m["name"] for m in (spec.get("metrics") or [])}
+    measures: list[str] = []
+    for name, c in src_cols.items():
+        if name in group_cols:
+            continue
+        exposure = c.get("exposure", "query")
+        if exposure == "pii":
+            continue
+        if c.get("type", "").lower().split("(")[0] in NUMERIC_TYPES:
+            if c.get("additive", True) is False:
+                if name in metric_names:
+                    raise DeveloperError(
+                        f"{name} 为不可加（additive: false），需先定去重口径，不进最小闭环")
+                continue
+            if exposure == "restricted" and name not in allowed_restricted:
+                raise DeveloperError(
+                    f"受限列 {name} 未在规格 restricted_columns 授权，拒绝纳入 {target}")
+            measures.append(name)
+
+    if not measures:
+        raise DeveloperError(f"源表 {source} 没有可加数值列，无法生成建表计划")
+
+    columns: list[dict] = []
+    for name in group_cols:
+        columns.append({
+            "name": name,
+            "type": _sql_type(src_cols[name].get("type", "string")),
+            "agg": None,
+            "cn": src_cols[name].get("cn", name),
+        })
+    for name in measures:
+        columns.append({
+            "name": name,
+            "type": _sql_type(src_cols[name].get("type", "bigint")),
+            "agg": "SUM",
+            "cn": src_cols[name].get("cn", name),
+        })
+
+    return {
+        "target": target,
+        "layer": layer,
+        "source": source,
+        "grain_keys": grain_keys,
+        "group_cols": group_cols,
+        "measures": measures,
+        "columns": columns,
+        "allowed_restricted": sorted(allowed_restricted),
+    }
+
+
+# --------------------------------------------------------------------------- #
+# 窗口与 SQL 生成
+# --------------------------------------------------------------------------- #
+def resolve_window(refresh_range: dict, data_span: tuple[str, str]) -> dict:
+    """回刷范围 → (start_dt, end_dt)。full = 源表全跨度；last_n = 末 N 个分区；range 原样。"""
+    min_dt, max_dt = data_span
+    mode = refresh_range.get("mode")
+    if mode == "full":
+        start, end = min_dt, max_dt
+    elif mode == "last_n":
+        n = int(refresh_range.get("n") or 0)
+        if n <= 0:
+            raise DeveloperError(f"last_n 的 n 非法：{refresh_range!r}")
+        end = max_dt
+        start = (datetime.strptime(max_dt, "%Y%m%d") - timedelta(days=n - 1)).strftime("%Y%m%d")
+        if start < min_dt:
+            raise DeveloperError(f"last_n={n} 超出源表数据起点 {min_dt}（推不出边界应反问）")
+    elif mode == "range":
+        start, end = refresh_range.get("start_dt"), refresh_range.get("end_dt")
+        if not (re.fullmatch(r"\d{8}", str(start or "")) and re.fullmatch(r"\d{8}", str(end or ""))):
+            raise DeveloperError(f"range 模式缺合法 start_dt/end_dt：{refresh_range!r}")
+        if start > end:
+            raise DeveloperError(f"range 起止颠倒：{start} > {end}")
+    else:
+        raise DeveloperError(f"refresh_range.mode 不支持：{mode!r}")
+    return {"start": start, "end": end, "mode": mode}
+
+
+def build_ddl(plan: dict) -> str:
+    lines = [
+        f"CREATE SCHEMA IF NOT EXISTS {WORK_SCHEMA};",
+        "",
+        f"CREATE TABLE {WORK_SCHEMA}.{plan['target']} (",
+    ]
+    for col in plan["columns"]:
+        lines.append(f"  {col['name']} {col['type']},")
+    lines.append(f"  PRIMARY KEY ({', '.join(plan['grain_keys'])})")
+    lines.append(");")
+    return "\n".join(lines) + "\n"
+
+
+def build_load_sql(plan: dict, window: dict) -> str:
+    names = [c["name"] for c in plan["columns"]]
+    select_parts = []
+    for col in plan["columns"]:
+        if col["agg"] == "SUM":
+            select_parts.append(f"  SUM({col['name']}) AS {col['name']}")
+        else:
+            select_parts.append(f"  {col['name']}")
+    return (
+        f"INSERT INTO {WORK_SCHEMA}.{plan['target']} ({', '.join(names)})\n"
+        f"SELECT\n" + ",\n".join(select_parts) + "\n"
+        f"FROM adadm.{plan['source']}\n"
+        f"WHERE dt BETWEEN '{window['start']}' AND '{window['end']}'\n"
+        f"GROUP BY {', '.join(plan['group_cols'])}\n"
+    )
+
+
+# --------------------------------------------------------------------------- #
+# 静态校验（命名 / 方言 / R1–R19）
+# --------------------------------------------------------------------------- #
+def validate_ddl(spec: dict, plan: dict, ddl_sql: str) -> list[str]:
+    errs: list[str] = []
+    errs += [f"[DIALECT] {x}" for x in _dialect_lint(ddl_sql)]
+    try:
+        stmts = [s for s in sqlglot.parse(ddl_sql, read="hive") if s is not None]
+    except Exception as e:  # noqa: BLE001
+        return errs + [f"[DDL] 无法解析：{str(e).splitlines()[0]}"]
+    creates = [s for s in stmts if isinstance(s, exp.Create)]
+    other = [s for s in creates if (s.args.get("kind") or "").upper() != "SCHEMA"]
+    table_creates = [s for s in other if (s.args.get("kind") or "").upper() == "TABLE"]
+    for sc in creates:
+        if (sc.args.get("kind") or "").upper() == "SCHEMA":
+            node = sc.this
+            if not (isinstance(node, exp.Table) and (node.db or node.name or "").lower() == WORK_SCHEMA):
+                errs.append(f"[DDL] 只允许 CREATE SCHEMA {WORK_SCHEMA}：{sc.sql()[:60]}")
+    if len(other) != 1 or len(table_creates) != 1:
+        errs.append("[DDL] 必须有且只有一条 CREATE TABLE（可带 CREATE SCHEMA）")
+        return errs
+    create = table_creates[0]
+    this = create.this
+    if isinstance(this, exp.Schema):
+        this = this.this
+    if not isinstance(this, exp.Table):
+        errs.append("[DDL] CREATE TABLE 目标无法解析")
+        return errs
+    db, table = (this.db or "").lower(), (this.name or "").lower()
+    if db != WORK_SCHEMA:
+        errs.append(f"[DDL] 建表必须落工作 schema {WORK_SCHEMA}，得到 {db or '<无>'}")
+    if table != spec["target"]["table"]:
+        errs.append(f"[DDL] 表名与冻结规格不一致：{table} != {spec['target']['table']}")
+    _dt_re, layers = _naming_rules()
+    if not re.match(r"^(mid|adm|dim)_[a-z0-9_]+(_1d|_ds|_df)$", table):
+        errs.append(f"[NAME] 表名不合规（check_naming）：{table}（应 mid_/adm_/dim_ + _1d/_ds/_df）")
+    if table.split("_")[0] not in layers:
+        errs.append(f"[NAME] 表名前缀不在层集合 {sorted(layers)}：{table}")
+    if table.split("_")[0] != spec["target"]["layer"]:
+        errs.append(f"[NAME] 表名层前缀与规格 layer={spec['target']['layer']} 不一致：{table}")
+
+    schema = create.this if isinstance(create.this, exp.Schema) else None
+    coldefs = [e for e in (schema.expressions if schema is not None else []) if isinstance(e, exp.ColumnDef)]
+    col_types = {e.name.lower(): e.kind.sql().upper() if e.kind else "" for e in coldefs}
+    if "dt" not in col_types:
+        errs.append("[DDL] 缺分区列 dt")
+    elif not col_types["dt"].startswith(("VARCHAR", "STRING", "TEXT", "CHAR")):
+        errs.append(f"[DDL] 分区列 dt 必须是字符串类型（yyyyMMdd），得到 {col_types['dt']}")
+    want_cols = {c["name"] for c in plan["columns"]}
+    got_cols = set(col_types)
+    extra = got_cols - want_cols
+    if extra:
+        errs.append(f"[DDL] 出现计划外列：{sorted(extra)}")
+    # 主键必须覆盖粒度键（保证主键唯一可执行）
+    pk = None
+    for e in (schema.expressions if schema is not None else []):
+        if isinstance(e, exp.PrimaryKey):
+            pk = [c.name.lower() for c in e.expressions if hasattr(c, "name") and c.name]
+            break
+    if pk is None:
+        errs.append("[DDL] 缺 PRIMARY KEY 约束（主键唯一须由表约束保证）")
+    elif not set(plan["grain_keys"]) <= set(pk):
+        errs.append(f"[DDL] 主键 {pk} 未覆盖粒度键 {plan['grain_keys']}")
+    return errs
+
+
+def _extended_schema_and_whitelist(plan: dict) -> tuple[dict, dict]:
+    """把目标表临时登记进 schema / 白名单，供 R1–R19 校验建表 SQL 引用目标表。"""
+    schema = copy.deepcopy(load_schema(ROOT))
+    schema["tables"].append({
+        "name": plan["target"],
+        "cn": f"{plan['target']}（沙箱目标表）",
+        "layer": plan["layer"],
+        "expose": True,
+        "grain": " × ".join(plan["grain_keys"]),
+        "unique_keys": [plan["grain_keys"]],
+        "columns": [
+            {"n": c["name"], "cn": c["cn"], "type": c["type"].lower(),
+             "additive": True}
+            for c in plan["columns"]
+        ],
+    })
+    wl = copy.deepcopy(json.loads((ROOT / "build" / "whitelist.json").read_text(encoding="utf-8")))
+    if plan["target"] not in wl["allowed_tables"]:
+        wl["allowed_tables"].append(plan["target"])
+    wl["tables"][plan["target"]] = [c["name"] for c in plan["columns"]]
+    return schema, wl
+
+
+def validate_load_sql(spec: dict, plan: dict, load_sql: str, window: dict) -> list[str]:
+    schema, wl = _extended_schema_and_whitelist(plan)
+    res = check_sql(
+        load_sql, schema, whitelist=wl,
+        question=spec["raw"]["business_ask"],
+        window=(window["start"], window["end"]),
+        allowed_restricted=set(spec.get("restricted_columns") or []),
+        allowed_schemas={WORK_SCHEMA},
+    )
+    errs = [f"[{v.code}] {v.msg}" for v in res.violations]
+    errs += [f"[DIALECT] {x}" for x in _dialect_lint(load_sql)]
+    return errs
+
+
+def validate_output(spec: dict, plan: dict, ddl_sql: str, load_sql: str, window: dict) -> list[str]:
+    return validate_ddl(spec, plan, ddl_sql) + validate_load_sql(spec, plan, load_sql, window)
+
+
+def repair_once(sql: str, violations: list[str]) -> str | None:
+    """有错先修一轮：只修确定性方言写法（nvl→coalesce、`col::type`→CAST）。
+
+    窗口越界 / 命名 / 语义错误不自动改——静默改日期或表名是在掩盖错误。修不动返回 None。
+    """
+    if not violations:
+        return None
+    fixed = re.sub(r"\bnvl\s*\(", "coalesce(", sql, flags=re.I)
+    fixed = re.sub(r"([A-Za-z_][\w.]*)::([A-Za-z_][\w()]*)", r"CAST(\1 AS \2)", fixed)
+    return fixed if fixed != sql else None
+
+
+# --------------------------------------------------------------------------- #
+# 主流程
+# --------------------------------------------------------------------------- #
+def _split_statements(script: str) -> list[str]:
+    return [s.strip() for s in script.split(";") if s.strip()]
+
+
+def run_spec(spec: dict, *, run_id: str | None = None,
+             runs_dir: Path | str | None = None) -> dict:
+    """对一份已冻结（已校验）的 spec 跑 Developer 最小闭环。"""
+    errs = spec_validate.validate_spec(spec)
+    if errs:
+        raise DeveloperError("spec 不合规：" + "；".join(errs[:5]))
+    plan = plan_build(spec)
+    rid = run_id or f"stage3_{spec['task_id']}"
+    sandbox = Sandbox(rid, runs_dir=runs_dir,
+                      allowed_restricted=set(spec.get("restricted_columns") or []))
+    span = sandbox.execute_sql(
+        f"SELECT MIN(dt) AS min_dt, MAX(dt) AS max_dt FROM adadm.{plan['source']}"
+    )["rows"][0]
+    if not span[0] or not span[1]:
+        raise DeveloperError(f"源表 adadm.{plan['source']} 无数据，无法确定回刷窗口")
+    window = resolve_window(spec["refresh_range"], (str(span[0]), str(span[1])))
+    context = retrieve_context(spec)
+
+    ddl_sql = build_ddl(plan)
+    load_sql = build_load_sql(plan, window)
+    violations = validate_output(spec, plan, ddl_sql, load_sql, window)
+    repaired = False
+    if violations:
+        fixed = repair_once(load_sql, violations)
+        if fixed is not None:
+            violations = validate_output(spec, plan, ddl_sql, fixed, window)
+            repaired = True
+            load_sql = fixed
+    if violations:
+        raise DeveloperError("静态校验未通过：" + "；".join(violations[:8]))
+
+    sandbox.write_file("ddl.sql", ddl_sql)
+    sandbox.write_file("load.sql", load_sql)
+    for stmt in _split_statements(ddl_sql):
+        sandbox.execute_sql(stmt)
+    sandbox.execute_sql(load_sql)
+    rows = sandbox.execute_sql(f"SELECT COUNT(*) AS n FROM {WORK_SCHEMA}.{plan['target']}")["rows"][0][0]
+    if not rows:
+        raise DeveloperError(f"建表成功但装载 0 行：{plan['target']}")
+
+    return {
+        "task_id": spec["task_id"],
+        "run_id": rid,
+        "run_dir": str(sandbox.run_dir),
+        "work_db": str(sandbox.work_db),
+        "files": {"ddl": "ddl.sql", "load": "load.sql"},
+        "ddl_sql": ddl_sql,
+        "load_sql": load_sql,
+        "window": window,
+        "rows": int(rows),
+        "validation": {"ok": True, "violations": [], "repaired": repaired},
+        "context": context,
+    }
+
+
+def run_frozen(task_id: str, specs_dir: Path | str | None = None, *,
+               run_id: str | None = None, runs_dir: Path | str | None = None) -> dict:
+    """下游入口：只从冻结目录读（manifest sha256 校验），草稿/被改文件一律拒绝。"""
+    specs = Path(specs_dir) if specs_dir else analyst.DEFAULT_OUT
+    spec = analyst.load_frozen(task_id, specs)
+    return run_spec(spec, run_id=run_id, runs_dir=runs_dir)
+
+
+def main(argv: list[str] | None = None) -> int:
+    ap = argparse.ArgumentParser(description="Developer：冻结 spec → DDL + SQL → 静态校验 → 沙箱执行")
+    ap.add_argument("--task", required=True, help="任务 ID（如 A1）")
+    ap.add_argument("--specs", default=str(analyst.DEFAULT_OUT), help="冻结规格目录")
+    ap.add_argument("--run-id", default=None)
+    ap.add_argument("--runs-dir", default=None)
+    args = ap.parse_args(argv)
+    try:
+        res = run_frozen(args.task, args.specs, run_id=args.run_id, runs_dir=args.runs_dir)
+    except (DeveloperError, analyst.SpecError) as e:
+        print(f"FAIL {e}")
+        return 1
+    print(json.dumps({
+        "task_id": res["task_id"], "run_id": res["run_id"],
+        "files": res["files"], "window": res["window"], "rows": res["rows"],
+        "validation": res["validation"], "context_backend": res["context"]["backend"],
+        "context_units": [u["unit"] for u in res["context"]["units"]],
+    }, ensure_ascii=False, indent=2))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
