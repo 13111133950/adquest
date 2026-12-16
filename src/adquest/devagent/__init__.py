@@ -34,11 +34,15 @@ token AYZgdDysToNoRYxkD0ocVYTGnjb）。与项目二（generation / retrieval / s
   （1d/7d/30d + 7d_avg）、比率派生（NULLIF 防除零）；覆盖 B1/B2/B3/B5，B4 与 C1–C4 仍显式
   DeveloperError（不猜）；Tester 对应派生 window_recompute / avg_recompute / ratio_safe /
   join_row_count 用例
+- harness.py               —— 阶段 7 Harness 运行时加固：显式状态图（NODES / EDGES / transition）；
+                              检查点 checkpoint.json（每节点原子落盘，resume 校验产物 sha256 跳已完成节点）；
+                              上下文契约（每角色只拿声明输入，拒对话性键）；Budget 步数/token/成本硬上限；
+                              trace 逐事件 model / tokens / latency_ms / cost_cny / ok / inputs + 产物 sha；
+                              replay_trace 逐跳回放；读前审批校验（analyst.verify_approval）
 - 14 份冻结 spec 落 build/devagent/specs（analyst --freeze --confirm，sha256 manifest）；
   tests.yaml / report.json 落 build/devagent/tests/<task_id>/（均在 gitignore 的 build/ 下）
 
-Harness 运行时加固与跑批（阶段 7–8）后续落地；B/C 剩余形态（B4 跨 attrib_window pivot、C 类改口径/
-新指标/自回刷）待扩。
+阶段 8 跑批与作品化后续落地；B/C 剩余形态（B4 跨 attrib_window pivot、C 类改口径/新指标/自回刷）待扩。
 """
 
-__version__ = "0.6.0"
+__version__ = "0.7.0"

@@ -387,6 +387,13 @@ vs `eval/bad_sql.yaml`（50 条 + gold 33/33 回归，只测 `validate.py` 规�
 - 自测：stage1 **36/36**（7 条裁决断言 + manifest 确认/旧指纹留档）、stage4 **39/39**（A2 新断言）、stage2 29/29、stage3 28/28、stage5 58/58、stage6 31/31、bc 32/32、`test_service` 57/57（/health 指标数 32）、`gate.py --offline` 14 套 PASS。
 - 未做：B4 与 C1–C4 执行覆盖（C1 判据仍纸面 covered，补覆盖时改真）；阶段 7 把 `confirmed_by/at` 固化成读前校验。
 
+**2026-12-16 续六：阶段 7 Harness 运行时加固（在 run 循环基础上，阶段 0–7 已收口）。**
+- **新模块 `src/adquest/devagent/harness.py`**：显式状态图（`NODES` 7 节点 / `EDGES` 11 边 / `transition()` / `validate_graph()`，无隐式兜底）、上下文契约（`CONTEXT_CONTRACT` + `check_context` / `assert_no_forbidden`，拒多收与 messages/history 等对话键）、`Checkpoint`（每节点原子写 `checkpoint.json`：completed 节点 + artifacts sha256 + node/attempt/budget；`verify()` 校验缺失/被改即拒）、`Budget`（max_steps 12 / max_tokens 50 万 / max_cost_cny ¥5，超限即停给原因码 BUDGET_STEPS_EXCEEDED / BUDGET_TOKENS_EXCEEDED / BUDGET_COST_EXCEEDED）、trace 记账与回放（`replay_trace` / `format_replay` / `trace_totals`，CLI `--graph` / `--replay` / `--totals`）。
+- **`loop.py` 接入**：读前审批校验（`analyst.verify_approval` 由 `load_frozen` 默认 require_approval=True 与 loop 强制；缺 confirmed_by / confirmed_at 非法 → ApprovalError → LoopError，trace 记 Analyst approval_check error，不进 Developer）；每节点落检查点；同 run_id 且 checkpoint status=running 时自动续跑（先 verify；Analyst 与已完成节点不调用、trace 不重写，补 1 条 Harness resume 事件、seq 连续；budget 已用步数接续）；每条 trace 事件补 `model`（Developer=qwen4-35b-a3b、Reviewer=rules+rubric(deepseek-v4-pro,glm-5.3)）/ `tokens` / `latency_ms` / `cost_cny` / `ok` / `inputs` + 产物 sha（Reviewer 新增 `verdict_sha256`）；Reviewer 超限仍 `human_required`，预算超限 `status=budget_exhausted`（verdict/state/checkpoint 三处一致落原因码）。
+- **自测 `eval/test_devagent_stage7.py` 41/41**：状态图 3、上下文契约 4、正常路径 trace/快照/回放/CLI 10、kill（SystemExit）续跑 7（Analyst/Developer 调用计数仍 1、Tester 补跑、budget 步数接续=4）、产物被改 / checkpoint 损坏拒续 2、预算 steps/tokens/cost 7、读前审批 6、准备 1。回归 stage1 36/36、stage2 29/29、stage3 28/28、stage4 39/39、stage5 58/58、stage6 31/31、bc 32/32；`gate.py --offline` 14 套 PASS（90 s）。真实 CLI：`python -m adquest.devagent.loop --task A1 --run-id stage7_A1` → passed，checkpoint 4 节点 / 5 artifacts，replay 4 跳。
+- 文档：README（阶段 7 devagent 命令 + 目录）、`docs/stage-log.md` 追加、`devagent.__version__ 0.7.0`。
+- 未做：阶段 8（20 条 ×3 跑批 / 单 Agent 对照 / 结果卡 / 作品化）；B4 与 C1–C4 执行覆盖仍缺（C1 判据纸面 covered）；飞书《项目一》阶段 7 状态待同步。
+
 **2026-12-16 续二留档（阶段 4）**：阶段 4 的执行覆盖仍只有 A1；B/C 任务 tests.yaml 已产但数据用例待阶段 3 扩展。
 
 ## 3. 已锁定纪律（不回退）
@@ -545,7 +552,7 @@ vs `eval/bad_sql.yaml`（50 条 + gold 33/33 回归，只测 `validate.py` 规�
 | 文档 | 用途 |
 |---|---|
 | [项目二 自助取数 执行计划](https://xcnpn1e74awe.feishu.cn/docx/CpcVd5t9ZonwiOxKnGxcBr97nPd) | 9 阶段详解、里程碑、待确认项（2026-12-15 由《项目一 自助取数 Agent 执行计划 v2》改名，内容未变） |
-| [项目一 数据研发全链路多 Agent 执行计划](https://xcnpn1e74awe.feishu.cn/docx/AYZgdDysToNoRYxkD0ocVYTGnjb) | 项目一：五角色 + harness 六要件、20 条任务集、阶段 0–8（**阶段 0–6 已收口 2026-12-16**，仓内 `src/adquest/devagent/`；阶段 7–8 未开工；B 类 B1/B2/B3/B5 已覆盖；14 份 spec 人工审核已拍板并重冻 2026-12-16） |
+| [项目一 数据研发全链路多 Agent 执行计划](https://xcnpn1e74awe.feishu.cn/docx/AYZgdDysToNoRYxkD0ocVYTGnjb) | 项目一：五角色 + harness 六要件、20 条任务集、阶段 0–8（**阶段 0–7 已收口 2026-12-16**，仓内 `src/adquest/devagent/`；阶段 8 未开工；B 类 B1/B2/B3/B5 已覆盖；14 份 spec 人工审核已拍板并重冻 2026-12-16；阶段 7 harness 加固已落地 stage7 41/41） |
 | [项目二 游戏广告业务问答知识库 执行计划](https://xcnpn1e74awe.feishu.cn/docx/JQ9HdiTQKoiYdfxbyyGcwhHtn3C) | 项目二另一条路径（RAG 知识库），未开工 |
 | [模型选型 四角色](https://xcnpn1e74awe.feishu.cn/docx/PGxsdT7D8o432yxInaWcxdfvn3f) | 四角色判据、价格、门禁 |
 | [地基材料 v3](https://xcnpn1e74awe.feishu.cn/docx/L9fad0NiBoEbgGxpD0Sc7ZJsnHf) | 22 表设计、30 指标、五类题样例 |

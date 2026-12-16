@@ -50,6 +50,10 @@ class SpecError(Exception):
     """规格不合规 / 冻结被改 / 未确认。"""
 
 
+class ApprovalError(SpecError):
+    """读前审批校验失败：冻结记录缺确认人 / 缺确认时间 / 时间不合法（未经人工确认不许读入链路）。"""
+
+
 def load_tasks() -> list[dict]:
     data = yaml.safe_load(TASKS.read_text(encoding="utf-8")) or {}
     return data.get("entries", [])
@@ -515,9 +519,40 @@ def freeze(spec: dict, out_dir: Path | str, *, confirm: bool = False,
     return rec
 
 
-def load_frozen(task_id: str, out_dir: Path | str) -> dict:
-    """下游只读入口：校验 manifest 里的 sha256，被改一个字节就拒绝。"""
+def verify_approval(task_id: str, out_dir: Path | str) -> dict:
+    """阶段 7 读前审批校验：没有真实确认记录（confirmed_by + confirmed_at）不许读入链路。
+
+    返回审批留档（task_id / confirmed_by / confirmed_at / sha256 / approved）。
+    """
     out = Path(out_dir)
+    manifest = _load_manifest(out)
+    rec = (manifest.get("entries") or {}).get(task_id)
+    if not rec:
+        raise ApprovalError(f"{task_id} 尚未冻结（无 manifest 记录），未经人工确认禁止读入链路")
+    by = str(rec.get("confirmed_by") or "").strip()
+    at = str(rec.get("confirmed_at") or "").strip()
+    if not by:
+        raise ApprovalError(f"{task_id} 审批记录缺 confirmed_by（未经人工确认），禁止读入链路")
+    if not at:
+        raise ApprovalError(f"{task_id} 审批记录缺 confirmed_at（确认时间），禁止读入链路")
+    try:
+        datetime.fromisoformat(at)
+    except ValueError as exc:
+        raise ApprovalError(f"{task_id} confirmed_at 不是合法 ISO 时间：{at!r}") from exc
+    return {
+        "task_id": task_id,
+        "confirmed_by": by,
+        "confirmed_at": at,
+        "approved": True,
+        "sha256": rec.get("sha256"),
+    }
+
+
+def load_frozen(task_id: str, out_dir: Path | str, *, require_approval: bool = True) -> dict:
+    """下游只读入口：先过读前审批校验（阶段 7），再校验 manifest 里的 sha256，被改一个字节就拒绝。"""
+    out = Path(out_dir)
+    if require_approval:
+        verify_approval(task_id, out)
     manifest = _load_manifest(out)
     rec = (manifest.get("entries") or {}).get(task_id)
     if not rec:
