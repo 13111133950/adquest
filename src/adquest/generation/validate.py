@@ -689,7 +689,8 @@ def check_sql(sql: str, schema: dict, whitelist: dict | None = None, denylist: d
     # 先掩掉再判，否则 r14「按游戏看7日LTV」会被当成「说了时间」，缩成单日也没人管——
     # 而它按两种读法（7 日范围 / 指标窗口+默认范围）都该覆盖 7 个分区，单日必错。
     q16 = _METRIC_WINDOW_RE.sub("", question or "")
-    if question and not _TIME_HINT_RE.search(q16) and _single_day(sql):
+    single_day_window = bool(window) and str(window[0]) == str(window[1])
+    if question and not _TIME_HINT_RE.search(q16) and _single_day(sql) and not single_day_window:
         out.violations.append(Violation(
             "R16_WINDOW_NARROWED",
             "问法没写时间，默认窗口是最近 7 天（见 user 消息里的数据窗口），"

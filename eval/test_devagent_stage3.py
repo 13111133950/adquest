@@ -215,13 +215,15 @@ def main() -> int:
             developer.repair_once(load_bad_window, ["[R19_DT_OUT_OF_WINDOW] x"]) is None)
 
         # ---------- 7. 超出最小闭环形态显式抛错 ----------
-        spec_a3 = analyst.draft_spec(entries["A3"], sem)
-        a3_blocked = False
+        spec_multi = copy.deepcopy(spec_a1)
+        spec_multi["source_tables"] = ["mid_traffic_1d", "mid_game_1d"]
+        spec_multi.pop("build", None)
+        multi_blocked = False
         try:
-            developer.plan_build(spec_a3, sem)
+            developer.plan_build(spec_multi, sem)
         except developer.DeveloperError:
-            a3_blocked = True
-        chk("A3（未建 build 计划的多源汇聚形态）不在最小闭环 → 显式抛错，不硬写错 SQL", a3_blocked)
+            multi_blocked = True
+        chk("多源但未声明 build 计划（不在最小闭环）→ 显式抛错，不硬写错 SQL", multi_blocked)
 
     print(f"\n{ok} / {total} 通过")
     return 0 if ok == total else 1

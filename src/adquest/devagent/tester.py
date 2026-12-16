@@ -252,7 +252,8 @@ def _criteria_coverage(acceptance: list[str], cases: list[dict]) -> list[dict]:
                 or c.startswith(("source_recompute.", "source_ratio.", "metric_sum.")))
         if any(k in text for k in ("对账", "复算", "一致", "对齐", "逐字")):
             add(lambda c: (c.startswith(("metric_sum.", "window_recompute.", "avg_recompute.",
-                                         "ratio_safe.", "source_recompute.", "source_ratio."))
+                                         "ratio_safe.", "source_recompute.", "source_ratio.",
+                                         "reconcile_source."))
                            or c in ("row_count", "join_row_count", "dt_coverage",
                                     "columns_present")))
         if "日均" in text or "÷" in text:
@@ -264,15 +265,23 @@ def _criteria_coverage(acceptance: list[str], cases: list[dict]) -> list[dict]:
         if "NULL" in text and not divish:
             add(lambda c: c in ("pk_not_null", "non_null"))
         if any(k in text for k in ("行数", "join", "不放大")):
-            add(lambda c: c in ("row_count", "join_row_count", "static.source_tables"))
+            add(lambda c: c in ("row_count", "join_row_count", "join_fanout",
+                                "static.source_tables"))
         if "覆盖" in text:
             add(lambda c: c in ("columns_present", "pk_not_null", "dt_coverage"))
         if "差异" in text:
             add(lambda c: c.startswith("diff_source."))
         if "去重" in text:
             add(lambda c: c.startswith("source_recompute."))
-        if any(k in text for k in ("窗口齐全", "口径引用")):
+        if any(k in text for k in ("窗口齐全", "口径引用", "合并", "来源链路", "链路",
+                                    "汇聚", "相加", "各判一份", "不混算")):
             add(lambda c: c.startswith("source_recompute."))
+        if "齐全" in text:
+            add(lambda c: c.startswith("value_coverage."))
+        if any(k in text for k in ("枚举", "各判一份", "不混算")):
+            add(lambda c: c == "static.filter_literals")
+        if any(k in text for k in ("取自", "维表")):
+            add(lambda c: c.startswith("dim_lookup."))
         if any(k in text for k in ("metrics.yaml", "tables.yaml", "语义层", "同步")):
             add(lambda c: c.startswith("semantic.metric_sync"))
         if "loader" in text:
@@ -290,8 +299,9 @@ def _criteria_coverage(acceptance: list[str], cases: list[dict]) -> list[dict]:
 def _build_cases(spec: dict, sem: dict, grain: list[str], window: dict) -> list[dict]:
     """build 计划的数据用例：全部从冻结 build 计划推，不猜。
 
-    覆盖形态：单源/多源 UNION ALL / 星型 join / day 列 filter 条件聚合与 max 去重 /
-    滚动窗口（锚点列自复算，缺锚点时回源复算）/ 比率（操作数可见时 ratio_safe，隐藏时 source_ratio）。
+    覆盖形态：单源/多源 UNION ALL / 星型 join / 维表带列 join（含多跳维表链路） /
+    day 列 filter 条件聚合、max 与 count_distinct / 加法派生 / 滚动窗口 / 比率 /
+    枚举齐全 / 对账报告。
     """
     b = spec["build"]
     table = spec["target"]["table"]
@@ -302,18 +312,32 @@ def _build_cases(spec: dict, sem: dict, grain: list[str], window: dict) -> list[
     wins = list(b.get("window_columns") or [])
     ratios = list(b.get("ratio_columns") or [])
     joins = list(b.get("joins") or [])
+    adds = list(b.get("add_columns") or [])
+    recs = list(b.get("reconcile_columns") or [])
     sources = list(alias_table.values())
     cases: list[dict] = []
     st, en = window["start"], window["end"]
-    ks = ", ".join(grain)
 
+    base_alias = None
+    dim_joins: list[dict] = []
     if joins:
         base_alias = joins[0]["left"]
+        for j in joins:
+            if j.get("columns") is not None:
+                dim_joins.append({"table": alias_table[j["right"]],
+                                  "keys": list(j["keys"]),
+                                  "columns": list(j["columns"])})
+
+    def _with_dims(params: dict, dims: list[dict]) -> dict:
+        if dims:
+            params = {**params, "dims": dims}
+        return params
+
+    if joins:
         src_keys = {base_alias: list(grain)}
         for j in joins:
             src_keys[j["right"]] = list(j["keys"])
     else:
-        base_alias = None
         src_keys = {a: list(grain) for a in alias_table}
 
     day_by_name = {d["name"]: d for d in day}
@@ -326,6 +350,9 @@ def _build_cases(spec: dict, sem: dict, grain: list[str], window: dict) -> list[
             "agg": d.get("agg", "sum"),
             "filter": dict(d.get("filter") or {}),
         }
+
+    def _dims_for_alias(alias: str) -> list[dict]:
+        return dim_joins if (joins and alias == base_alias) else []
 
     def _operand_desc(name: str) -> dict | None:
         if name in day_by_name:
@@ -343,14 +370,22 @@ def _build_cases(spec: dict, sem: dict, grain: list[str], window: dict) -> list[
             return out
         return None
 
-    # 行数守恒：星型 join 看基线表；单源数源表分组；多源 UNION ALL 数各源粒度键并集
+    # 行数守恒：星型/维表 join 看基线表（按粒度键分组，维表只补列不放大）；多源 UNION ALL 数并集
     if joins:
+        params = {"table": table, "source": alias_table[base_alias], "keys": grain,
+                  "start": st, "end": en}
         cases.append({
             "id": "row_count", "type": "sql_data", "check": "row_count",
-            "name": "行数守恒（星型 join）：目标表行数 = 基线表窗口内按粒度键分组数",
-            "params": {"table": table, "source": alias_table[base_alias], "keys": grain,
-                       "start": st, "end": en},
+            "name": "行数守恒（星型/维表 join）：目标表行数 = 基线表窗口内按粒度键分组数",
+            "params": _with_dims(params, dim_joins),
         })
+        if dim_joins:
+            cases.append({
+                "id": "join_fanout", "type": "sql_data", "check": "join_fanout",
+                "name": "维表 join 不放大行数：基线 ⋈ 维表后行数 = 基线行数",
+                "params": {"source": alias_table[base_alias], "dims": dim_joins,
+                           "start": st, "end": en},
+            })
     elif len(sources) == 1:
         cases.append({
             "id": "row_count", "type": "sql_data", "check": "row_count",
@@ -366,20 +401,39 @@ def _build_cases(spec: dict, sem: dict, grain: list[str], window: dict) -> list[
                        "start": st, "end": en},
         })
 
-    # 暴露的日列：普通 SUM 列走 metric_sum（合计对账）；带 filter/agg 或 join 的列逐键回源复算
+    # 维表带列 join 且带入列落输出 → 目标列取值必须与维表一致（取自维表，不编值）
+    if joins:
+        for j in joins:
+            cols = j.get("columns")
+            if not cols:
+                continue
+            if not set(j["keys"]) <= set(grain):
+                continue
+            for c in cols:
+                if c not in out_set:
+                    continue
+                cases.append({
+                    "id": f"dim_lookup.{c}", "type": "sql_data", "check": "dim_lookup",
+                    "name": f"维表取值：{c} 取自 {alias_table[j['right']]}（按 {', '.join(j['keys'])}）",
+                    "params": {"table": table, "keys": list(j["keys"]), "col": c,
+                               "dim": alias_table[j["right"]], "dim_col": c},
+                })
+
+    # 暴露的日列：带 filter/agg 或 join 的列逐键回源复算；普通 SUM 列走 metric_sum
     for d in day:
         if d["name"] not in out_set:
             continue
         src = alias_table[d["alias"]]
         if joins or d.get("filter") or d.get("agg", "sum") != "sum":
+            params = {"table": table, "target_col": d["name"], "source": src,
+                      "col": d["col"], "agg": d.get("agg", "sum"),
+                      "filter": dict(d.get("filter") or {}),
+                      "keys": src_keys[d["alias"]], "start": st, "end": en}
             cases.append({
                 "id": f"source_recompute.{d['name']}", "type": "sql_data",
                 "check": "source_recompute",
-                "name": f"口径复算：{d['name']} = {src}.{d['col']} 条件聚合（逐键对账）",
-                "params": {"table": table, "target_col": d["name"], "source": src,
-                           "col": d["col"], "agg": d.get("agg", "sum"),
-                           "filter": dict(d.get("filter") or {}),
-                           "keys": src_keys[d["alias"]], "start": st, "end": en},
+                "name": f"口径复算：{d['name']} = {src}.{d['col']} 条件/去重聚合（逐键对账）",
+                "params": _with_dims(params, _dims_for_alias(d["alias"])),
             })
         else:
             cases.append({
@@ -388,6 +442,27 @@ def _build_cases(spec: dict, sem: dict, grain: list[str], window: dict) -> list[
                 "params": {"table": table, "source": src, "col": d["col"],
                            "target_col": d["name"], "keys": grain, "start": st, "end": en},
             })
+
+    # 加法派生列（IAA + IAP）：每项分别过滤聚合后逐键相加，回源复算
+    for a in adds:
+        name = a.get("name")
+        if name not in out_set:
+            continue
+        terms = []
+        for t in a.get("terms") or []:
+            d = day_by_name.get(t)
+            if d is None:
+                terms = []
+                break
+            terms.append(_source_info(d))
+        if not terms:
+            continue
+        cases.append({
+            "id": f"source_recompute.{name}", "type": "sql_data", "check": "source_recompute",
+            "name": f"加法口径复算：{name} = {' + '.join(a['terms'])}（分侧过滤后逐键对账）",
+            "params": {"table": table, "target_col": name, "keys": grain,
+                       "terms": terms, "start": st, "end": en},
+        })
 
     # 滚动窗口：以同 base 的 1d 列（= 单日值）为锚，在目标表内自复算；无锚点时回源复算
     anchor_of: dict[str, str] = {}
@@ -425,13 +500,15 @@ def _build_cases(spec: dict, sem: dict, grain: list[str], window: dict) -> list[
             desc = _operand_desc(base)
             if desc is None:
                 raise TesterError(f"窗口列 {name} 的 base {base} 无法回源定位")
+            bd = day_by_name[base]
+            params = {"table": table, "target_col": name, "source": desc["source"],
+                      "col": desc["col"], "agg": desc["agg"], "filter": desc["filter"],
+                      "keys": desc["keys"], "window_days": days, "start": st, "end": en}
             cases.append({
                 "id": f"source_recompute.{name}", "type": "sql_data",
                 "check": "source_recompute",
                 "name": f"窗口复算：{name} = {desc['source']}.{desc['col']} 近 {days} 天滚动合计（回源逐键）",
-                "params": {"table": table, "target_col": name, "source": desc["source"],
-                           "col": desc["col"], "agg": desc["agg"], "filter": desc["filter"],
-                           "keys": desc["keys"], "window_days": days, "start": st, "end": en},
+                "params": _with_dims(params, _dims_for_alias(bd["alias"])),
             })
 
     # 比率列：分母为 0 必须 NULL，非 0 必须等于 num/den（容差 1e-3，列按 4 位小数落表）
@@ -456,6 +533,40 @@ def _build_cases(spec: dict, sem: dict, grain: list[str], window: dict) -> list[
             "name": f"比率口径（回源）：{r['name']} = {r['num']} ÷ {r['den']}，分母 0 返回 NULL",
             "params": {"table": table, "col": r["name"], "keys": dn["keys"],
                        "num": strip(dn), "den": strip(dd), "start": st, "end": en},
+        })
+
+    # 枚举齐全（如 A4 的 7 个归因窗口）：目标列取值集合 = 源表窗口内取值集合
+    acc_text = " ".join(str(x) for x in (spec.get("acceptance") or []))
+    if "齐全" in acc_text:
+        for k in grain:
+            if k == "dt":
+                continue
+            for alias, tab in alias_table.items():
+                tabdef = sem["tables"].get(tab)
+                if not tabdef:
+                    continue
+                cm = next((c for c in tabdef["columns"] if c["n"] == k), None)
+                if not cm or not cm.get("enum"):
+                    continue
+                if any(str(v) in acc_text for v in cm["enum"]):
+                    cases.append({
+                        "id": f"value_coverage.{k}", "type": "sql_data", "check": "value_coverage",
+                        "name": f"枚举齐全：{k} 取值集合与 {tab} 一致",
+                        "params": {"table": table, "col": k, "source": tab,
+                                   "start": st, "end": en},
+                    })
+                    break
+
+    # 显式对账声明（与参考表比较；report=差异只报告不拦 / zero=必须 0 差异）
+    for r in recs:
+        if r.get("name") not in out_set:
+            continue
+        cases.append({
+            "id": f"reconcile_source.{r['name']}", "type": "sql_data", "check": "reconcile_source",
+            "name": f"对账：{r['name']} 对 {r['table']}.{r['col']}（mode={r.get('mode', 'report')}）",
+            "params": {"table": table, "col": r["name"], "source": r["table"],
+                       "source_col": r["col"], "keys": list(r["keys"]),
+                       "mode": r.get("mode", "report"), "start": st, "end": en},
         })
     return cases
 
@@ -526,10 +637,30 @@ def derive_tests(spec: dict, entry: dict | None = None, sem: dict | None = None)
 
     if spec.get("build"):
         cases.extend(_build_cases(spec, sem, grain, window))
+        flt_pairs: list[tuple[str, str]] = []
+        for d in spec["build"].get("day_columns") or []:
+            for k, v in (d.get("filter") or {}).items():
+                pair = (str(k), str(v))
+                if pair not in flt_pairs:
+                    flt_pairs.append(pair)
+        if flt_pairs:
+            cases.append({
+                "id": "static.filter_literals", "type": "sql_static", "check": "filter_literals",
+                "name": "过滤条件字面量逐个出现在装载 SQL（枚举各判一份，不混算）",
+                "params": {"filters": [{"col": k, "value": v} for k, v in flt_pairs]},
+            })
 
     # 改口径任务的「新旧值差异行数可列」：与目标表现存旧列对账（仅 output 里可定位旧列时加）
     acc_texts = [str(x) for x in (spec.get("acceptance") or [])]
     acc_join = " ".join(acc_texts)
+    if spec.get("build") and any("跨度" in a for a in acc_texts):
+        src = next((t for t in sources if t in acc_join), sources[0])
+        cases.append({
+            "id": "dt_coverage", "type": "sql_data", "check": "dt_coverage",
+            "name": f"dt 跨度与 {src} 一致（窗口内分区覆盖齐全）",
+            "params": {"table": spec["target"]["table"], "source": src, "col": "dt",
+                       "start": window["start"], "end": window["end"]},
+        })
     if spec.get("build") and any("差异" in a for a in acc_texts):
         b = spec["build"]
         alias_table = {s["alias"]: s["table"] for s in b.get("sources") or []}
@@ -968,6 +1099,31 @@ def _static_semantic_loader_shape(p: dict, load_sql: str, spec: dict) -> dict:
     }
 
 
+def _static_filter_literals(p: dict, load_sql: str, spec: dict) -> dict:
+    want = [(str(f.get("col")), str(f.get("value"))) for f in (p.get("filters") or [])]
+    seen: set[tuple[str, str]] = set()
+    try:
+        stmts = _parse_sql(load_sql)
+    except TesterError as e:
+        return {"expected": want, "actual": str(e), "passed": False, "sql": ["<parse>"],
+                "diff_sample": []}
+    for st in stmts:
+        for eq in st.find_all(exp.EQ):
+            a, b = eq.this, eq.expression
+            for col_node, lit_node in ((a, b), (b, a)):
+                if isinstance(col_node, exp.Column) and isinstance(lit_node, exp.Literal):
+                    seen.add((col_node.name.lower(), str(lit_node.this)))
+    missing = [{"col": c, "value": v} for c, v in want
+               if (c.lower(), v) not in seen]
+    return {
+        "expected": {"filter_literals": [{"col": c, "value": v} for c, v in want]},
+        "actual": {"missing": missing},
+        "passed": not missing,
+        "sql": ["<AST: exp.EQ(column, literal)>"],
+        "diff_sample": missing,
+    }
+
+
 STATIC_CHECKS = {
     "source_tables": _static_source_tables,
     "restricted": _static_restricted,
@@ -975,6 +1131,7 @@ STATIC_CHECKS = {
     "dialect": _static_dialect,
     "semantic_metric_sync": _static_semantic_metric_sync,
     "semantic_loader_shape": _static_semantic_loader_shape,
+    "filter_literals": _static_filter_literals,
 }
 
 
@@ -1116,17 +1273,27 @@ def _check_row_count(p: dict, con, spec: dict) -> dict:
     table, source = _ident(p["table"]), _ident(p["source"])
     keys = [_ident(k) for k in p["keys"]]
     start, end = _date(p["start"]), _date(p["end"])
+    dims = p.get("dims") or []
     ks = ", ".join(keys)
-    exp_sql = (f"SELECT COUNT(*) FROM (SELECT {ks} FROM adadm.{source} "
-               f"WHERE dt BETWEEN {_q(start)} AND {_q(end)} GROUP BY {ks})")
+    if dims:
+        from_sql, resolve, where_sql = _dim_chain(source, dims, start, end)
+        ksel = ", ".join(f"{resolve(k)} AS {k}" for k in keys)
+        kgrp = ", ".join(resolve(k) for k in keys)
+        exp_sql = (f"SELECT COUNT(*) FROM (SELECT {ksel} {from_sql} WHERE {where_sql} "
+                   f"GROUP BY {kgrp})")
+        missing_group = f"SELECT {ksel} {from_sql} WHERE {where_sql} GROUP BY {kgrp}"
+    else:
+        exp_sql = (f"SELECT COUNT(*) FROM (SELECT {ks} FROM adadm.{source} "
+                   f"WHERE dt BETWEEN {_q(start)} AND {_q(end)} GROUP BY {ks})")
+        missing_group = (f"SELECT {ks} FROM adadm.{source} WHERE dt BETWEEN "
+                         f"{_q(start)} AND {_q(end)} GROUP BY {ks}")
     act_sql = f"SELECT COUNT(*) FROM {WORK_SCHEMA}.{table}"
     expected = int(_scalar(con, exp_sql) or 0)
     actual = int(_scalar(con, act_sql) or 0)
     passed = expected == actual and expected > 0
     diff_rows: list[dict] = []
     if not passed:
-        missing_sql = (f"SELECT {ks} FROM (SELECT {ks} FROM adadm.{source} WHERE dt BETWEEN "
-                       f"{_q(start)} AND {_q(end)} GROUP BY {ks}) EXCEPT SELECT {ks} FROM "
+        missing_sql = (f"SELECT * FROM ({missing_group}) EXCEPT SELECT {ks} FROM "
                        f"{WORK_SCHEMA}.{table} LIMIT 5")
         diff_rows = _sample(con, missing_sql)
     return {
@@ -1302,21 +1469,56 @@ def _check_join_row_count(p: dict, con, spec: dict) -> dict:
     }
 
 
-def _agg_expr_sql(agg: str, col: str, flt: dict | None) -> str:
+def _agg_expr_sql(agg: str, col: str, flt: dict | None, resolve=None) -> str:
+    res = resolve or _ident
     col = _ident(col)
+    c = res(col)
     agg = (agg or "sum").lower()
-    cond = " AND ".join(f"{_ident(k)} = {_q(v)}" for k, v in (flt or {}).items())
+    cond = " AND ".join(f"{res(_ident(k))} = {_q(v)}" for k, v in (flt or {}).items())
     if cond:
         if agg == "max":
-            return f"MAX(CASE WHEN {cond} THEN {col} END)"
+            return f"MAX(CASE WHEN {cond} THEN {c} END)"
         if agg == "sum":
-            return f"SUM(CASE WHEN {cond} THEN {col} ELSE 0 END)"
+            return f"SUM(CASE WHEN {cond} THEN {c} ELSE 0 END)"
+        if agg == "count_distinct":
+            return f"COUNT(DISTINCT CASE WHEN {cond} THEN {c} END)"
     else:
         if agg == "max":
-            return f"MAX({col})"
+            return f"MAX({c})"
         if agg == "sum":
-            return f"SUM({col})"
+            return f"SUM({c})"
+        if agg == "count_distinct":
+            return f"COUNT(DISTINCT {c})"
     raise TesterError(f"不支持的聚合：{agg!r}")
+
+
+def _dim_chain(source: str, dims: list[dict], start: str, end: str):
+    """生成基线表 LEFT JOIN 维表（按 keys 聚合去重，不放大行数）的 FROM/条件及列解析器。"""
+    source = _ident(source)
+    brought: dict[str, str] = {}
+
+    def resolve(name: str) -> str:
+        n = _ident(name)
+        return brought.get(n, f"s0.{n}")
+
+    joins_sql: list[str] = []
+    for i, dm in enumerate(dims, 1):
+        alias = f"dj{i}"
+        tab = _ident(dm["table"])
+        dkeys = [_ident(k) for k in dm["keys"]]
+        dcols = [_ident(c) for c in dm["columns"]]
+        sel: list[str] = list(dkeys)
+        for c in dcols:
+            if c not in dkeys:
+                sel.append(f"ANY_VALUE({c}) AS {c}")
+        rsql = f"SELECT {', '.join(sel)} FROM adadm.{tab} GROUP BY {', '.join(dkeys)}"
+        on = " AND ".join(f"{resolve(k)} = {alias}.{k}" for k in dkeys)
+        joins_sql.append(f"LEFT JOIN ({rsql}) {alias} ON {on}")
+        for c in dcols:
+            brought[c] = f"{alias}.{c}"
+    from_sql = f"FROM adadm.{source} s0 " + " ".join(joins_sql) if joins_sql else f"FROM adadm.{source} s0"
+    where_sql = f"s0.dt BETWEEN {_q(_date(start))} AND {_q(_date(end))}"
+    return from_sql, resolve, where_sql
 
 
 def _rolling_wrap(base_sql: str, keys: list[str], days: int) -> str:
@@ -1329,11 +1531,22 @@ def _rolling_wrap(base_sql: str, keys: list[str], days: int) -> str:
             f"FROM ({base_sql}) w")
 
 
-def _source_agg_sql(desc: dict, keys: list[str], start: str, end: str) -> str:
+def _source_agg_sql(desc: dict, keys: list[str], start: str, end: str,
+                    dims: list[dict] | None = None) -> str:
     source = _ident(desc["source"])
-    ks = ", ".join(keys)
-    base = (f"SELECT {ks}, {_agg_expr_sql(desc.get('agg') or 'sum', desc['col'], desc.get('filter'))} "
-            f"AS v FROM adadm.{source} WHERE dt BETWEEN {_q(start)} AND {_q(end)} GROUP BY {ks}")
+    dims = dims or desc.get("dims") or []
+    if dims:
+        from_sql, resolve, where_sql = _dim_chain(source, dims, start, end)
+        ksel = ", ".join(f"{resolve(k)} AS {k}" for k in keys)
+        kgrp = ", ".join(resolve(k) for k in keys)
+        agg_sql = _agg_expr_sql(desc.get("agg") or "sum", desc["col"],
+                                desc.get("filter"), resolve=resolve)
+        base = (f"SELECT {ksel}, {agg_sql} AS v\n{from_sql}\nWHERE {where_sql}\n"
+                f"GROUP BY {kgrp}")
+    else:
+        ks = ", ".join(keys)
+        base = (f"SELECT {ks}, {_agg_expr_sql(desc.get('agg') or 'sum', desc['col'], desc.get('filter'))} "
+                f"AS v FROM adadm.{source} WHERE dt BETWEEN {_q(start)} AND {_q(end)} GROUP BY {ks}")
     days = int(desc.get("window_days") or 0)
     return _rolling_wrap(base, keys, days) if days else base
 
@@ -1345,7 +1558,28 @@ def _check_source_recompute(p: dict, con, spec: dict) -> dict:
         raise TesterError("source_recompute 的 keys 必须包含 dt")
     start, end = _date(p["start"]), _date(p["end"])
     tol = float(p.get("tolerance", 1e-3))
-    exp = _source_agg_sql(p, keys, start, end)
+    dims = p.get("dims") or []
+    terms = p.get("terms")
+    if terms:
+        term_sqls = [_source_agg_sql(dict(t), keys, start, end, dims) for t in terms]
+        if len(term_sqls) == 1:
+            exp = term_sqls[0]
+        else:
+            frm_parts = [f"(\n  {term_sqls[0]}\n) a0"]
+            for i in range(1, len(term_sqls)):
+                on_i = " AND ".join(f"a0.{k} = a{i}.{k}" for k in keys)
+                frm_parts.append(f"JOIN (\n  {term_sqls[i]}\n) a{i} ON {on_i}")
+            ksel = ", ".join(f"a0.{k} AS {k}" for k in keys)
+            vexpr = " + ".join(f"a{i}.v" for i in range(len(term_sqls)))
+            exp = f"SELECT {ksel}, ({vexpr}) AS v\nFROM " + "\n".join(frm_parts)
+        expected_info = {"terms": terms, "keys": keys, "mismatch_rows": 0}
+    else:
+        exp = _source_agg_sql(p, keys, start, end, dims)
+        expected_info = {"source": _ident(p["source"]), "col": _ident(p["col"]),
+                         "agg": p.get("agg", "sum"), "filter": p.get("filter") or {},
+                         "window_days": int(p.get("window_days") or 0), "mismatch_rows": 0}
+        if dims:
+            expected_info["dims"] = dims
     on = " AND ".join(f"t.{k} = e.{k}" for k in keys)
     cond = (f"((e.v IS NULL AND t.{tcol} IS NOT NULL) OR (e.v IS NOT NULL AND "
             f"(t.{tcol} IS NULL OR ABS(CAST(t.{tcol} AS DOUBLE) - CAST(e.v AS DOUBLE)) > {tol})))")
@@ -1356,9 +1590,7 @@ def _check_source_recompute(p: dict, con, spec: dict) -> dict:
         diff = _sample(con, f"SELECT t.*, e.v AS expected FROM {WORK_SCHEMA}.{table} t "
                             f"LEFT JOIN ({exp}) e ON {on} WHERE {cond} LIMIT 5")
     return {
-        "expected": {"source": _ident(p["source"]), "col": _ident(p["col"]),
-                     "agg": p.get("agg", "sum"), "filter": p.get("filter") or {},
-                     "window_days": int(p.get("window_days") or 0), "mismatch_rows": 0},
+        "expected": expected_info,
         "actual": {"mismatch_rows": n},
         "passed": n == 0,
         "sql": [sql],
@@ -1432,6 +1664,109 @@ def _check_diff_source(p: dict, con, spec: dict) -> dict:
     }
 
 
+def _check_join_fanout(p: dict, con, spec: dict) -> dict:
+    source = _ident(p["source"])
+    dims = list(p.get("dims") or [])
+    start, end = _date(p["start"]), _date(p["end"])
+    base_sql = (f"SELECT COUNT(*) FROM adadm.{source} "
+                f"WHERE dt BETWEEN {_q(start)} AND {_q(end)}")
+    from_sql, resolve, where_sql = _dim_chain(source, dims, start, end)
+    join_sql = f"SELECT COUNT(*) {from_sql} WHERE {where_sql}"
+    base_n = int(_scalar(con, base_sql) or 0)
+    join_n = int(_scalar(con, join_sql) or 0)
+    passed = base_n == join_n and base_n > 0
+    diff = []
+    if not passed:
+        diff = [{"base_rows": base_n, "joined_rows": join_n}]
+    return {
+        "expected": {"base_rows": base_n, "joined_rows": base_n, "dims": dims},
+        "actual": {"base_rows": base_n, "joined_rows": join_n},
+        "passed": passed,
+        "sql": [base_sql, join_sql],
+        "diff_sample": diff,
+    }
+
+
+def _check_dim_lookup(p: dict, con, spec: dict) -> dict:
+    table, col = _ident(p["table"]), _ident(p["col"])
+    keys = [_ident(k) for k in p["keys"]]
+    dim, dim_col = _ident(p["dim"]), _ident(p["dim_col"])
+    sel = ", ".join(dict.fromkeys(keys + [dim_col]))
+    dim_sql = f"SELECT {sel} FROM adadm.{dim} GROUP BY {sel}"
+    on = " AND ".join(f"t.{k} = d.{k}" for k in keys)
+    cond = f"(d.{dim_col} IS NULL OR t.{col} IS NULL OR t.{col} <> d.{dim_col})"
+    sql = (f"SELECT COUNT(*) FROM {WORK_SCHEMA}.{table} t "
+           f"LEFT JOIN ({dim_sql}) d ON {on} WHERE {cond}")
+    n = int(_scalar(con, sql) or 0)
+    total = int(_scalar(con, f"SELECT COUNT(*) FROM {WORK_SCHEMA}.{table}") or 0)
+    passed = n == 0 and total > 0
+    diff = []
+    if n:
+        diff = _sample(con, f"SELECT t.*, d.{dim_col} AS dim_value FROM {WORK_SCHEMA}.{table} t "
+                            f"LEFT JOIN ({dim_sql}) d ON {on} WHERE {cond} LIMIT 5")
+    return {
+        "expected": {"col": col, "from_dim": f"{dim}.{dim_col}", "keys": keys, "mismatch_rows": 0},
+        "actual": {"mismatch_rows": n, "target_rows": total},
+        "passed": passed,
+        "sql": [sql],
+        "diff_sample": diff,
+    }
+
+
+def _check_value_coverage(p: dict, con, spec: dict) -> dict:
+    table, col = _ident(p["table"]), _ident(p["col"])
+    source = _ident(p["source"])
+    start, end = _date(p["start"]), _date(p["end"])
+    exp_sql = (f"SELECT DISTINCT CAST({col} AS VARCHAR) FROM adadm.{source} "
+               f"WHERE dt BETWEEN {_q(start)} AND {_q(end)} ORDER BY 1")
+    act_sql = f"SELECT DISTINCT CAST({col} AS VARCHAR) FROM {WORK_SCHEMA}.{table} ORDER BY 1"
+    expected = [str(x[0]) for x in con.execute(exp_sql).fetchall()]
+    actual = [str(x[0]) for x in con.execute(act_sql).fetchall()]
+    passed = bool(expected) and expected == actual
+    diff = [] if passed else [{"expected": expected, "actual": actual}]
+    return {
+        "expected": {"col": col, "values": expected, "source": source},
+        "actual": {"col": col, "values": actual},
+        "passed": passed,
+        "sql": [exp_sql, act_sql],
+        "diff_sample": diff,
+    }
+
+
+def _check_reconcile_source(p: dict, con, spec: dict) -> dict:
+    table, col = _ident(p["table"]), _ident(p["col"])
+    source, source_col = _ident(p["source"]), _ident(p["source_col"])
+    keys = [_ident(k) for k in p["keys"]]
+    start, end = _date(p["start"]), _date(p["end"])
+    tol = float(p.get("tolerance", 1e-4))
+    on = " AND ".join(f"t.{k} = s.{k}" for k in keys)
+    dt_cond = "s.dt BETWEEN %s AND %s" % (_q(start), _q(end))
+    cond = (f"((t.{col} IS NULL AND s.{source_col} IS NOT NULL) OR "
+            f"(t.{col} IS NOT NULL AND s.{source_col} IS NULL) OR "
+            f"(t.{col} IS NOT NULL AND s.{source_col} IS NOT NULL AND "
+            f"ABS(CAST(t.{col} AS DOUBLE) - CAST(s.{source_col} AS DOUBLE)) > {tol}))")
+    total_sql = (f"SELECT COUNT(*) FROM {WORK_SCHEMA}.{table} t JOIN adadm.{source} s ON {on} "
+                 f"WHERE {dt_cond}")
+    diff_sql = (f"SELECT COUNT(*) FROM {WORK_SCHEMA}.{table} t JOIN adadm.{source} s ON {on} "
+                f"WHERE {dt_cond} AND {cond}")
+    total = int(_scalar(con, total_sql) or 0)
+    n = int(_scalar(con, diff_sql) or 0)
+    mode = p.get("mode", "report")
+    passed = (n == 0) if mode == "zero" else (total > 0)
+    diff = []
+    if n:
+        diff = _sample(con, f"SELECT t.*, s.{source_col} AS reconcile_value FROM {WORK_SCHEMA}.{table} t "
+                            f"JOIN adadm.{source} s ON {on} WHERE {dt_cond} AND {cond} LIMIT 5")
+    return {
+        "expected": {"compare": f"{col} vs {source}.{source_col}", "mode": mode,
+                     "keys": keys, "mismatch_rows": 0 if mode == "zero" else "report"},
+        "actual": {"compared_rows": total, "mismatch_rows": n},
+        "passed": passed,
+        "sql": [total_sql, diff_sql],
+        "diff_sample": diff,
+    }
+
+
 DATA_CHECKS = {
     "table_exists": _check_table_exists,
     "columns_present": _check_columns_present,
@@ -1450,6 +1785,10 @@ DATA_CHECKS = {
     "source_recompute": _check_source_recompute,
     "source_ratio": _check_source_ratio,
     "diff_source": _check_diff_source,
+    "join_fanout": _check_join_fanout,
+    "dim_lookup": _check_dim_lookup,
+    "value_coverage": _check_value_coverage,
+    "reconcile_source": _check_reconcile_source,
 }
 
 

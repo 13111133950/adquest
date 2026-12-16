@@ -374,6 +374,70 @@ _BUILD_PLANS: dict[str, dict] = {
         ],
         "outputs": ["principle_id", "dt", "roi_7d", "roi_30d"],
     },
+    # A3（2026-12-16 人工确认）：基线 t=mid_traffic_1d 经 dim_game_df → dim_principle_df
+    # 两跳维表取 industry_id（UV 不可跨 game 相加 → 行业行 new_uv 取 MAX 去重代理，与 B4 同口径）；
+    # 六项度量来自 m=mid_game_1d 按 (industry_id, dt) 聚合后星型挂回（revisit_uv 亦取 MAX）。
+    "A3": {
+        "sources": [("t", "mid_traffic_1d"), ("g", "dim_game_df"),
+                    ("p", "dim_principle_df"), ("m", "mid_game_1d")],
+        "joins": [
+            {"left": "t", "right": "g", "keys": ["game_id"], "how": "left",
+             "columns": ["principle_id"]},
+            {"left": "t", "right": "p", "keys": ["principle_id"], "how": "left",
+             "columns": ["industry_id"]},
+            {"left": "t", "right": "m", "keys": ["industry_id", "dt"], "how": "left"},
+        ],
+        "day_columns": [
+            {"name": "new_uv", "alias": "t", "col": "new_uv", "agg": "max"},
+            {"name": "ad_cost", "alias": "m", "col": "ad_cost"},
+            {"name": "ad_expo_cnt", "alias": "m", "col": "ad_expo_cnt"},
+            {"name": "ad_clk_cnt", "alias": "m", "col": "ad_clk_cnt"},
+            {"name": "activate_cnt", "alias": "m", "col": "activate_cnt"},
+            {"name": "media_revenue", "alias": "m", "col": "media_revenue"},
+            {"name": "revisit_uv", "alias": "m", "col": "revisit_uv", "agg": "max"},
+        ],
+        "windows": [],
+        "ratios": [],
+        "outputs": ["industry_id", "dt", "ad_cost", "ad_expo_cnt", "ad_clk_cnt",
+                    "activate_cnt", "media_revenue", "new_uv", "revisit_uv"],
+    },
+    # A4（2026-12-16 人工确认）：按 (game_id, attrib_window, dt) 一行；IAA/IAP 两份 ltv_amt
+    # 各判一份在 SELECT 侧过滤后相加为 ltv_total（add_columns）；pay_uv 两行取 MAX 去重
+    # （additive:false、无用户明细，与 B4 同口径）。
+    "A4": {
+        "sources": [("l", "mid_ltv_1d")],
+        "day_columns": [
+            {"name": "ltv_iaa", "alias": "l", "col": "ltv_amt",
+             "filter": {"game_type": "IAA"}},
+            {"name": "ltv_iap", "alias": "l", "col": "ltv_amt",
+             "filter": {"game_type": "IAP"}},
+            {"name": "pay_uv", "alias": "l", "col": "pay_uv", "agg": "max"},
+        ],
+        "add_columns": [{"name": "ltv_total", "terms": ["ltv_iaa", "ltv_iap"]}],
+        "windows": [],
+        "ratios": [],
+        "outputs": ["game_id", "attrib_window", "dt", "ltv_total", "pay_uv"],
+    },
+    # A5（2026-12-16 人工确认）：mid_settle_detail_1d ⋈ dim_policy_df（按 policy_id 维表
+    # 唯一键连接取 settle_cycle，不放大行数）；payout_cnt = COUNT(DISTINCT settle_id)。
+    # 与 adm_policy_settle_ds.payout_cnt 的差额只报告不拦（当前数据口径对不上，见 reconcile mode）。
+    "A5": {
+        "sources": [("d", "mid_settle_detail_1d"), ("p", "dim_policy_df")],
+        "joins": [
+            {"left": "d", "right": "p", "keys": ["policy_id"], "how": "left",
+             "columns": ["settle_cycle"]},
+        ],
+        "day_columns": [
+            {"name": "payout_cnt", "alias": "d", "col": "settle_id", "agg": "count_distinct"},
+        ],
+        "windows": [],
+        "ratios": [],
+        "outputs": ["policy_id", "settle_cycle", "dt", "payout_cnt"],
+        "reconcile_columns": [
+            {"name": "payout_cnt", "table": "adm_policy_settle_ds",
+             "col": "payout_cnt", "keys": ["policy_id", "dt"], "mode": "report"},
+        ],
+    },
 }
 
 
@@ -405,9 +469,15 @@ def _build_plan(entry: dict, sem: dict) -> dict | None:
             day_cols.append({"name": name, "alias": alias, "col": col})
     joins = []
     for j in plan.get("joins") or []:
-        left, right, keys, how = (list(j) + ["left"])[:4]
-        joins.append({"left": left, "right": right, "keys": list(keys), "how": how})
-    return {
+        if isinstance(j, dict):
+            je = copy.deepcopy(j)
+            je.setdefault("how", "left")
+            je["keys"] = list(je.get("keys") or [])
+            joins.append(je)
+        else:
+            left, right, keys, how = (list(j) + ["left"])[:4]
+            joins.append({"left": left, "right": right, "keys": list(keys), "how": how})
+    out = {
         "sources": [{"alias": a, "table": t} for a, t in plan["sources"]],
         "joins": joins,
         "day_columns": day_cols,
@@ -418,6 +488,11 @@ def _build_plan(entry: dict, sem: dict) -> dict | None:
         "ratio_columns": [{"name": n, "num": x, "den": y} for n, x, y in plan["ratios"]],
         "output_columns": outs,
     }
+    if plan.get("add_columns"):
+        out["add_columns"] = copy.deepcopy(plan["add_columns"])
+    if plan.get("reconcile_columns"):
+        out["reconcile_columns"] = copy.deepcopy(plan["reconcile_columns"])
+    return out
 
 
 def _build_output_columns(entry: dict, sem: dict, build: dict) -> list[dict]:
@@ -436,6 +511,12 @@ def _build_output_columns(entry: dict, sem: dict, build: dict) -> list[dict]:
         col_meta[w["name"]] = (f"{base_cn}（近 {w['days']} 天{'日均' if w.get('avg') else ''}）", win_type)
     for r in build.get("ratio_columns") or []:
         col_meta[r["name"]] = (sem["field_cn"].get(r["name"]) or r["name"], "decimal(18,4)")
+    for a in build.get("add_columns") or []:
+        cn = sem["field_cn"].get(a["name"]) or a["name"]
+        typ = sem["field_type"].get(a["name"]) or _AUDIT_COL_META.get(a["name"], (None, None))[0]
+        if not typ:
+            typ = col_meta.get(a["terms"][0], ("", "decimal(18,2)"))[1]
+        col_meta[a["name"]] = (cn, typ)
     keys = [x.strip() for x in re.split(r"\s*×\s*|\s+[xX]\s+", entry["target_grain"]) if x.strip()]
     out: list[dict] = []
     for name in build["output_columns"]:

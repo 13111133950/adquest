@@ -1,23 +1,21 @@
 #!/usr/bin/env python
 # -*- coding: utf-8 -*-
-"""阶段 3 扩展自测：B/C 类执行覆盖（多源合并 / 滚动窗口 / 比率 / 过滤聚合 / 星型 join）。
+"""阶段 3 扩展自测：A 类执行覆盖（多源汇聚 / 滚动窗口 / 比率 / 过滤聚合 / 维表链 / 星型 join）。
 
-背景：阶段 3 最小闭环只支持「单源 + 可加列 SUM」（A1）。B/C 类任务里：
-  · B1/B2/B5 要滚动窗口（1d/7d/30d + 7d 日均）；
-  · B3 要跨 mid_revisit_1d + mid_traffic_1d 多源合并 + 比率（分母 0 返回 NULL）；
-  · B4 要按 attrib_window 过滤聚合展开 5 列 + pay_uv 用 MAX 去重；
-  · C1/C4 要星型 join 回填 ltv 窗口并按新口径算 roi（diff_source 对新旧值报告差异）；
-  · C2 要三源星型 join + 点击归因 1d 过滤的归因率（近 60 天外 attrib 视为 NULL）；
-  · C3 要在 7d 滚动基础上派生新指标 pay_rate_7d 并同步语义层。
-冻结 spec 的可选 `build` 块显式声明构建计划（多源用 UNION ALL 串联，有 join 键时用
-星型 LEFT JOIN），Tester 从同一份计划派生可复算/对账/语义层同步用例，闭环可跑通。
-A3/A4/A5 仍未覆盖，显式拒绝。
+A1 走最小闭环（单源 + 可加列 SUM）；其余 14 条单表任务靠冻结 spec 的可选 `build` 块声明构建计划：
+  · A3 两跳维表链（game→principle→industry）+ 行业×dt 度量星型 join，UV 类取 MAX；
+  · A4 game_type 枚举两侧分别过滤聚合后 add_columns 相加（ltv_total=ltv_iaa+ltv_iap），pay_uv 取 MAX；
+  · A5 dim_policy_df 维表 join 带 settle_cycle + payout_cnt=count_distinct(settle_id)，并与参考表对账（mode=report，差异只报告不拦）；
+  · B1/B2/B5 滚动窗口（1d/7d/30d + 7d 日均），B3 两源合并 + 比率，B4 按 attrib_window 过滤聚合展开 5 列；
+  · C1/C4 星型 join 回填 ltv 窗口并按新口径算 roi，C2 三源星型 + 点击归因 1d，C3 7d 滚动 + 新指标 pay_rate_7d。
+Tester 从同一份计划派生可复算/对账/维表查表/枚举齐全/字面量/语义层同步用例，闭环可跑通。
 
 用法：python eval/test_devagent_bc.py
 """
 
 from __future__ import annotations
 
+import copy
 import sys
 import tempfile
 from pathlib import Path
@@ -33,10 +31,11 @@ from adquest.devagent.spec import analyst, validate  # noqa: E402
 
 sem = validate.load_semantics()
 entries = {e["id"]: e for e in analyst.load_tasks()}
-BUILD_TASKS = ("B1", "B2", "B3", "B4", "B5", "C1", "C2", "C3", "C4")
-EXPECT_ROWS = {"B1": 4800, "B2": 8000, "B3": 2400, "B4": 4000,
+BUILD_TASKS = ("A3", "A4", "A5", "B1", "B2", "B3", "B4", "B5",
+               "C1", "C2", "C3", "C4")
+EXPECT_ROWS = {"A3": 800, "A4": 16800, "A5": 4,
+               "B1": 4800, "B2": 8000, "B3": 2400, "B4": 4000,
                "B5": 800, "C1": 2000, "C2": 2000, "C3": 2000, "C4": 300}
-UNSUPPORTED_TASKS = ("A3", "A4", "A5")
 
 
 def main() -> int:
@@ -112,7 +111,54 @@ def main() -> int:
         and c3["ratio_columns"] == [{"name": "pay_rate_7d", "num": "pay_cnt_7d",
                                      "den": "activate_cnt_7d"}])
 
-    # 未覆盖形态显式拒绝（不静默产错 SQL）
+    # A3：两跳维表链 + 行业×dt 度量星型 join；new_uv / revisit_uv 取 MAX
+    a3 = drafts["A3"]["build"]
+    chk("A3 build：两跳维表链（game→principle→industry）+ 行业×dt 度量星型 join，UV 取 MAX",
+        [(j["left"], j["right"], j["keys"], j.get("columns")) for j in a3["joins"]] ==
+        [("t", "g", ["game_id"], ["principle_id"]),
+         ("t", "p", ["principle_id"], ["industry_id"]),
+         ("t", "m", ["industry_id", "dt"], None)]
+        and {c["name"]: c.get("agg") for c in a3["day_columns"]}["new_uv"] == "max"
+        and {c["name"]: c.get("agg") for c in a3["day_columns"]}["revisit_uv"] == "max")
+
+    # A4：枚举两侧分别过滤聚合 + pay_uv MAX + add_columns 相加
+    a4 = drafts["A4"]["build"]
+    a4_cols = {c["name"]: c for c in a4["day_columns"]}
+    chk("A4 build：game_type 枚举两侧各判一份（IAA/IAP）+ pay_uv MAX + ltv_total=ltv_iaa+ltv_iap",
+        a4_cols["ltv_iaa"]["filter"] == {"game_type": "IAA"}
+        and a4_cols["ltv_iap"]["filter"] == {"game_type": "IAP"}
+        and a4_cols["pay_uv"].get("agg") == "max"
+        and a4["add_columns"] == [{"name": "ltv_total", "terms": ["ltv_iaa", "ltv_iap"]}]
+        and a4["joins"] == [])
+
+    # A5：维表 join 带 settle_cycle + count_distinct + 对账声明（report）
+    a5 = drafts["A5"]["build"]
+    a5_cols = {c["name"]: c for c in a5["day_columns"]}
+    chk("A5 build：dim_policy_df 维表 join 带 settle_cycle + payout_cnt=count_distinct + 对账 mode=report",
+        a5["joins"] == [{"left": "d", "right": "p", "keys": ["policy_id"],
+                         "how": "left", "columns": ["settle_cycle"]}]
+        and a5_cols["payout_cnt"]["agg"] == "count_distinct"
+        and a5["reconcile_columns"] == [{"name": "payout_cnt", "table": "adm_policy_settle_ds",
+                                         "col": "payout_cnt", "keys": ["policy_id", "dt"],
+                                         "mode": "report"}])
+
+    # build 校验反向：维表 join keys 不覆盖 unique_keys / 维表 join 排在度量 join 之后 / add_columns 引用未知列
+    bad_a5 = copy.deepcopy(drafts["A5"])
+    bad_a5["build"]["joins"][0]["keys"] = ["settle_cycle"]
+    chk("build 校验反向：维表 join keys 不覆盖右表 unique_keys 被拦",
+        any("唯一键" in e for e in validate.validate_spec(bad_a5, sem=sem)))
+    bad_a3 = copy.deepcopy(drafts["A3"])
+    bad_a3["build"]["joins"] = [bad_a3["build"]["joins"][2],
+                                bad_a3["build"]["joins"][1],
+                                bad_a3["build"]["joins"][0]]
+    chk("build 校验反向：维表 join 排在度量 join 之后被拦",
+        any("维表 join 必须排在度量 join 之前" in e for e in validate.validate_spec(bad_a3, sem=sem)))
+    bad_a4 = copy.deepcopy(drafts["A4"])
+    bad_a4["build"]["add_columns"][0]["terms"].append("nope")
+    chk("build 校验反向：add_columns 引用不存在的列被拦",
+        any("terms 必须引用" in e for e in validate.validate_spec(bad_a4, sem=sem)))
+
+    # 冻结 + 生成 tests.yaml，再跑 Developer / Tester / Reviewer 闭环
     with tempfile.TemporaryDirectory() as td:
         p = Path(td)
         specs = p / "specs"
@@ -122,17 +168,7 @@ def main() -> int:
             analyst.freeze(s, specs, confirm=True, frozen_at="2026-12-16T00:00:00+08:00")
         tester.generate_all(tests_dir, specs)
 
-        unsupported = {}
-        for tid in UNSUPPORTED_TASKS:
-            try:
-                developer.run_frozen(tid, specs, run_id=f"x_{tid}", runs_dir=runs)
-            except developer.DeveloperError as e:
-                unsupported[tid] = str(e)
-        chk("A3/A4/A5 显式 DeveloperError（未覆盖形态不猜、不静默产错 SQL）",
-            set(unsupported) == set(UNSUPPORTED_TASKS),
-            str({k: unsupported.get(k) for k in UNSUPPORTED_TASKS}))
-
-        # ---------- 2. 九个 B/C 任务：Developer → Tester → Reviewer 闭环 ----------
+        # ---------- 2. 12 个 A/B/C 任务：Developer → Tester → Reviewer 闭环 ----------
         for tid in BUILD_TASKS:
             doc = yaml.safe_load((tests_dir / tid / "tests.yaml").read_text(encoding="utf-8"))
             manual = [f["id"] for f in doc["fixed_criteria"] if f["status"] != "covered"]
@@ -280,6 +316,91 @@ def main() -> int:
         chk("C4 数值：自回刷窗口为最近 30 天（20261113–20261212）",
             tuple(c4_rng) == ("20261113", "20261212"), str(c4_rng))
 
+        # A3 SQL 形态与数值：两跳维表链 + 度量星型 join；UV 按行业×dt 取 MAX
+        a3_sql = devs["A3"]["load_sql"]
+        chk("A3 装载 SQL 两跳维表链（dim_game_df → dim_principle_df）+ 度量星型 join（3 个 LEFT JOIN）",
+            "adadm.mid_traffic_1d" in a3_sql and "adadm.dim_game_df" in a3_sql
+            and "adadm.dim_principle_df" in a3_sql and "adadm.mid_game_1d" in a3_sql
+            and a3_sql.upper().count("LEFT JOIN") == 3
+            and "MAX(s0.new_uv)" in a3_sql
+            and "GROUP BY dj2.industry_id, s0.dt" in a3_sql)
+        con = duckdb.connect(devs["A3"]["work_db"], read_only=True)
+        a3_shape = con.execute(
+            "SELECT COUNT(*), COUNT(DISTINCT industry_id), COUNT(DISTINCT dt) "
+            "FROM dev.mid_industry_cost_1d").fetchone()
+        a3_bad_nv = con.execute("""
+            WITH g AS (SELECT game_id, ANY_VALUE(principle_id) AS p FROM adadm.dim_game_df GROUP BY 1),
+                 p AS (SELECT principle_id, ANY_VALUE(industry_id) AS i FROM adadm.dim_principle_df GROUP BY 1),
+                 e AS (SELECT p.i AS industry_id, s.dt AS dt, MAX(s.new_uv) AS nv
+                       FROM adadm.mid_traffic_1d s
+                       JOIN g ON s.game_id = g.game_id
+                       JOIN p ON g.p = p.principle_id
+                       GROUP BY 1, 2)
+            SELECT COUNT(*) FROM dev.mid_industry_cost_1d t JOIN e USING (industry_id, dt)
+            WHERE t.new_uv <> e.nv
+        """).fetchone()[0]
+        a3_bad_rv = con.execute("""
+            WITH e AS (SELECT industry_id, dt, MAX(revisit_uv) AS rv
+                       FROM adadm.mid_game_1d GROUP BY 1, 2)
+            SELECT COUNT(*) FROM dev.mid_industry_cost_1d t JOIN e USING (industry_id, dt)
+            WHERE t.revisit_uv <> e.rv
+        """).fetchone()[0]
+        con.close()
+        chk("A3 数值：800 行（4 行业 × 200 天），new_uv / revisit_uv 按行业×dt 取 MAX 逐行复算 0 行不符",
+            tuple(a3_shape) == (800, 4, 200) and a3_bad_nv == 0 and a3_bad_rv == 0,
+            f"shape={a3_shape} nv_bad={a3_bad_nv} rv_bad={a3_bad_rv}")
+
+        # A4 SQL 形态与数值：枚举两侧各判一份 + ltv_total 相加 + pay_uv MAX
+        a4_sql = devs["A4"]["load_sql"]
+        chk("A4 装载 SQL：game_type='IAA'/'IAP' 两侧各自 SUM(CASE…) + (ltv_iaa + ltv_iap) 派生 + MAX(pay_uv)",
+            "game_type = 'IAA'" in a4_sql and "game_type = 'IAP'" in a4_sql
+            and "(ltv_iaa + ltv_iap) AS ltv_total" in a4_sql
+            and "MAX(pay_uv) AS pay_uv" in a4_sql
+            and "JOIN" not in a4_sql.upper() and "UNION" not in a4_sql.upper())
+        con = duckdb.connect(devs["A4"]["work_db"], read_only=True)
+        a4_wins = [r[0] for r in con.execute(
+            "SELECT DISTINCT attrib_window FROM dev.mid_ltv_game_1d ORDER BY 1").fetchall()]
+        a4_bad = con.execute("""
+            WITH s AS (
+              SELECT game_id, attrib_window, dt,
+                     SUM(CASE WHEN game_type = 'IAA' THEN ltv_amt ELSE 0 END) AS iaa,
+                     SUM(CASE WHEN game_type = 'IAP' THEN ltv_amt ELSE 0 END) AS iap,
+                     MAX(pay_uv) AS pv
+              FROM adadm.mid_ltv_1d GROUP BY 1, 2, 3)
+            SELECT COUNT(*) FROM dev.mid_ltv_game_1d t JOIN s USING (game_id, attrib_window, dt)
+            WHERE ABS(CAST(t.ltv_total AS DOUBLE) - (CAST(s.iaa AS DOUBLE) + CAST(s.iap AS DOUBLE))) > 1e-3
+               OR t.pay_uv IS DISTINCT FROM s.pv
+        """).fetchone()[0]
+        a4_rows = con.execute("SELECT COUNT(*) FROM dev.mid_ltv_game_1d").fetchone()[0]
+        con.close()
+        chk("A4 数值：7 个归因窗口齐全、16800 行；ltv_total=iaa+iap 与 pay_uv=MAX 逐行复算 0 行不符",
+            a4_rows == 16800 and len(a4_wins) == 7 and a4_bad == 0,
+            f"rows={a4_rows} wins={a4_wins} bad={a4_bad}")
+
+        # A5 SQL 形态与数值：维表 join 带 settle_cycle + count(distinct)；差异只报告不拦
+        a5_sql = devs["A5"]["load_sql"]
+        chk("A5 装载 SQL：dim_policy_df 维表 LEFT JOIN 带入 settle_cycle + COUNT(DISTINCT s0.settle_id)",
+            "adadm.mid_settle_detail_1d" in a5_sql and "adadm.dim_policy_df" in a5_sql
+            and "LEFT JOIN" in a5_sql.upper()
+            and "COUNT(DISTINCT s0.settle_id) AS payout_cnt" in a5_sql
+            and "GROUP BY s0.policy_id, dj1.settle_cycle, s0.dt" in a5_sql)
+        con = duckdb.connect(devs["A5"]["work_db"], read_only=True)
+        a5_rows = con.execute(
+            "SELECT policy_id, settle_cycle, dt, payout_cnt FROM dev.mid_settle_policy_1d ORDER BY policy_id"
+        ).fetchall()
+        a5_src = con.execute(
+            "SELECT policy_id, COUNT(DISTINCT settle_id) FROM adadm.mid_settle_detail_1d "
+            "GROUP BY 1 ORDER BY 1").fetchall()
+        a5_ref = con.execute(
+            "SELECT policy_id, payout_cnt FROM adadm.adm_policy_settle_ds ORDER BY policy_id").fetchall()
+        con.close()
+        chk("A5 数值：4 行（POL01–04，settle_cycle=季度）；payout_cnt 真口径与源复算一致、与参考表差异如实存在（report 不拦）",
+            [r[0] for r in a5_rows] == ["POL01", "POL02", "POL03", "POL04"]
+            and all(r[1] == "季度" for r in a5_rows)
+            and [(r[0], r[3]) for r in a5_rows] == [(r[0], r[1]) for r in a5_src]
+            and [(r[0], r[3]) for r in a5_rows] != [(r[0], r[1]) for r in a5_ref],
+            f"rows={a5_rows} src={a5_src} ref={a5_ref}")
+
         # ---------- 4. Tester 负例：坏 SQL 必挂 ----------
         tests_b1 = yaml.safe_load((tests_dir / "B1" / "tests.yaml").read_text(encoding="utf-8"))
         bad_sql = devs["B1"]["load_sql"].replace(
@@ -325,6 +446,48 @@ def main() -> int:
             rep_c1["verdict"] == "fail" and "ratio_safe.roi_7d" in c1_failed
             and "ratio_safe.roi_30d" in c1_failed,
             str(c1_failed[:6]))
+
+        tests_a3 = yaml.safe_load((tests_dir / "A3" / "tests.yaml").read_text(encoding="utf-8"))
+        bad_a3 = devs["A3"]["load_sql"].replace("MAX(s0.new_uv)", "SUM(s0.new_uv)")
+        rep_a3 = tester.evaluate(drafts["A3"], tests_a3, devs["A3"]["ddl_sql"], bad_a3,
+                                 run_id="neg_a3", runs_dir=runs,
+                                 report_path=p / "neg_a3_report.json")
+        a3_failed = [c["id"] for c in rep_a3["cases"] if not c["passed"]]
+        chk("Tester 负例：A3 把行业级 new_uv 从 MAX 改成 SUM → verdict=fail 且命中 source_recompute.new_uv",
+            rep_a3["verdict"] == "fail" and "source_recompute.new_uv" in a3_failed,
+            str(a3_failed[:6]))
+
+        tests_a4 = yaml.safe_load((tests_dir / "A4" / "tests.yaml").read_text(encoding="utf-8"))
+        bad_a4 = devs["A4"]["load_sql"].replace("game_type = 'IAA'", "game_type = 'IAP'")
+        rep_a4 = tester.evaluate(drafts["A4"], tests_a4, devs["A4"]["ddl_sql"], bad_a4,
+                                 run_id="neg_a4", runs_dir=runs,
+                                 report_path=p / "neg_a4_report.json")
+        a4_failed = [c["id"] for c in rep_a4["cases"] if not c["passed"]]
+        chk("Tester 负例：A4 把 IAA 侧过滤改错 → verdict=fail 且命中 source_recompute.ltv_total + static.filter_literals",
+            rep_a4["verdict"] == "fail" and "source_recompute.ltv_total" in a4_failed
+            and "static.filter_literals" in a4_failed,
+            str(a4_failed[:8]))
+
+        tests_a5 = yaml.safe_load((tests_dir / "A5" / "tests.yaml").read_text(encoding="utf-8"))
+        bad_a5 = devs["A5"]["load_sql"].replace(
+            "COUNT(DISTINCT s0.settle_id)", "COUNT(DISTINCT s0.settle_id) + 1")
+        rep_a5 = tester.evaluate(drafts["A5"], tests_a5, devs["A5"]["ddl_sql"], bad_a5,
+                                 run_id="neg_a5", runs_dir=runs,
+                                 report_path=p / "neg_a5_report.json")
+        a5_failed = [c["id"] for c in rep_a5["cases"] if not c["passed"]]
+        chk("Tester 负例：A5 把 payout_cnt 多算 1 → verdict=fail 且命中 source_recompute.payout_cnt",
+            rep_a5["verdict"] == "fail" and "source_recompute.payout_cnt" in a5_failed,
+            str(a5_failed[:8]))
+
+        bad_a5_dim = devs["A5"]["load_sql"].replace(
+            "dj1.settle_cycle AS settle_cycle", "'X' AS settle_cycle")
+        rep_a5d = tester.evaluate(drafts["A5"], tests_a5, devs["A5"]["ddl_sql"], bad_a5_dim,
+                                  run_id="neg_a5d", runs_dir=runs,
+                                  report_path=p / "neg_a5d_report.json")
+        a5d_failed = [c["id"] for c in rep_a5d["cases"] if not c["passed"]]
+        chk("Tester 负例：A5 不取 dim_policy_df 的 settle_cycle 硬写常量 → verdict=fail 且命中 dim_lookup.settle_cycle",
+            rep_a5d["verdict"] == "fail" and "dim_lookup.settle_cycle" in a5d_failed,
+            str(a5d_failed[:8]))
 
         mem = duckdb.connect()
         mem.execute("CREATE SCHEMA dev")

@@ -127,6 +127,51 @@ def main() -> int:
             print(f"✗ R6 {desc}：期望 {'放行' if want else '拦下'}，实得 {got.errors()}")
     print(f"R6 对比 SQL 起止：{len(r6) - r6fail}/{len(r6)} 条符合预期")
     fails += r6fail
+
+    # 第五段：R16 单日窗口豁免（2026-12-16 加，devagent A5 实际撞上）。
+    # A5 的源表 mid_settle_detail_1d 只有 dt=20261212 一天，问法「结算要按政策和结算周期
+    # 看清楚…」无时间词，SQL 只能落在 `dt BETWEEN '20261212' AND '20261212'`，旧判据只看
+    # 「无时间词 + SQL 只取一个分区」会把它误判成「把最近 7 天答成今天」。补的判据：**窗口
+    # 本身起止相等（单日任务）时豁免**；窗口仍是 7 天 / 没传窗口时照旧必拦（不能变成放行一切）。
+    # 必须显式传 window：反例集与 gold 回归都不传，豁免只在生产路径（window 由代码算）生效。
+    SQ = ("20261212", "20261212")
+    W7 = ("20261206", "20261212")
+    r16 = [
+        ("单日窗口 + 无时间词 + dt='20261212' → 豁免",
+         "按行业看LTV合计",
+         "select industry_id, round(sum(ltv_total_7d), 2) as v from adadm.adm_custom_disclose_ds"
+         " where dt = '20261212' group by industry_id", SQ, set()),
+        ("单日窗口 + 无时间词 + between 起止相等 → 豁免",
+         "按行业看LTV合计",
+         "select industry_id, round(sum(ltv_total_7d), 2) as v from adadm.adm_custom_disclose_ds"
+         " where dt between '20261212' and '20261212' group by industry_id", SQ, set()),
+        ("护栏：7 天窗口 + 无时间词 + 单日 → 仍必拦 R16",
+         "按行业看LTV合计",
+         "select industry_id, round(sum(ltv_total_7d), 2) as v from adadm.adm_custom_disclose_ds"
+         " where dt = '20261212' group by industry_id", W7, {"R16_WINDOW_NARROWED"}),
+        ("护栏：7 天窗口 + 「7日LTV」指标窗口 + 单日 → 仍必拦 R16",
+         "按游戏看7日LTV，哪个游戏回本最好",
+         "select game_id, round(sum(ltv_amt), 2) as v from adadm.mid_ltv_1d"
+         " where dt = '20261212' and attrib_window = '7d' group by game_id order by v desc limit 1",
+         W7, {"R16_WINDOW_NARROWED"}),
+        ("护栏：未传窗口（反例集路径）+ 无时间词 + 单日 → 仍必拦 R16",
+         "按行业看LTV合计",
+         "select industry_id, round(sum(ltv_total_7d), 2) as v from adadm.adm_custom_disclose_ds"
+         " where dt = '20261212' group by industry_id", None, {"R16_WINDOW_NARROWED"}),
+    ]
+    r16fail = 0
+    for desc, q, sql, win, want in r16:
+        got = check_sql(sql, schema, question=q, window=win)
+        codes = {v.code for v in got.violations}
+        if want:
+            ok_ = (not got.ok) and bool(want & codes)
+        else:
+            ok_ = got.ok
+        if not ok_:
+            r16fail += 1
+            print(f"✗ R16 {desc}：期望 {sorted(want) or '放行'}，实得 {sorted(codes)}")
+    print(f"R16 单日窗口豁免：{len(r16) - r16fail}/{len(r16)} 条符合预期")
+    fails += r16fail
     return 1 if fails else 0
 
 

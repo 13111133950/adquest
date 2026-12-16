@@ -252,7 +252,7 @@
     },
     "build": {
       "type": "object",
-      "description": "可选构建计划（阶段 3 扩展）：多源 day 层聚合 + 滚动窗口 + 比率派生。无此块走最小闭环（单源可加列）",
+      "description": "可选构建计划（阶段 3 扩展）：多源合并 / 滚动窗口 / 比率与加法派生 / 星型与维表 join。无此块走最小闭环（单源可加列）",
       "additionalProperties": false,
       "required": [
         "sources",
@@ -309,6 +309,14 @@
                   "full",
                   "left"
                 ]
+              },
+              "columns": {
+                "type": "array",
+                "minItems": 1,
+                "items": {
+                  "type": "string"
+                },
+                "description": "维表连接时从右表带入基线的列（按 keys 唯一键连接，不放大行数）；带此字段为维表 join，否则为度量星型 join"
               }
             }
           }
@@ -346,8 +354,10 @@
                 "type": "string",
                 "enum": [
                   "sum",
-                  "max"
-                ]
+                  "max",
+                  "count_distinct"
+                ],
+                "description": "聚合方式：sum / max / count_distinct（count_distinct 用于结算单号等去重计数）"
               }
             }
           }
@@ -407,6 +417,74 @@
           "minItems": 1,
           "items": {
             "type": "string"
+          }
+        },
+        "add_columns": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "name",
+              "terms"
+            ],
+            "properties": {
+              "name": {
+                "type": "string"
+              },
+              "terms": {
+                "type": "array",
+                "minItems": 1,
+                "items": {
+                  "type": "string"
+                },
+                "description": "相加的 day/window 列名（如 IAA 与 IAP 两份 ltv_amt 分侧过滤后相加）"
+              }
+            }
+          }
+        },
+        "reconcile_columns": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "name",
+              "table",
+              "col",
+              "keys"
+            ],
+            "properties": {
+              "name": {
+                "type": "string",
+                "description": "目标输出列名"
+              },
+              "table": {
+                "type": "string",
+                "description": "对账参考表（语义层表）"
+              },
+              "col": {
+                "type": "string",
+                "description": "参考表对账列"
+              },
+              "keys": {
+                "type": "array",
+                "minItems": 1,
+                "items": {
+                  "type": "string"
+                }
+              },
+              "mode": {
+                "type": "string",
+                "enum": [
+                  "report",
+                  "zero"
+                ],
+                "description": "report=差异只报告不拦；zero=必须 0 差异"
+              }
+            }
           }
         }
       }

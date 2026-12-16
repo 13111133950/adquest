@@ -285,9 +285,12 @@ def main() -> int:
             v_man["verdict"] == "reject" and "TEST_COVERAGE_MANUAL" in _codes(v_man, "test_coverage"),
             f"{_codes(v_man, 'test_coverage')}")
         tests_a4 = yaml.safe_load((tests_dir / "A4" / "tests.yaml").read_text(encoding="utf-8"))
-        v_a4 = reviewer.review(drafts["A4"], ddl, load, tests_a4, None)
-        chk("未覆盖形态（A4）尚无数据用例的固定判据被如实标 manual 并拦下（不假装自动验证）",
-            any(f.get("status") == "manual" for f in tests_a4["fixed_criteria"])
+        tests_a4_manual = copy.deepcopy(tests_a4)
+        tests_a4_manual["fixed_criteria"][0]["covered_by"] = []
+        tests_a4_manual["fixed_criteria"][0]["status"] = "manual"
+        v_a4 = reviewer.review(drafts["A4"], ddl, load, tests_a4_manual, None)
+        chk("A4 固定判据全 covered（build 扩展后）；强行改 manual 仍被 TEST_COVERAGE_MANUAL 拦下",
+            all(f["status"] == "covered" for f in tests_a4["fixed_criteria"])
             and "TEST_COVERAGE_MANUAL" in _codes(v_a4, "test_coverage"),
             f"{_codes(v_a4, 'test_coverage')}")
 

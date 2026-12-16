@@ -331,25 +331,144 @@ def _lit(v) -> str:
     return "'" + str(v).replace("'", "''") + "'"
 
 
-def _day_expr(d: dict, col_expr: str | None = None) -> str:
-    """day_columns 单项 → 聚合表达式（支持 filter 条件聚合 / max 去重）。"""
+def _day_expr(d: dict, col_expr: str | None = None, resolve=None) -> str:
+    """day_columns 单项 → 聚合表达式（支持 filter 条件聚合 / max 去重 / count_distinct）。"""
     name = _ident_sql(d["name"], "day_columns.name")
     col = _ident_sql(d["col"], "day_columns.col")
-    c = col_expr or col
+    res = resolve or (lambda x: _ident_sql(x, "day_columns 列"))
+    c = col_expr or res(col)
     agg = d.get("agg", "sum")
     flt = d.get("filter") or {}
     if flt:
-        cond = " AND ".join(f"{_ident_sql(k, 'filter 列')} = {_lit(v)}" for k, v in flt.items())
+        cond = " AND ".join(f"{res(_ident_sql(k, 'filter 列'))} = {_lit(v)}" for k, v in flt.items())
         if agg == "max":
             return f"MAX(CASE WHEN {cond} THEN {c} END) AS {name}"
         if agg == "sum":
             return f"SUM(CASE WHEN {cond} THEN {c} ELSE 0 END) AS {name}"
+        if agg == "count_distinct":
+            return f"COUNT(DISTINCT CASE WHEN {cond} THEN {c} END) AS {name}"
         raise DeveloperError(f"day_columns agg 不支持：{agg!r}")
     if agg == "max":
         return f"MAX({c}) AS {name}"
     if agg == "sum":
         return f"SUM({c}) AS {name}"
+    if agg == "count_distinct":
+        return f"COUNT(DISTINCT {c}) AS {name}"
     raise DeveloperError(f"day_columns agg 不支持：{agg!r}")
+
+
+def _daily_sql_with_dims(plan: dict, window: dict, base: str,
+                         dim_joins: list[dict], measure_joins: list[dict],
+                         alias_table: dict[str, str], by_alias: dict[str, list[dict]],
+                         keys: list[str], st: str, en: str) -> str:
+    """基线 + 维表带列 join（按右表唯一键，不放大行数）→ 基线按粒度键聚合 → 度量星型 join。"""
+    sem = spec_validate.load_semantics()
+    base_table = alias_table[base]
+    base_sem = sem["tables"].get(base_table)
+    if base_sem is None:
+        raise DeveloperError(f"基线表不在语义层：{base_table}")
+    base_cols = [c["n"] for c in base_sem["columns"]]
+    if "dt" not in base_cols:
+        raise DeveloperError(f"基线表 {base_table} 缺 dt 分区列")
+    available: dict[str, str] = {c: f"s0.{c}" for c in base_cols}
+    from_parts = [f"FROM adadm.{_ident_sql(base_table)} s0"]
+    for idx, j in enumerate(dim_joins, 1):
+        r = j.get("right")
+        if r not in alias_table:
+            raise DeveloperError(f"build.joins 右表 alias 未定义：{r!r}")
+        rtable = alias_table[r]
+        rsem = sem["tables"].get(rtable)
+        if rsem is None:
+            raise DeveloperError(f"维表不在语义层：{rtable}")
+        rcol_names = [c["n"] for c in rsem["columns"]]
+        jkeys = [_ident_sql(k, "join key") for k in (j.get("keys") or [])]
+        bring = [_ident_sql(c, "join columns") for c in (j.get("columns") or [])]
+        if not jkeys or not bring:
+            raise DeveloperError(f"维表 join 到 {r} 需要 keys 与 columns")
+        for k in jkeys:
+            if k not in available:
+                raise DeveloperError(f"维表 join 键 {k} 不在基线/已带入列中")
+            if k not in rcol_names:
+                raise DeveloperError(f"维表 join 键 {k} 不在右表 {rtable}")
+        for c in bring:
+            if c not in rcol_names:
+                raise DeveloperError(f"带入列 {c} 不在右表 {rtable}")
+            if c in available:
+                raise DeveloperError(f"带入列 {c} 与基线/已有列重名，无法消歧")
+        sel = list(jkeys)
+        for c in bring:
+            if c in jkeys:
+                continue
+            sel.append(f"ANY_VALUE({c}) AS {c}")
+        rsel = ", ".join(sel)
+        jks = ", ".join(jkeys)
+        rsql = f"SELECT {rsel}\nFROM adadm.{_ident_sql(rtable)}"
+        if "dt" in rcol_names:
+            rsql += f"\nWHERE dt BETWEEN {_lit(st)} AND {_lit(en)}"
+        rsql += f"\nGROUP BY {jks}"
+        on = " AND ".join(f"{available[k]} = dj{idx}.{k}" for k in jkeys)
+        from_parts.append(f"LEFT JOIN (\n{_indent(rsql)}\n) dj{idx} ON {on}")
+        for c in bring:
+            available[c] = f"dj{idx}.{c}"
+    for k in keys:
+        if k not in available:
+            raise DeveloperError(f"粒度键 {k} 不在基线表/维表带入列中")
+    base_days = by_alias.get(base) or []
+    if not base_days:
+        raise DeveloperError(f"build.joins 基线 alias {base} 没有 day_columns")
+
+    def resolve(name: str) -> str:
+        if name not in available:
+            raise DeveloperError(f"列 {name} 不在基线表/维表带入列中")
+        return available[name]
+
+    sel_parts = [f"{available[k]} AS {_ident_sql(k)}" for k in keys]
+    sel_parts += [_day_expr(d, resolve=resolve) for d in base_days]
+    group_exprs = [available[k] for k in keys]
+    base_sql = ("SELECT " + ", ".join(sel_parts) + "\n" + "\n".join(from_parts)
+                + f"\nWHERE s0.dt BETWEEN {_lit(st)} AND {_lit(en)}"
+                + f"\nGROUP BY {', '.join(group_exprs)}")
+    if not measure_joins:
+        return base_sql
+
+    out_parts = [f"b.{_ident_sql(k)}" for k in keys] + [f"b.{d['name']}" for d in base_days]
+    join_parts: list[str] = []
+    seen_right: set[str] = set()
+    for idx, j in enumerate(measure_joins, 1):
+        r = j.get("right")
+        if r not in alias_table:
+            raise DeveloperError(f"build.joins 右表 alias 未定义：{r!r}")
+        if r in seen_right:
+            raise DeveloperError(f"build.joins 右表 alias 重复：{r!r}")
+        seen_right.add(r)
+        rtable = alias_table[r]
+        rsem = sem["tables"].get(rtable)
+        if rsem is None:
+            raise DeveloperError(f"右表不在语义层：{rtable}")
+        rcols = {c["n"] for c in rsem["columns"]}
+        jkeys = [_ident_sql(k, "join key") for k in (j.get("keys") or [])]
+        if not jkeys:
+            raise DeveloperError(f"build.joins 到 {r} 缺 join keys")
+        if "dt" in rcols and "dt" not in jkeys:
+            raise DeveloperError(f"build.joins 到 {r} 的 keys 必须包含 dt：{jkeys!r}")
+        rdays = by_alias.get(r) or []
+        if not rdays:
+            raise DeveloperError(f"build.joins 右表 alias {r} 没有 day_columns（无法提供度量）")
+        jks = ", ".join(jkeys)
+        rparts = list(jkeys) + [_day_expr(d) for d in rdays]
+        rsql = f"SELECT {', '.join(rparts)}\nFROM adadm.{_ident_sql(rtable)}"
+        if "dt" in rcols:
+            rsql += f"\nWHERE dt BETWEEN {_lit(st)} AND {_lit(en)}"
+        rsql += f"\nGROUP BY {jks}"
+        on = " AND ".join(f"b.{k} = j{idx}.{k}" for k in jkeys)
+        join_parts.append(f"LEFT JOIN (\n{_indent(rsql)}\n) j{idx} ON {on}")
+        out_parts += [f"j{idx}.{d['name']}" for d in rdays]
+    idle = [a for a in by_alias if a != base and a not in seen_right and
+            a not in {j.get("right") for j in dim_joins}]
+    if idle:
+        raise DeveloperError(f"day_columns 的 alias 未参与 join：{idle}")
+    return ("SELECT " + ", ".join(out_parts) + f"\nFROM (\n{_indent(base_sql)}\n) b\n"
+            + "\n".join(join_parts))
 
 
 def _daily_sql(plan: dict, window: dict) -> str:
@@ -378,7 +497,12 @@ def _daily_sql(plan: dict, window: dict) -> str:
         if base not in alias_table:
             raise DeveloperError(f"build.joins 基线 alias 未定义：{base!r}")
         if any(j.get("left") != base for j in joins):
-            raise DeveloperError("build.joins 仅支持星型（所有 left 必须同一基线 alias）")
+            raise DeveloperError("build.joins 仅支持星型/基线扩展（所有 left 必须同一基线 alias）")
+        dim_joins = [j for j in joins if j.get("columns") is not None]
+        measure_joins = [j for j in joins if j.get("columns") is None]
+        if dim_joins:
+            return _daily_sql_with_dims(plan, window, base, dim_joins, measure_joins,
+                                        alias_table, by_alias, keys, st, en)
         base_days = by_alias.get(base) or []
         base_parts = list(keys) + [_day_expr(d) for d in base_days]
         base_sql = (f"SELECT {', '.join(base_parts)}\nFROM adadm.{_ident_sql(alias_table[base])}\n"
@@ -386,7 +510,9 @@ def _daily_sql(plan: dict, window: dict) -> str:
         sel_parts = [f"b.{k}" for k in keys] + [f"b.{d['name']}" for d in base_days]
         join_parts: list[str] = []
         seen_right: set[str] = set()
-        for idx, j in enumerate(joins, 1):
+        idx = 0
+        for j in measure_joins:
+            idx += 1
             r = j.get("right")
             if r not in alias_table:
                 raise DeveloperError(f"build.joins 右表 alias 未定义：{r!r}")
@@ -487,6 +613,7 @@ def _build_load_complex(plan: dict, window: dict) -> str:
         rel_sql, rel_cols = day_sql, set(keys) | set(day_names)
 
     ratio_map = {r["name"]: r for r in (b.get("ratio_columns") or [])}
+    add_map = {a["name"]: a for a in (b.get("add_columns") or [])}
     proj_parts = []
     for c in plan["columns"]:
         name = c["name"]
@@ -494,10 +621,16 @@ def _build_load_complex(plan: dict, window: dict) -> str:
             r = ratio_map[name]
             proj_parts.append(
                 f"CAST({r['num']} AS DOUBLE) / NULLIF({r['den']}, 0) AS {name}")
+        elif name in add_map:
+            a = add_map[name]
+            for t in a.get("terms") or []:
+                if t not in rel_cols:
+                    raise DeveloperError(f"加法派生列 {name} 的项 {t} 不在 day/window 列中")
+            proj_parts.append(f"({' + '.join(a['terms'])}) AS {name}")
         elif name in rel_cols:
             proj_parts.append(name)
         else:
-            raise DeveloperError(f"输出列 {name} 在 build 计划里没有来源（既非键/日列/窗口列/比率列）")
+            raise DeveloperError(f"输出列 {name} 在 build 计划里没有来源（既非键/日列/窗口列/比率列/加法列）")
     names = [c["name"] for c in plan["columns"]]
     return (
         f"INSERT INTO {WORK_SCHEMA}.{plan['target']} ({', '.join(names)})\n"
@@ -610,7 +743,15 @@ def _extended_schema_and_whitelist(plan: dict) -> tuple[dict, dict]:
     wl = copy.deepcopy(json.loads((ROOT / "build" / "whitelist.json").read_text(encoding="utf-8")))
     if plan["target"] not in wl["allowed_tables"]:
         wl["allowed_tables"].append(plan["target"])
-    wl["tables"][plan["target"]] = [c["name"] for c in plan["columns"]]
+    target_cols = [c["name"] for c in plan["columns"]]
+    if plan["target"] in wl.get("tables", {}):
+        # 自回刷任务（C4）目标表与源表同名：白名单取「源表全部可查列 ∪ 目标输出列」，
+        # 不能直接覆盖掉源表列，否则合法写法 `c.ad_cost_1d` 会被 R3 误报不在白名单。
+        merged = list(wl["tables"][plan["target"]])
+        merged += [c for c in target_cols if c not in merged]
+        wl["tables"][plan["target"]] = merged
+    else:
+        wl["tables"][plan["target"]] = target_cols
     return schema, wl
 
 
@@ -667,8 +808,16 @@ def run_spec(spec: dict, *, run_id: str | None = None,
     sandbox = Sandbox(rid, runs_dir=runs_dir,
                       allowed_restricted=set(spec.get("restricted_columns") or []))
     span_sources = plan.get("sources") or [plan["source"]]
-    span_mins, span_maxs = [], []
+    sem = spec_validate.load_semantics()
+    dated_sources = []
     for src in span_sources:
+        tab = sem["tables"].get(src) or {}
+        if any(c["n"] == "dt" for c in tab.get("columns", [])):
+            dated_sources.append(src)
+    if not dated_sources:
+        raise DeveloperError(f"源表均不含 dt 分区列，无法确定回刷窗口：{span_sources}")
+    span_mins, span_maxs = [], []
+    for src in dated_sources:
         row = sandbox.execute_sql(
             f"SELECT MIN(dt) AS min_dt, MAX(dt) AS max_dt FROM adadm.{src}"
         )["rows"][0]

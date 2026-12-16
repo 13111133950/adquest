@@ -394,16 +394,21 @@ def _rule_scan_volume(spec: dict, ctx: dict) -> tuple[list[dict], dict]:
     rows_by_table: dict[str, int] = {}
     total_scanned = 0
     base_db = Path(ctx.get("base_db") or BASE_DB)
+    sem_tables = ((ctx.get("exposure") or {}).get("sem") or {}).get("tables") or {}
+    if isinstance(sem_tables, list):
+        sem_tables = {t.get("name"): t for t in sem_tables}
     if base_db.exists():
         con = duckdb.connect(str(base_db), read_only=True)
         try:
             for name in sorted(sources):
                 try:
-                    if bounded:
+                    cols = {c.get("n") for c in (sem_tables.get(name) or {}).get("columns") or []}
+                    if bounded and "dt" in cols:
                         n = con.execute(
                             f"SELECT COUNT(*) FROM {READONLY_SCHEMA}.{name} "
                             f"WHERE dt BETWEEN ? AND ?", [lo, hi]).fetchone()[0]
                     else:
+                        # 无 dt 的维表按整表行数计入（不按 dt 过滤）
                         n = con.execute(
                             f"SELECT COUNT(*) FROM {READONLY_SCHEMA}.{name}").fetchone()[0]
                 except Exception as e:  # noqa: BLE001
