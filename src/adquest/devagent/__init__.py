@@ -31,10 +31,13 @@ token AYZgdDysToNoRYxkD0ocVYTGnjb）。与项目二（generation / retrieval / s
                               指标诊断转项目二并实检入口可达）；只做入口判断不产 SQL（sql=None），
                               route.json 落盘；develop 且匹配已注册任务才可 dispatch 进阶段 5 循环
 - build 计划（阶段 3 扩展，spec 可选 build 块）：多源合并（UNION ALL 防扇出）、滚动窗口（1d/7d/30d +
-  7d_avg）、比率派生（NULLIF 防除零）、按列过滤聚合（CASE WHEN sum/max）、星型 LEFT JOIN（右表先按
-  join keys 聚合）；覆盖 B1–B5 与 C1–C4（共 9 条可自动建，A3/A4/A5 仍显式 DeveloperError）；
-  Tester 对应派生 window_recompute / avg_recompute / ratio_safe / join_row_count / source_recompute /
-  source_ratio / diff_source / semantic_metric_sync / semantic_loader_shape 用例
+  7d_avg）、比率派生（NULLIF 防除零）、按列过滤聚合（CASE WHEN sum/max/count_distinct）、星型 LEFT JOIN 与
+  维表链带入列（右表按 join keys 聚合先防扇出；维表按唯一键连接带列）、add_columns 加法派生、
+  reconcile_columns 显式对账（report/zero）；覆盖 14/14 单表任务（A2/A3/A4/A5 + B1–B5 + C1–C4 全部可自动建，
+  A1 走最小闭环；0 manual 固定判据）；
+  Tester 对应派生 window_recompute / avg_recompute / ratio_safe / join_row_count / join_fanout /
+  dim_lookup / value_coverage / source_recompute / source_ratio / reconcile_source / diff_source /
+  static.filter_literals / semantic_metric_sync / semantic_loader_shape 用例
 - harness.py               —— 阶段 7 Harness 运行时加固：显式状态图（NODES / EDGES / transition）；
                               检查点 checkpoint.json（每节点原子落盘，resume 校验产物 sha256 跳已完成节点）；
                               上下文契约（每角色只拿声明输入，拒对话性键）；Budget 步数/token/成本硬上限；
@@ -43,7 +46,19 @@ token AYZgdDysToNoRYxkD0ocVYTGnjb）。与项目二（generation / retrieval / s
 - 14 份冻结 spec 落 build/devagent/specs（analyst --freeze --confirm，sha256 manifest）；
   tests.yaml / report.json 落 build/devagent/tests/<task_id>/（均在 gitignore 的 build/ 下）
 
-阶段 8 跑批与作品化后续落地；A3/A4/A5 执行覆盖待扩（A 类多源汇聚 / 窗口展开 / 维表 join 形态）。
+阶段 8（2026-12-16 收口）：
+- batch.py               —— 20 条任务 ×3 跑批（14 单表 loop + C5 四条守卫子进程 + D1–D5 出口）+
+                             单 Agent 同题对照（同生成档 qwen4-35b-a3b，一次 prompt，输入=需求原文+冻结 spec+
+                             语义层 Top 8 片段+数据窗口，不给 tests.yaml；判分静态→执行→既有 tests.yaml→
+                             Reviewer 七规则）+ 汇总/对照口径（一次通过率、一致率、人工干预、自修成功率 N/A）
+- webapp.py              —— 本地 HTML 演示服务（标准库 HTTP，零外部依赖）：/、/health、/api/report、
+                             /api/tasks、/api/task/<id>、POST /api/run/<id>（现场跑一条落 demo_ 目录）；
+                             启动 `python -m adquest.devagent.webapp` → http://127.0.0.1:8760
+- eval/devagent_gate.py  —— 一键门禁 `uv run python eval/devagent_gate.py [--offline]` → 结果卡
+                             build/devagent_gate_card.md + report.json（与项目二 build/gate_card.md 分开）
+- eval/test_devagent_stage8.py —— 阶段 8 自测 55/55（口径/判分/门禁离线端到端/服务端点）
+
+阶段 0–8 已收口（2026-12-16）。
 """
 
-__version__ = "0.8.0"
+__version__ = "0.10.0"

@@ -165,14 +165,23 @@ uv run python -m adquest.devagent.loop --task A1 --run-id stage5_A1   # Analyst 
 # 项目一 devagent（阶段 6：Router 入口 + B/C 类执行覆盖扩展）
 uv run python eval/test_devagent_stage6.py        # 六类意图 + 主体鉴权 + D 类 5 条判据 + 转项目二出口可达自测（31 条）
 uv run python -m adquest.devagent.router --role data_engineer --task D5 --run-id route_D5   # route.json（不产 SQL）
-uv run python eval/test_devagent_bc.py            # B1–B5 + C1–C4 窗口·多源·过滤聚合·星型 join·比率·语义层同步闭环 + Tester 负例（67 条）
+uv run python eval/test_devagent_bc.py            # A3–A5 + B1–B5 + C1–C4 闭环（多源·窗口·过滤聚合·维表链·星型 join·比率·语义层同步）+ Tester 负例（94 条）
 uv run python -m adquest.devagent.loop --task C1 --run-id bc_C1   # 改口径/新指标/自回刷任务闭环
 uv run python -m adquest.devagent.loop --task B4 --run-id bc_B4   # 按 attrib_window 过滤聚合展开 5 列
+uv run python -m adquest.devagent.loop --task A3 --run-id bc_A3   # 两跳维表链 + 行业×dt 汇聚（UV 取 MAX）
+uv run python -m adquest.devagent.loop --task A4 --run-id bc_A4   # game_type 枚举两侧过滤 + 相加派生 + pay_uv MAX
+uv run python -m adquest.devagent.loop --task A5 --run-id bc_A5   # 维表带列 join + count_distinct + 对账 report
 
 # 项目一 devagent（阶段 7：Harness 运行时加固）
 uv run python eval/test_devagent_stage7.py        # 显式状态图 / 上下文契约 / 检查点续跑 / trace 回放 / 预算硬上限 / 读前审批（41 条）
 uv run python -m adquest.devagent.loop --task A1 --run-id stage7_A1   # 产 checkpoint.json + 带 model/tokens/时延/成本的 trace.jsonl
 uv run python -m adquest.devagent.harness --replay runs/stage7_A1/trace.jsonl   # 逐跳回放（--graph / --totals）
+
+# 项目一 devagent（阶段 8：评测跑批 + 单 Agent 对照 + 结果卡 + 本地演示服务）
+uv run python eval/test_devagent_stage8.py        # 跑批口径 / 单 Agent 判分正反例 / --offline 门禁 / 本地服务端点自测（55 条）
+uv run python eval/devagent_gate.py               # 20 条 ×3 多 Agent + 单 Agent 真调 qwen4-35b-a3b 同题对照 → build/devagent_gate_card.md + report.json
+uv run python eval/devagent_gate.py --offline     # 只跑多 Agent×3，单 Agent 项标「未自动核验」（不调模型）
+uv run python -m adquest.devagent.webapp          # 本地 HTML 演示服务 → http://127.0.0.1:8760（现场跑单条任务）
 
 # 阶段 7 服务化（多两个 web 依赖）
 uv sync --extra service --group dev
@@ -185,6 +194,27 @@ ADQUEST_PORT=8010 ADQUEST_W_VEC=0 uv run adquest-serve   # 换端口 / 显式关
 </details>
 
 产物：`adquest.duckdb`（22 张表，198,289 行）。
+
+## 项目一 devagent · 阶段 8 结果（2026-12-16）
+
+`uv run python eval/devagent_gate.py` 一次跑完 20 条 ×3（多 Agent + 单 Agent 真调生成档同题对照），
+产 `build/devagent_gate_card.md` / `build/devagent_gate_report.json`（与项目二 `build/gate_card.md` **分开，不混报**）：
+
+| 指标 | 多 Agent（确定性规格驱动，不调 LLM） | 单 Agent（qwen4-35b-a3b，真调，×3） |
+| --- | --- | --- |
+| 一次通过率 | **1.0000**（60/60） | **0.5667**（34/60；单表 16/42、流程守卫 3/3、出口 15/15） |
+| 结论一致率（×3） | **1.0000**（20 条全一致） | 0.8500 |
+| 平均人工干预次数 | **0.0000**（只计开发链路异常介入） | —（一次 prompt 无修复轮） |
+| 自修一次成功率 | **N/A**（首轮失败 0 次，分母 0 不报 1.0） | — |
+| 成本 / tokens | ¥0（规则与模板，不调模型） | ¥0.049454 / 125,862+18,395（约 2.16 s/条） |
+| 对照差值 | 多 Agent − 单 Agent = **+0.4333** | — |
+
+门禁结论 **PASS，另有 2 项未自动核验**（升级率 <20%、生产库口径——要人工查日志 / 拿真实数据另验）。
+限制照写：多 Agent 侧当前是确定性规格驱动（不调 LLM），不是「同模型换架构」的纯对照；
+单 Agent 判分仍用既有 `tests.yaml` 作尺子（不喂给模型）；样本为合成数据 + 反推任务集（`label: paraphrase`）。
+本地演示服务：`uv run python -m adquest.devagent.webapp` → http://127.0.0.1:8760
+（`/` 单页、`/health`、`/api/report`、`/api/tasks`、`/api/task/<id>`、`POST /api/run/<id>` 现场跑一条；
+详见 [阶段 8 说明](docs/devagent-demo.md)）。
 
 <details>
 <summary><b>上云（平台一键发布 / 公网链接）</b></summary>
@@ -233,7 +263,7 @@ adquest/
 ├── uv.lock               # 锁定版本（入库，保证可复现）
 ├── HANDOFF.md            # 交接说明：恢复现场、当前进度、已锁定纪律
 ├── src/adquest/          # 包本体：generation/（生成·校验·修复·三个出口）、retrieval/（BM25+向量）、service/（阶段 7 HTTP 层 + 单页）
-├── src/adquest/devagent/ # 项目一 数据研发多 Agent（阶段 0–7）：Analyst 规格冻结（读前审批）/ Developer 最小闭环 + build 计划 / Tester 测试 YAML+报告 / Reviewer 七类规则 + 有限次修复循环 / Router 入口 / harness（状态图·检查点续跑·上下文契约·预算硬上限·逐跳 trace）
+├── src/adquest/devagent/ # 项目一 数据研发多 Agent（阶段 0–8）：Analyst 规格冻结（读前审批）/ Developer 最小闭环 + build 计划 / Tester 测试 YAML+报告 / Reviewer 七类规则 + 有限次修复循环 / Router 入口 / harness（状态图·检查点续跑·上下文契约·预算硬上限·逐跳 trace）/ batch（20 条×3 跑批 + 单 Agent 同题对照）/ webapp（本地 HTML 演示服务）
 ├── Dockerfile            # 镜像内自己造数建库；无 ollama 时退 BM25（/api/health 会明说）
 ├── docker-compose.yml    # docker compose up --build → :8000
 ├── sql/schema.sql        # 22 张表 DDL（DuckDB，本地可执行 / 唯一来源）
@@ -452,5 +482,7 @@ adquest/
 不是为了省钱：贵模型会把错误藏起来，让本该被校验拦下的问题看起来跑通了。
 
 **还没做的。**
-作品化收尾（阶段 8：3 分钟演示录屏、对外结果卡）。另外两项门禁结果卡明确标了「未自动核验」：
-升级率 <20% 要人工查日志；合成数据的口径要在生产库上另验一次才算数。
+项目二阶段 8 作品化（3 分钟演示录屏 + 对外结果卡）尚未做。项目一阶段 8 已有结果卡
+`build/devagent_gate_card.md` 与本地演示服务（`python -m adquest.devagent.webapp`），但演示录屏与云端部署未做。
+另外两项门禁结果卡明确标了「未自动核验」：升级率 <20% 要人工查日志；
+合成数据的口径要在生产库上另验一次才算数。
