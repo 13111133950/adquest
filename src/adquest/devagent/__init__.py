@@ -243,7 +243,17 @@ token AYZgdDysToNoRYxkD0ocVYTGnjb）。与项目二（generation / retrieval / s
   ② `new_demand.normalize_spec` 从需求原文确定性抽取「最近 N 天」（含中文数字「三十」等）覆盖模型给的
   `refresh_range`，模型给 full 也纠正
 
-阶段 0–8.13 已收口（2026-12-17）。阶段 8.14（P0-1 / P1-2 / last_n）同日完成。
+- 8.15 页面再迭代（webapp 1.5.0，2026-12-17）：左侧 Agent 工作流 SVG 与右侧执行链路重合 → 移除，左侧改**会话管理**
+  （`renderSideSessions`：会话列表 + 当前高亮 + ＋新需求 / 显示已归档 / 归档 / 删除；主区 session-bar 移除）；
+  左上品牌 `ADQUEST` → **数据梦工厂**；审批①「让 Analyst 重起草」去 primary 高亮；③ Developer 产物卡核心产物 =
+  加工口径（LOAD SQL），前端 `fmtSql` 格式化单行 LLM SQL（只改展示、不动落盘产物/sha）；修复上线报
+  `Table ... does not exist`：`_rewrite_sql_to_adadm` 从按行删 CREATE SCHEMA 改为按语句删（P1-2 LLM 的 ddl.sql
+  是单行多语句，按行会把 CREATE TABLE 一起吞掉）。
+  另加 `workflow.republish_session` + `POST .../republish` + 交付完成卡「🔄 重试发布上线」（done 且上线失败可重试，幂等）。
+- `webapp_page.py`（8.15）：会话管理侧栏（`.sess-item` / `#side-sessions`）、`fmtSql` SQL 格式化（SELECT 列表 /
+  CREATE TABLE 列清单逐行缩进、子句换行、字符串字面量遮蔽保护）、③ 产物卡重构、审批① 重起草按钮改普通 btn。
+
+阶段 0–8.15 已收口（2026-12-17）。阶段 8.14（P0-1 / P1-2 / last_n）同日完成。
 """
 
-__version__ = "0.16.0"
+__version__ = "0.16.1"

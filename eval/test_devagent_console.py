@@ -633,8 +633,8 @@ def main() -> int:
                 and "renderDdlPreview" in html and "ddl-preview" in html
                 and "推荐已有表" in html and "按新需求起草" in html
                 and "query_sql" in html and "btn-draft-new" in html and "new: true" in html
-                and 'id="side-flow"' in html and "Agent 工作流" in html
-                and "renderSideFlow" in html and "sideFlowModel" in html and "sf-node" in html
+                and 'id="side-sessions"' in html and "会话管理" in html
+                and "renderSideSessions" in html and "fmtSql" in html and "side-flow" not in html
                 and "Agent 编队" not in html and "工作台不调用" not in html
                 and "HiveSQL" in html and "PARTITIONED BY" not in html
                 and "加工口径（LOAD SQL）" in html and "固定判据" in html and "用例明细" in html
@@ -655,9 +655,9 @@ def main() -> int:
                 and "规格" not in html)
             chk("GET /（1.4.3）：右上角工作区切换 / 侧栏 SVG 动态流程图 / 审批① 可改 DDL + JSON 折叠 + ddl-sync / ④⑤ 报告内嵌确认框",
                 'id="ws-tabs"' in html and 'class="ws-tab' in html and "工作区选择" in html
-                and "flow-canvas" in html and "ff-link" in html
-                and "ff-loop" in html and "flowGrad" in html and 'id="side-flow-bar"' in html
-                and "renderSideFlow" in html and "flow-node" in html
+                and "会话管理 · SESSIONS" in html and "数据梦工厂" in html
+                and "sess-item" in html and "renderSideSessions" in html
+                and "side-flow" not in html and "renderSideFlow" not in html and "ADQUEST" not in html
                 and 'id="spec-ddl-edit"' in html and 'class="spec-json-fold"' in html
                 and "ddl-sync" in html and "spec-json-fold" in html
                 and 'id="spec-ddl-edit"' in html and "JSON 已同步" in html
@@ -665,6 +665,21 @@ def main() -> int:
                 and "hcheck-report" in html and "hcheck-btn" in html
                 and "nb-opt" not in html and "btn-use-rec" not in html
                 and "复用任务模板" not in html and "LLM 全新起草" not in html)
+            chk("GET /（1.5.0）：左上「数据梦工厂」+ 左侧改会话管理（无 Agent 工作流/侧栏 SVG、无主区 session-bar）+ 审批① 重新起草按钮不抢高亮 + ③ 核心产物=加工口径（SQL 格式化 fmtSql）",
+                "数据梦工厂" in html and "ADQUEST" not in html
+                and 'id="side-sessions"' in html and "会话管理" in html and "renderSideSessions" in html
+                and "side-flow" not in html and "renderSideFlow" not in html and "sideFlowModel" not in html
+                and "flow-canvas" not in html and "ff-loop" not in html and "flowGrad" not in html
+                and 'class="session-bar card"' not in html and 'id="session-select"' not in html
+                and "session-select" not in html and "btn-open" not in html
+                and 'class="btn" id="btn-redraft"' in html and 'class="btn primary" id="btn-redraft"' not in html
+                and "function fmtSql(" in html and "fmtSql(art.load_sql)" in html and "fmtSql(art.ddl_sql)" in html
+                and "③ Developer 产出 · 加工口径（LOAD SQL）" in html
+                and "本步核心产物 = 加工口径（LOAD SQL）" in html and "核心产物</span>" in html
+                and "生成方式：" in html
+                and "renderSideSessions();" in html and "openSession(it.dataset.sid)" in html
+                and 'id="btn-republish"' in html and "重试发布上线" in html
+                and "doAction('republish'" in html and "正在重新发布上线…" in html)
             chk("GET /（1.4.5）：推荐卡主操作区只留复制 SQL、LLM 起草按钮收进折叠且旧两张说明卡移除 / 执行确认后滚回执行链路顶部 scrollToExecHead",
                 html.index('id="btn-copy-sql-main"') < html.index('<details class="new-build"')
                 and html.index('<details class="new-build"') < html.index('id="btn-draft-new"')

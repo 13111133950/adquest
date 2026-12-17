@@ -142,6 +142,50 @@ def _entries() -> dict[str, dict]:
     return {e["id"]: e for e in analyst.load_tasks()}
 
 
+def _registry_deviation(spec: dict) -> list[str]:
+    """模板任务的 spec 偏离 tasks.yaml 条目（改表名 / 粒度 / 来源 / 回刷）→ 不再视为原任务。
+
+    命中已有需求 / 直接选已注册任务起草后，人工在审批① 改表粒度 / 指标 / 表名另建一张新表：
+    返回的差异清单非空即需另起新任务号（N<yymmdd>_<hex>），否则 validate 会按原任务集拒绝。
+    """
+    tid = str((spec or {}).get("task_id") or "")
+    entry = _entries().get(tid)
+    if entry is None:
+        return []
+    diffs: list[str] = []
+    tgt = spec.get("target") if isinstance(spec.get("target"), dict) else {}
+    if entry.get("target_table") and tgt.get("table") != entry["target_table"]:
+        diffs.append(f"目标表 {entry['target_table']} → {tgt.get('table')}")
+    if entry.get("target_grain") and tgt.get("grain") != entry["target_grain"]:
+        diffs.append(f"粒度 {entry['target_grain']} → {tgt.get('grain')}")
+    if entry.get("source_tables") is not None and list(spec.get("source_tables") or []) != list(entry.get("source_tables") or []):
+        diffs.append("来源表变化")
+    want_rr = {"mode": "full"} if entry.get("refresh_range") == "full" else entry.get("refresh_range")
+    if want_rr is not None and spec.get("refresh_range") != want_rr:
+        diffs.append("回刷窗口变化")
+    return diffs
+
+
+def _detach_new_task(spec: dict) -> tuple[dict, str | None, list[str]]:
+    """偏离已注册任务条目的模板草案 → 另起新任务号（N...），按新表 / 新需求路径冻结与下游。
+
+    未偏离（含新需求 N 任务、改注释等非结构编辑）原样返回；偏离时返回 (新 spec, 原任务号, 改动清单)。
+    """
+    diffs = _registry_deviation(spec)
+    if not diffs:
+        return spec, None, []
+    old_tid = str(spec.get("task_id") or "")
+    new_tid = new_demand.new_task_id()
+    out = copy.deepcopy(spec)
+    out["task_id"] = new_tid
+    tgt = out.get("target") if isinstance(out.get("target"), dict) else {}
+    entry = _entries().get(old_tid) or {}
+    note = f"另建新任务 {old_tid} → {new_tid}（基于任务模板修改，按新表 / 新需求走冻结与下游）"
+    if tgt.get("table") and tgt.get("table") == entry.get("target_table"):
+        note += f"；注意目标表仍是原任务同名表 {tgt.get('table')}，如需新表请改 DDL 目标表名"
+    return out, old_tid, diffs + [note]
+
+
 def _role_label(role: str) -> str:
     r = str(role or "").strip().lower()
     return router.INTERNAL_ROLES.get(r) or router.EXTERNAL_ROLES.get(r) or "未知角色"
@@ -417,7 +461,16 @@ def ddl_preview(spec: dict | None, *, sem: dict | None = None) -> dict:
                        for t in (spec.get("source_tables") or [])],
     }
     try:
-        analyst.assert_valid(spec)
+        try:
+            analyst.assert_valid(spec)
+        except Exception:  # noqa: BLE001
+            # 模板任务被改表 / 粒度：按「另建新任务」试算（N 号不受原任务集表/粒度约束），仍不落盘
+            probe, detach_from, _diffs = _detach_new_task(spec)
+            if not detach_from:
+                raise
+            analyst.assert_valid(probe)
+            spec = probe
+            out["detached_preview"] = True
         plan = developer.plan_build(spec, sem)
         out["sandbox_ddl"] = developer.build_ddl(plan)
         out["target_ddl"] = _hive_target_ddl(plan, spec, sem)
@@ -616,11 +669,6 @@ def ddl_sync(spec: dict | None, ddl: str) -> dict:
         if not spec_validate.TABLE_RE.match(table):
             raise WorkflowError(f"DDL 表名命名不合规：{table}（应 (mid|adm|dim)_xxx_1d|_ds|_df）")
         layer = table.split("_", 1)[0]
-        tid = str(new.get("task_id") or "")
-        entry = _entries().get(tid) if tid else None
-        if entry and entry.get("target_table") and entry["target_table"] != table:
-            raise WorkflowError(
-                f"已注册任务 {tid} 的目标表不可改（须与任务集一致：{entry['target_table']}）")
         target["table"] = table
         target["layer"] = layer
         changes.append(f"目标表 {old_table} → {table}")
@@ -747,6 +795,11 @@ def ddl_sync(spec: dict | None, ddl: str) -> dict:
     new["output_columns"] = new_ocs
     if build is not None:
         build["output_columns"] = [c["name"] for c in new_ocs]
+
+    # 模板任务改表名 / 粒度 / 指标另建新表 → 自动另起新任务号（N...），不再受原任务集约束
+    new, detach_from, detach_changes = _detach_new_task(new)
+    if detach_from:
+        changes.extend(c for c in detach_changes if c not in changes)
 
     # 最终交给校验器与预览兜底
     try:
@@ -1140,6 +1193,9 @@ _NL_ADD_ACC_RE = re.compile(
     rf"\s*(?:[:：]|为|是)?\s*(.+)$", re.IGNORECASE)
 _NL_DEL_ACC_RE = re.compile(
     rf"^(?:请|帮我|麻烦)?\s*(?:{_ACC_W}\s*{_DEL_V}|{_DEL_V}\s*{_ACC_W})\s*(.+?)\s*$")
+_NL_GRAIN_RE = re.compile(
+    r"^(?:请|帮我|麻烦)?\s*(?:把|将)?\s*(?:改|调整|换)?\s*(?:目标表)?(?:的)?(?:表)?粒度\s*"
+    r"(?:改为|改成|换成|调整为|调成|变成|为|是|=|:|：)?\s*(.+?)\s*$", re.IGNORECASE)
 
 
 def _split_names(raw: str) -> list[str]:
@@ -1226,6 +1282,23 @@ def redraft_spec(sid: str, *, instruction: str = "", task_id: str | None = None,
 
         segments = [seg.strip() for seg in re.split(r"[；;\n]+", text) if seg.strip()]
         for seg in segments:
+            m_gr = _NL_GRAIN_RE.match(seg)
+            if m_gr:
+                raw_grain = m_gr.group(1).strip()
+                keys = [k.strip() for k in re.split(r"\s*[×xX*]\s*|\s+", raw_grain) if k.strip()]
+                if not keys or any(not re.match(r"^[A-Za-z_][A-Za-z0-9_]*$", k) for k in keys):
+                    raise WorkflowError(
+                        f"粒度写法无法识别：{raw_grain!r}（例：粒度改为 group_id × principle_id × dt）")
+                if "dt" not in keys:
+                    keys.append("dt")
+                keys = list(dict.fromkeys(keys))
+                if not isinstance(spec.get("target"), dict):
+                    raise WorkflowError("草案缺少 target，无法修改粒度")
+                new_grain = " × ".join(keys)
+                old_grain = str(spec["target"].get("grain") or "")
+                spec["target"]["grain"] = new_grain
+                changes.append(f"粒度 {old_grain} → {new_grain}")
+                continue
             m_sw = _NL_SWITCH_RE.match(seg)
             if m_sw:
                 new_tid = m_sw.group(1)
@@ -1346,6 +1419,12 @@ def redraft_spec(sid: str, *, instruction: str = "", task_id: str | None = None,
 
         if not changes:
             raise WorkflowError("没有识别到任何重起草指令")
+        # 模板任务改了表名 / 粒度 / 来源 → 另起新任务号（N...），按新表 / 新需求冻结与下游
+        spec, detach_from, detach_changes = _detach_new_task(spec)
+        if detach_changes:
+            changes.extend(c for c in detach_changes if c not in changes)
+        if detach_from:
+            tid = str(spec.get("task_id") or "")
         try:
             analyst.assert_valid(spec)
         except analyst.SpecError as exc:
@@ -1359,7 +1438,14 @@ def redraft_spec(sid: str, *, instruction: str = "", task_id: str | None = None,
         session["approval"] = None
         session["stage"] = "spec_draft"
         session["status"] = "active"
-        if tid in _entries():
+        if detach_from:
+            session["new_demand"] = {**(session.get("new_demand") or {
+                "text": (session.get("input") or {}).get("text") or ""}),
+                "mode": "derived_from_template", "derived_from": detach_from,
+                "base_spec": copy.deepcopy(spec)}
+            session["draft_source"] = {"kind": "derived", "task_id": tid,
+                                       "based_on_task_id": detach_from, "edited_by": by}
+        elif tid in _entries():
             session["draft_source"] = {"kind": "registry", "task_id": tid}
         elif isinstance(session.get("draft_source"), dict):
             session["draft_source"] = {**session["draft_source"], "edited_by": by}
@@ -1374,35 +1460,49 @@ def redraft_spec(sid: str, *, instruction: str = "", task_id: str | None = None,
 
 def approve_spec(sid: str, *, spec: dict | None = None, confirmed_by: str = DEFAULT_OPERATOR,
                  console_dir: Path | str | None = None) -> dict:
-    """【人工审批 1】确认并冻结DDL：校验 → freeze（写 manifest 确认人/时间/sha256）→ 生成 tests.yaml。"""
+    """【人工审批 1】确认并冻结DDL：校验 → freeze（写 manifest 确认人/时间/sha256）→ 生成 tests.yaml。
+
+    模板任务（命中已有需求 / 已注册任务起草）在审批① 改了表名 / 粒度 / 来源（或页面 ``ddl-sync`` 已
+    另起新任务号）→ 自动按**新任务 N...** 冻结：不再受原任务集条目约束；Tester 的 ``tests.yaml`` 由
+    冻结后的 spec 动态派生（表名 / 粒度 / 输出列 / 窗口都跟着新表走，不沿用任务集旧用例）。
+    """
     with _lock(sid):
         session, d = _load_for_update(sid, console_dir)
         _require_stage(session, "spec_draft", "DDL审批确认")
-        tid = session.get("task_id")
-        candidate = spec if isinstance(spec, dict) else session.get("spec")
+        session_tid = str(session.get("task_id") or "")
+        candidate = copy.deepcopy(spec if isinstance(spec, dict) else session.get("spec"))
         if not isinstance(candidate, dict):
             raise WorkflowError("缺少DDL草案，无法冻结")
+        entries = _entries()
+        candidate, detach_from, detach_changes = _detach_new_task(candidate)
+        c_tid = str(candidate.get("task_id") or "")
+        if detach_from is None and c_tid != session_tid:
+            if spec_validate.NEW_TASK_RE.match(c_tid) and session_tid in entries:
+                # 页面 ddl-sync 已为「基于任务模板改表 / 粒度」另建新任务号（无需再重分配）
+                detach_from = session_tid
+                detach_changes = [f"另建新任务 {session_tid} → {c_tid}（基于任务模板修改）"]
+            else:
+                raise WorkflowError(
+                    f"DDL task_id={candidate.get('task_id')!r} 与会话任务 {session_tid} 不一致，禁止冻结")
         try:
             analyst.assert_valid(candidate)
         except analyst.SpecError as exc:
             raise WorkflowError(str(exc)) from exc
-        if candidate.get("task_id") != tid:
-            raise WorkflowError(
-                f"DDL task_id={candidate.get('task_id')!r} 与会话任务 {tid} 不一致，禁止冻结")
         by = str(confirmed_by or "").strip() or DEFAULT_OPERATOR
+        tid = c_tid
         specs_dir, tests_dir = d / "specs", d / "tests"
-        entries = _entries()
-        entry = entries.get(tid)
+        entry = None if detach_from else entries.get(tid)
         is_new = entry is None
         if is_new:
             nd = session.get("new_demand") or {}
             base = nd.get("base_spec") or {}
-            if not isinstance(base, dict) or base.get("task_id") != tid:
+            if detach_from is None and (not isinstance(base, dict) or base.get("task_id") != tid):
                 raise WorkflowError(f"未知任务：{tid}")
-            # 新需求没有 tasks.yaml 条目：由冻结草案构造最小 entry 供 Tester 生成 tests.yaml
+            # 新需求 / 模板改出的新表没有 tasks.yaml 条目：由冻结草案构造最小 entry 供 Tester 生成 tests.yaml
             entry = {
                 "id": tid, "category": "N",
-                "raw": str((candidate.get("raw") or {}).get("business_ask") or nd.get("text") or ""),
+                "raw": str((candidate.get("raw") or {}).get("business_ask") or nd.get("text")
+                           or (session.get("input") or {}).get("text") or ""),
                 "target_table": (candidate.get("target") or {}).get("table"),
                 "target_grain": (candidate.get("target") or {}).get("grain"),
                 "source_tables": list(candidate.get("source_tables") or []),
@@ -1415,6 +1515,14 @@ def approve_spec(sid: str, *, spec: dict | None = None, confirmed_by: str = DEFA
             tpath = tester.generate_tests(tid, tests_dir, specs_dir, entry=entry)
         except Exception as exc:  # noqa: BLE001
             raise WorkflowError(f"冻结 / 生成用例失败：{exc}") from exc
+        if detach_from:
+            session["task_id"] = tid
+            session["new_demand"] = {**(session.get("new_demand") or {
+                "text": (session.get("input") or {}).get("text") or ""}),
+                "mode": "derived_from_template", "derived_from": detach_from,
+                "base_spec": copy.deepcopy(candidate)}
+            session["draft_source"] = {"kind": "derived", "task_id": tid,
+                                       "based_on_task_id": detach_from}
         session["spec"] = candidate
         session["approval"] = {
             "confirmed_by": rec.get("confirmed_by"),
@@ -1426,11 +1534,14 @@ def approve_spec(sid: str, *, spec: dict | None = None, confirmed_by: str = DEFA
         session["status"] = "active"
         session["feedback"] = None
         session["last_reasons"] = []
+        label = ("基于任务模板另建新任务（原 " + str(detach_from) + "）" if detach_from
+                 else ("新需求（LLM 起草）" if is_new else f"任务 {tid}"))
         _log(session, d, "Human", "approve_spec", "ok",
              summary=(f"人工审批 ①：确认并冻结DDL（操作人 {by}，sha256 {str(rec.get('sha256'))[:12]}…）；"
-                      + ("新需求（LLM 起草）" if is_new else f"任务 {tid}")
-                      + f"；Tester 生成 tests.yaml → {Path(tpath).name}"),
-             confirmed_by=by, sha256=rec.get("sha256"), task_id=tid, new_demand=is_new)
+                      + label
+                      + f"；Tester 生成 tests.yaml（按冻结 spec 动态派生）→ {Path(tpath).name}"),
+             confirmed_by=by, sha256=rec.get("sha256"), task_id=tid, new_demand=is_new,
+             **({"derived_from": detach_from, "detach_changes": detach_changes} if detach_from else {}))
         _save(session, d)
         return _detail(session, d)
 
@@ -1961,13 +2072,15 @@ _PUBLISH_LOCK = threading.RLock()
 
 
 def _rewrite_sql_to_adadm(sql: str) -> str:
-    """把沙箱 SQL（dev schema）改写为上线 SQL（adadm schema）：去建 schema、dev. → adadm."""
-    out = []
-    for ln in sql.splitlines():
-        if re.match(r"^\s*CREATE\s+SCHEMA\b", ln, re.I):
-            continue
-        out.append(re.sub(r"\bdev\.", "adadm.", ln))
-    return "\n".join(out).strip()
+    """把沙箱 SQL（dev schema）改写为上线 SQL（adadm schema）：去掉 CREATE SCHEMA 语句、dev. → adadm.
+
+    按语句删 `CREATE SCHEMA ...;` 而不是按行：P1-2 起 LLM 生成的 ddl.sql 是单行多语句
+    （``CREATE SCHEMA IF NOT EXISTS dev; CREATE TABLE dev.x (...);``），按行匹配会把整行
+    （连 CREATE TABLE 一起）当建 schema 跳过，导致发布时 INSERT 找不到目标表。
+    """
+    text = re.sub(r"\bCREATE\s+SCHEMA\b[^;]*;?", " ", sql, flags=re.I)
+    text = re.sub(r"\bdev\.", "adadm.", text)
+    return text.strip()
 
 
 def publish_delivery(session: dict, d: Path, *, db_path: Path | str | None = None) -> dict:
@@ -2039,6 +2152,38 @@ def publish_delivery(session: dict, d: Path, *, db_path: Path | str | None = Non
         note += f"；语义库登记失败：{str(reg.get('error'))[:120]}"
     return {"published": True, "table": target, "rows": rows, "at": _now(),
             "note": note, "registered": reg}
+
+
+def republish_session(sid: str, *, console_dir: Path | str | None = None) -> dict:
+    """终审已放行（done）但目标表上线失败的会话：按冻结产物重试发布上线（幂等）。
+
+    成功/失败都更新 ``final.published`` 并记一条 Human/republish 日志；已上线或离线模式（``ADQUEST_NO_PUBLISH``）直接返回。
+    """
+    with _lock(sid):
+        session, d = _load_for_update(sid, console_dir)
+        _require_stage(session, "done", "重试发布上线")
+        fin = session.setdefault("final", {})
+        pub0 = fin.get("published") or {}
+        if pub0.get("published") or pub0.get("already_online") or os.environ.get("ADQUEST_NO_PUBLISH"):
+            return _detail(session, d)
+        with _PUBLISH_LOCK:
+            try:
+                pub = publish_delivery(session, d)
+            except Exception as exc:  # noqa: BLE001
+                pub = {"published": False, "error": f"{type(exc).__name__}: {exc}"[:300]}
+        fin["published"] = pub
+        if pub.get("published"):
+            note = f"；重试上线成功：目标表 adadm.{pub.get('table')}（{pub.get('rows')} 行）"
+        elif pub.get("already_online"):
+            note = f"；目标表 adadm.{pub.get('table')} 已上线（跳过）"
+        elif pub.get("error"):
+            note = f"；重试上线失败：{str(pub.get('error'))[:120]}"
+        else:
+            note = "；重试上线未执行"
+        _log(session, d, "Human", "republish", "ok" if (pub.get("published") or pub.get("already_online")) else "error",
+             summary=f"人工重试发布上线 ({sid}){note}", published=pub)
+        _save(session, d)
+        return _detail(session, d)
 
 
 def final_approve(sid: str, *, by: str = DEFAULT_OPERATOR,

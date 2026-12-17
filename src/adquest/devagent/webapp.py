@@ -66,7 +66,7 @@ DEFAULT_TESTS = BUILD / "devagent" / "tests"
 DEFAULT_SINGLE = ROOT / "runs" / "stage8_single"
 DEFAULT_CONSOLE = ROOT / "runs" / "console"
 SERVICE = "adquest-devagent-demo"
-VERSION = "1.4.5"
+VERSION = "1.5.0"
 
 
 def _read_json(path: Path, default=None):
@@ -443,6 +443,8 @@ class Handler(BaseHTTPRequestHandler):
                 elif action == "final-approve":
                     sess = workflow.final_approve(
                         sid, by=body.get("by") or workflow.DEFAULT_OPERATOR, console_dir=cd)
+                elif action == "republish":
+                    sess = workflow.republish_session(sid, console_dir=cd)
                 elif action == "archive":
                     sess = workflow.archive_session(
                         sid, archived=bool(body.get("archived", True)), console_dir=cd)

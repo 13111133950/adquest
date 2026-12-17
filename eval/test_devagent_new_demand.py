@@ -733,6 +733,56 @@ def main() -> int:
                 chk("发布幂等：目标表已上线则跳过，不覆盖已有物理表",
                     pub_again.get("published") is False and pub_again.get("already_online") is True
                     and pub_again.get("rows") == pub.get("rows"))
+
+                # 6c. 回归（8.15）：LLM 产物 ddl.sql 是单行多语句（CREATE SCHEMA ...; CREATE TABLE ...;），
+                #     上线改写必须按语句删 CREATE SCHEMA，不能按行把整行（含 CREATE TABLE）吞掉
+                rw_one = workflow._rewrite_sql_to_adadm(
+                    "CREATE SCHEMA IF NOT EXISTS dev; CREATE TABLE dev.mid_traffic_channel_1d (group_id VARCHAR, dt VARCHAR);")
+                rw_multi = workflow._rewrite_sql_to_adadm(
+                    "CREATE SCHEMA IF NOT EXISTS dev;\nCREATE TABLE dev.mid_traffic_channel_1d (group_id VARCHAR, dt VARCHAR);")
+                chk("上线 SQL 改写（8.15 修复）：单行/多行 DDL 都只删 CREATE SCHEMA 语句、保留 CREATE TABLE 并 dev.→adadm.",
+                    "CREATE TABLE adadm.mid_traffic_channel_1d" in rw_one
+                    and "CREATE SCHEMA" not in rw_one.upper() and "adadm.mid_traffic_channel_1d" not in rw_one.replace("CREATE TABLE adadm.mid_traffic_channel_1d", "")
+                    and "CREATE TABLE adadm.mid_traffic_channel_1d" in rw_multi
+                    and "CREATE SCHEMA" not in rw_multi.upper(), f"one={rw_one[:80]!r}")
+                _con = duckdb.connect(str(copy_db))
+                _con.execute("DROP TABLE IF EXISTS adadm.mid_traffic_channel_1d")
+                _con.close()
+                compact_dir = tmp / "compact_publish"
+                (compact_dir / "attempts" / "a0").mkdir(parents=True, exist_ok=True)
+                for nm in ("ddl.sql", "load.sql"):
+                    raw_sql = (cdir / pid / "attempts" / "a0" / nm).read_text(encoding="utf-8")
+                    one_line = " ".join(raw_sql.replace(";", "; ").split())
+                    (compact_dir / "attempts" / "a0" / nm).write_text(one_line, encoding="utf-8")
+                pub_compact = workflow.publish_delivery(
+                    {"spec": s_pub.get("spec") or {}, "attempt": 0}, compact_dir, db_path=copy_db)
+                after_compact = demand.table_status("mid_traffic_channel_1d", db_path=copy_db)
+                chk("上线回归（8.15）：单行多语句 DDL + LOAD 重放发布成功（不再报 Table ... does not exist）",
+                    pub_compact.get("published") is True and pub_compact.get("rows", 0) > 0
+                    and after_compact["online"] is True
+                    and not pub_compact.get("error"), str(pub_compact)[:200])
+
+                # 6d. 终审已 done 但当时上线失败的会话：可重试发布上线（幂等、更新 final.published 并记日志）
+                _con = duckdb.connect(str(copy_db))
+                _con.execute("DROP TABLE IF EXISTS adadm.mid_traffic_channel_1d")
+                _con.close()
+                _sess_path = cdir / pid / "session.json"
+                _doc = json.loads(_sess_path.read_text(encoding="utf-8"))
+                _doc["final"]["published"] = {"published": False, "error": "模拟：CatalogException"}
+                _sess_path.write_text(json.dumps(_doc, ensure_ascii=False, indent=2), encoding="utf-8")
+                s_retry = workflow.republish_session(pid, console_dir=cdir)
+                pub_retry = (s_retry.get("final") or {}).get("published") or {}
+                retry_log = [e for e in s_retry.get("steps", []) if e.get("action") == "republish"]
+                chk("重试发布上线（8.15）：done 会话上线失败可重试成功（final.published 更新 + 记 republish 日志）",
+                    pub_retry.get("published") is True and pub_retry.get("rows", 0) > 0
+                    and demand.table_status("mid_traffic_channel_1d", db_path=copy_db)["online"] is True
+                    and len(retry_log) == 1 and "重试上线成功" in retry_log[-1].get("summary", ""),
+                    str(pub_retry)[:160])
+                n_steps = len(s_retry.get("steps", []))
+                s_retry2 = workflow.republish_session(pid, console_dir=cdir)
+                chk("重试发布上线幂等：已上线再次调用不再重放、不再追加日志",
+                    len(s_retry2.get("steps", [])) == n_steps
+                    and (s_retry2.get("final") or {}).get("published", {}).get("published") is True)
             finally:
                 if saved_base is None:
                     os.environ.pop("ADQUEST_BASE_DB", None)
@@ -862,8 +912,8 @@ def main() -> int:
                 and "await_developer_confirm" in html and "await_tester_confirm" in html
                 and "await_reviewer_confirm" in html)
             chk("页面（1.4.3）：右上角工作区切换 / SVG 动态流程图 / 审批① 可编辑 DDL + JSON 折叠 / 推荐新建两路径说明 / 报告内嵌确认框",
-                'id="ws-tabs"' in html and "flow-canvas" in html and "ff-link" in html
-                and "ff-loop" in html and 'id="side-flow-bar"' in html
+                'id="ws-tabs"' in html and 'id="side-sessions"' in html and "会话管理" in html
+                and "renderSideSessions" in html and ".sess-item" in html
                 and 'id="spec-ddl-edit"' in html and 'class="spec-json-fold"' in html
                 and "ddl-sync" in html and "testerReportInner" in html
                 and "reviewerVerdictInner" in html and "hcheck-report" in html

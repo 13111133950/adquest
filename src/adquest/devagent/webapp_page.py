@@ -120,78 +120,33 @@ PAGE_HTML = r"""<!DOCTYPE html>
     padding: 1px 5px; border-radius: 999px; color: #0e7490; background: rgba(14, 165, 183, .09);
     border: 1px solid rgba(14, 165, 183, .24);
   }
-  /* sidebar live workflow flow-chart */
-  .side-flow-head { display: flex; align-items: center; justify-content: space-between; padding: 0 8px; margin: 14px 0 8px; }
-  .side-flow-head .side-label { padding: 0; margin: 0; color: #4056d6; letter-spacing: 1.6px; }
-  .side-flow-now {
-    font-family: var(--mono); font-size: 9.5px; letter-spacing: .3px; color: var(--dim);
-    padding: 2px 7px; border-radius: 999px; border: 1px solid var(--line); background: rgba(255, 255, 255, .7);
-  }
-  .side-flow-now.live { color: #2743c9; border-color: rgba(79, 110, 247, .28); background: rgba(79, 110, 247, .08); }
-  .flow-meta { padding: 0 8px 8px; }
-  .flow-bar { height: 4px; border-radius: 999px; background: rgba(30, 41, 59, .08); overflow: hidden; }
-  .flow-bar i { display: block; height: 100%; width: 0%; border-radius: 999px;
-                background: linear-gradient(90deg, #4f6ef7, #7c5cff 55%, #0ea5b7);
-                box-shadow: 0 0 12px rgba(79, 110, 247, .55); transition: width .45s ease; }
-  .flow-legend { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 10px; margin-top: 7px; font-size: 9.5px; color: var(--dim); }
-  .flow-legend span { display: inline-flex; align-items: center; gap: 4px; }
-  .flow-legend i { width: 7px; height: 7px; border-radius: 50%; display: inline-block; }
-  .flow-legend .lg-done { background: #10b981; }
-  .flow-legend .lg-active { background: #4f6ef7; box-shadow: 0 0 0 2px rgba(79, 110, 247, .2); }
-  .flow-legend .lg-human { background: #f59e0b; }
-  .flow-legend .lg-loop { width: 12px; height: 0; border-top: 1.5px dashed #d97706; border-radius: 0; }
-  .side-flow { flex: 1 1 auto; min-height: 0; overflow-y: auto; margin-top: 6px; padding: 6px 4px 10px 2px; }
-  .flow-canvas svg { width: 100%; max-width: 300px; display: block; margin: 0 auto; overflow: visible; }
-  .flow-canvas .sf-node { cursor: default; }
-  .flow-canvas .sf-node.is-live { cursor: pointer; }
-  .flow-canvas .ff-card { fill: rgba(255, 255, 255, .92); stroke: rgba(30, 41, 59, .12); stroke-width: 1;
-                          filter: drop-shadow(0 3px 6px rgba(30, 41, 59, .06)); transition: all .25s; }
-  .flow-canvas .sf-node.human .ff-card { stroke: rgba(217, 119, 6, .38); stroke-dasharray: 4 3; fill: rgba(255, 252, 243, .96); }
-  .flow-canvas .ff-dot { fill: #ffffff; stroke: rgba(30, 41, 59, .2); stroke-width: 1.2; transition: all .25s; }
-  .flow-canvas .sf-node.human .ff-dot { fill: #fffbeb; stroke: rgba(217, 119, 6, .5); }
-  .flow-canvas .ff-no { font-family: var(--mono); font-size: 8.2px; font-weight: 700; fill: #64748b; }
-  .flow-canvas .ff-name { font-size: 11.4px; font-weight: 650; fill: #334155; letter-spacing: .1px; }
-  .flow-canvas .ff-sub { font-size: 8.9px; fill: #94a3b8; }
-  .flow-canvas .sf-node.done .ff-card { fill: linear-gradient(180deg, #f0fdf7, #ffffff); stroke: rgba(5, 150, 105, .32); }
-  .flow-canvas .sf-node.done .ff-card { fill: #f2fdf8; }
-  .flow-canvas .sf-node.done .ff-dot { fill: #10b981; stroke: #10b981; }
-  .flow-canvas .sf-node.done .ff-no { fill: #ffffff; }
-  .flow-canvas .sf-node.done .ff-name { fill: #0f172a; }
-  .flow-canvas .sf-node.done .ff-sub { fill: #059669; }
-  .flow-canvas .sf-node.active .ff-card { stroke: url(#flowGrad); stroke-width: 1.8; fill: #ffffff;
-                                          filter: drop-shadow(0 8px 16px rgba(79, 110, 247, .26)); }
-  .flow-canvas .sf-node.active .ff-dot { fill: url(#flowGrad); stroke: transparent; }
-  .flow-canvas .sf-node.active .ff-no { fill: #ffffff; }
-  .flow-canvas .sf-node.active .ff-name { fill: #2743c9; font-weight: 700; }
-  .flow-canvas .sf-node.active .ff-sub { fill: #4056d6; }
-  .flow-canvas .sf-node.active.human .ff-card { stroke: rgba(217, 119, 6, .78); stroke-dasharray: none;
-                                                fill: #fffdf6; filter: drop-shadow(0 8px 16px rgba(217, 119, 6, .24)); }
-  .flow-canvas .sf-node.active.human .ff-dot { fill: url(#flowAmber); }
-  .flow-canvas .sf-node.active.human .ff-name { fill: #b45309; }
-  .flow-canvas .sf-node.active.human .ff-sub { fill: #b45309; }
-  .flow-canvas .sf-node.error .ff-card { fill: #fff5f6; stroke: rgba(225, 29, 72, .4); }
-  .flow-canvas .sf-node.error .ff-dot { fill: #e11d48; stroke: #e11d48; }
-  .flow-canvas .sf-node.error .ff-no { fill: #ffffff; }
-  .flow-canvas .sf-node.error .ff-name { fill: #be123c; }
-  .flow-canvas .sf-node.error .ff-sub { fill: #e11d48; }
-  .flow-canvas .sf-node.pending .ff-card { fill: rgba(255, 255, 255, .58); stroke: rgba(30, 41, 59, .09); filter: none; }
-  .flow-canvas .sf-node.pending .ff-name { fill: #94a3b8; }
-  .flow-canvas .sf-node.skip { opacity: .32; }
-  .flow-canvas .sf-node.compact .ff-name { font-size: 10px; }
-  .flow-canvas .sf-node.compact .ff-sub { font-size: 8.2px; }
-  .flow-canvas .ff-pulse { fill: none; stroke: rgba(79, 110, 247, .45); stroke-width: 1.4; opacity: 0; }
-  .flow-canvas .sf-node.active .ff-pulse { opacity: 1; animation: flowPulse 2.1s ease-out infinite; transform-box: fill-box; transform-origin: center; }
-  .flow-canvas .sf-node.active.human .ff-pulse { stroke: rgba(217, 119, 6, .5); }
-  .flow-canvas .ff-link { fill: none; stroke: rgba(30, 41, 59, .16); stroke-width: 1.5; stroke-linecap: round; }
-  .flow-canvas .ff-link.done { stroke: rgba(16, 185, 129, .55); }
-  .flow-canvas .ff-link.active { stroke: #4f6ef7; stroke-width: 2.1; stroke-dasharray: 5 6; animation: flowDash 1s linear infinite; }
-  .flow-canvas .ff-link.skip { opacity: .3; stroke-dasharray: 2 5; }
-  .flow-canvas .ff-loop { fill: none; stroke: rgba(217, 119, 6, .34); stroke-width: 1.5; stroke-dasharray: 4 4; stroke-linecap: round; }
-  .flow-canvas .ff-loop.live { stroke: #d97706; stroke-width: 1.9; animation: flowDash 1.1s linear infinite; }
-  .flow-canvas .ff-loop-label { font-size: 8.2px; fill: #b45309; opacity: .78; letter-spacing: .3px; }
-  .flow-canvas .ff-link-tag { font-size: 8px; fill: #94a3b8; }
-  @keyframes flowDash { to { stroke-dashoffset: -22; } }
-  @keyframes flowPulse { 0% { transform: scale(.72); opacity: .85; } 70% { transform: scale(1.35); opacity: 0; } 100% { transform: scale(1.35); opacity: 0; } }
+  /* sidebar session manager（左侧：会话管理） */
+  .side-sessions-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 0 4px 6px; }
+  .side-sessions-head .side-label { padding: 0; margin: 0; letter-spacing: 1.6px; color: #4056d6; }
+  .side-arch { padding: 0 4px 8px; }
+  .side-sessions { flex: 1 1 auto; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; gap: 6px;
+                   padding: 2px 2px 8px; }
+  .sess-item { display: flex; flex-direction: column; gap: 4px; width: 100%; text-align: left; cursor: pointer;
+               border: 1px solid var(--line); background: rgba(255, 255, 255, .72); border-radius: 11px;
+               padding: 9px 10px; transition: border-color .15s, background .15s, box-shadow .15s;
+               font-family: inherit; color: inherit; }
+  .sess-item:hover { border-color: rgba(79, 110, 247, .38); background: #ffffff; }
+  .sess-item.active { border-color: rgba(79, 110, 247, .5);
+                      background: linear-gradient(135deg, rgba(79, 110, 247, .10), rgba(124, 92, 255, .03));
+                      box-shadow: 0 4px 12px -8px rgba(79, 110, 247, .55); }
+  .sess-item.archived { opacity: .6; }
+  .sess-top { display: flex; align-items: center; gap: 6px; }
+  .sess-id { font-family: var(--mono); font-size: 10.2px; color: var(--dim); }
+  .sess-stage { margin-left: auto; font-size: 10.5px; color: #4056d6; font-weight: 650; white-space: nowrap; }
+  .sess-text { font-size: 12px; line-height: 1.45; color: #0f172a; display: -webkit-box; -webkit-line-clamp: 2;
+               -webkit-box-orient: vertical; overflow: hidden; }
+  .sess-meta { font-family: var(--mono); font-size: 10.2px; color: var(--dim); }
+  .side-empty { font-size: 11.5px; color: var(--dim); padding: 14px 6px; text-align: center; line-height: 1.6; }
+  .side-sessions-foot { display: flex; gap: 8px; padding-top: 8px; border-top: 1px solid var(--line); }
+  .side-sessions-foot .btn { flex: 1; justify-content: center; }
+  .sql-block { border: 1px solid var(--line); border-radius: 12px; background: #fbfcff; padding: 10px 12px; margin-top: 6px; }
+  .sql-block-head { display: flex; align-items: center; gap: 8px; margin-bottom: 6px; font-size: 12px; }
+  .sql-block pre { margin: 0; }
   /* 细节面板（Tester / Reviewer 明细表） */
   .detail-note { font-size: 11.5px; color: var(--muted); margin: 4px 0 6px; line-height: 1.55; }
   .case-table { width: 100%; border-collapse: collapse; font-size: 11.5px; }
@@ -401,11 +356,7 @@ PAGE_HTML = r"""<!DOCTYPE html>
   .composer-btns { display: flex; align-items: center; gap: 8px; }
   .composer-note { margin-top: 9px; font-size: 11.2px; color: var(--dim); position: relative; }
 
-  /* ---------------- session bar / empty ---------------- */
-  .session-bar { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap;
-                 padding: 12px 16px; margin-top: 16px; }
-  .session-left, .session-right { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
-  #session-select { min-width: 260px; max-width: 540px; flex: 1; }
+  /* ---------------- empty / intro ---------------- */
   .check-label { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; color: var(--muted); cursor: pointer; }
   .check-label input { accent-color: #4f6ef7; }
   .empty-wrap { margin-top: 26px; }
@@ -663,22 +614,18 @@ PAGE_HTML = r"""<!DOCTYPE html>
           <path d="M18.5 15.5l.8 2 2 .8-2 .8-.8 2-.8-2-2-.8 2-.8.8-2z" opacity=".8"/>
         </svg>
       </span>
-      <span class="brand-text"><b>ADQUEST</b><small>DevAgent · 研发智能体</small></span>
+      <span class="brand-text"><b>数据梦工厂</b><small>DevAgent · 研发智能体</small></span>
     </a>
-    <div class="side-flow-head">
-      <div class="side-label">AGENT 工作流 · 动态流程图</div>
-      <span class="side-flow-now" id="side-flow-now">未开始</span>
+    <div class="side-sessions-head">
+      <div class="side-label">会话管理 · SESSIONS</div>
+      <button id="btn-new" class="btn primary sm">＋ 新需求</button>
     </div>
-    <div class="flow-meta">
-      <div class="flow-bar"><i id="side-flow-bar"></i></div>
-      <div class="flow-legend">
-        <span><i class="lg-done"></i>已完成</span>
-        <span><i class="lg-active"></i>进行中</span>
-        <span><i class="lg-human"></i>人工卡点</span>
-        <span><i class="lg-loop"></i>打回回环</span>
-      </div>
+    <label class="check-label side-arch"><input type="checkbox" id="show-archived"> 显示已归档</label>
+    <div class="side-sessions" id="side-sessions" aria-label="会话列表"></div>
+    <div class="side-sessions-foot">
+      <button id="btn-archive" class="btn ghost sm" disabled>归档</button>
+      <button id="btn-delete" class="btn danger sm" disabled>删除</button>
     </div>
-    <div class="side-flow flow-canvas" id="side-flow" aria-label="Agent 工作流实时流程图"></div>
   </aside>
   <div class="main">
     <header class="topbar">
@@ -747,19 +694,6 @@ PAGE_HTML = r"""<!DOCTYPE html>
           <div class="composer-note">默认以「数据研发工程师」身份提交，拥有全流程权限。命中已注册需求（相似度 &gt; 90%）且目标表已上线 → 优先推荐已有表并直接给出查询 SQL；未命中按「新需求起草」：生成档 LLM 起草新 DDL + 校验器严格预演 + 人工审批冻结兜底。</div>
         </div>
 
-        <div class="session-bar card">
-          <div class="session-left">
-            <span class="section-kicker">会话记录</span>
-            <select id="session-select"></select>
-            <button id="btn-open" class="btn sm">打开</button>
-            <label class="check-label"><input type="checkbox" id="show-archived"> 显示已归档</label>
-          </div>
-          <div class="session-right">
-            <button id="btn-new" class="btn ghost sm">＋ 新需求</button>
-            <button id="btn-archive" class="btn ghost sm" disabled>归档</button>
-            <button id="btn-delete" class="btn danger sm" disabled>删除</button>
-          </div>
-        </div>
 
         <div id="bench-empty" class="empty-wrap">
           <div class="empty-intro">
@@ -908,6 +842,93 @@ function esc(s) {
 function pct(x) { return (x == null) ? '—' : (Number(x) * 100).toFixed(1) + '%'; }
 function fmtTime(s) { return s ? String(s).replace('T', ' ').slice(0, 19) : '—'; }
 
+/* 左侧会话管理：列表渲染（点条目打开；当前会话高亮；归档项可勾选显示） */
+function renderSideSessions() {
+  const box = $('side-sessions');
+  if (!box) return;
+  const rows = (B.sessions || []).filter(r => B.includeArchived || !r.archived);
+  if (!rows.length) {
+    box.innerHTML = '<div class="side-empty">暂无会话<br>输入需求点「开始会话」，或点上方「＋ 新需求」</div>';
+    return;
+  }
+  box.innerHTML = rows.map(r => {
+    const active = r.id === B.sid;
+    const text = String(r.text || '（无需求原文）');
+    const shortText = text.length > 46 ? text.slice(0, 46) + '…' : text;
+    return '<button type="button" class="sess-item' + (active ? ' active' : '') + (r.archived ? ' archived' : '') +
+      '" data-sid="' + esc(r.id) + '" title="' + esc(r.id + ' · ' + text) + '">' +
+      '<span class="sess-top"><span class="sess-id">' + esc(String(r.id).slice(-11)) + '</span>' +
+      (r.archived ? '<span class="pill">已归档</span>' : '') +
+      '<span class="sess-stage">' + esc(STAGE_LABEL[r.stage] || r.stage || '—') + '</span></span>' +
+      '<span class="sess-text">' + esc(shortText) + '</span>' +
+      '<span class="sess-meta">' + esc(r.task_id || '—') +
+      (r.updated_at ? ' · ' + esc(fmtTime(r.updated_at).slice(5, 16)) : '') + '</span></button>';
+  }).join('');
+}
+
+function fmtSql(sql) {
+  const raw = String(sql == null ? '' : sql).trim();
+  if (!raw) return '';
+  // 字符串字面量先遮蔽（占位符只含安全字符），避免折叠空白/切语句时破坏字面量
+  const lits = [];
+  const masked = raw.replace(/'(?:[^']|'')*'/g, m => { lits.push(m); return '\u0001' + (lits.length - 1) + '\u0001'; });
+  // 按顶层分号拆语句（括号内分号不拆）
+  const stmts = [];
+  let cur = '', depth = 0;
+  for (let i = 0; i < masked.length; i++) {
+    const ch = masked[i];
+    if (ch === '(') depth += 1;
+    else if (ch === ')') depth = Math.max(0, depth - 1);
+    if (ch === ';' && depth === 0) { if (cur.trim()) stmts.push(cur.trim()); cur = ''; continue; }
+    cur += ch;
+  }
+  if (cur.trim()) stmts.push(cur.trim());
+
+  const splitTop = (s, baseDepth) => {
+    const parts = []; let d = baseDepth, buf = '';
+    for (let i = 0; i < s.length; i++) {
+      const ch = s[i];
+      if (ch === '(') d += 1;
+      else if (ch === ')') d -= 1;
+      if (ch === ',' && d === baseDepth) { parts.push(buf.trim()); buf = ''; continue; }
+      buf += ch;
+    }
+    if (buf.trim()) parts.push(buf.trim());
+    return parts;
+  };
+
+  const fmtStmt = (st) => {
+    let t = st.replace(/\s+/g, ' ').trim();
+    // CREATE TABLE：列清单逐行展开
+    const ct = t.match(/^(CREATE\s+TABLE(?:\s+IF\s+NOT\s+EXISTS)?\s+\S+)\s*\((.*)\)\s*$/i);
+    if (ct) {
+      const parts = splitTop(ct[2], 0);
+      return ct[1].replace(/\s+/g, ' ') + ' (\n  ' + parts.join(',\n  ') + '\n)';
+    }
+    // 主要子句前换行（复合词在前；ON 不拆，留在 JOIN 行）
+    t = t.replace(/\s+(INSERT\s+INTO|SELECT|FROM|WHERE|GROUP\s+BY|ORDER\s+BY|HAVING|LIMIT|UNION\s+ALL|LEFT\s+(?:OUTER\s+)?JOIN|RIGHT\s+(?:OUTER\s+)?JOIN|INNER\s+JOIN|FULL\s+(?:OUTER\s+)?JOIN|JOIN|VALUES)\b/gi,
+      (m, k) => '\n' + k.toUpperCase().replace(/\s+/g, ' '));
+    let lines = t.split('\n').map(x => x.trim()).filter(Boolean);
+    // SELECT 列表：顶层逗号处逐字段换行
+    lines = lines.map(ln => {
+      const m = ln.match(/^SELECT\s+(.*)$/i);
+      if (!m) return ln;
+      const rest = m[1].trim();
+      if (!rest) return 'SELECT';
+      const isDistinct = /^DISTINCT\b/i.test(rest);
+      const body = isDistinct ? rest.replace(/^DISTINCT\s*/i, '') : rest;
+      const parts = splitTop(body, 0);
+      if (parts.length <= 1) return (isDistinct ? 'SELECT DISTINCT ' : 'SELECT ') + body;
+      return (isDistinct ? 'SELECT DISTINCT\n  ' : 'SELECT\n  ') + parts.join(',\n  ');
+    });
+    return lines.join('\n');
+  };
+  let out = stmts.map(fmtStmt).join(';\n\n') + (stmts.length ? ';' : '');
+  out = out.replace(/\u0001(\d+)\u0001/g, (m, i) => (lits[Number(i)] != null ? lits[Number(i)] : m));
+  return out;
+}
+
+
 async function api(path, body, method) {
   const opt = { headers: {} };
   if (body !== undefined) {
@@ -967,15 +988,12 @@ function busyOn(msg) {
     toast(msg, false, true);   // 固定悬浮提示：LLM 起草 / 长步骤期间按钮附近也能看到进度
   }
   document.body.classList.add('is-busy');
-  const now = $('side-flow-now');
-  if (now) { now.textContent = '执行中…'; now.classList.add('live'); }
 }
 function busyOff() {
   B.busy = false;
   $('top-progress').classList.remove('on');
   $('top-progress').style.width = '';
   document.body.classList.remove('is-busy');
-  renderSideFlow(B.session);
 }
 
 function setTab(tab) {
@@ -1024,22 +1042,7 @@ function syncSessionButtons() {
 async function refreshSessions(selectSid) {
   const j = await api('/api/console/sessions?include_archived=1&limit=100');
   B.sessions = j.sessions || [];
-  const rows = B.sessions.filter(r => B.includeArchived || !r.archived);
-  const sel = $('session-select');
-  if (!rows.length) {
-    sel.innerHTML = '<option value="">（暂无会话）</option>';
-  } else {
-    const opts = rows.map(r => '<option value="' + esc(r.id) + '">' + esc(r.id) + ' · ' +
-      esc(r.task_id || '—') + ' · ' + esc(STAGE_LABEL[r.stage] || r.stage) +
-      (r.archived ? ' · 已归档' : '') + ' · ' + esc(String(r.text || '').slice(0, 16)) + '</option>').join('');
-    sel.innerHTML = opts;
-    const want = selectSid || B.sid;
-    if (want && rows.some(r => r.id === want)) sel.value = want;
-    else {
-      sel.insertAdjacentHTML('afterbegin', '<option value="">选择会话打开…</option>');
-      sel.value = '';
-    }
-  }
+  renderSideSessions();
   syncSessionButtons();
 }
 
@@ -1051,8 +1054,9 @@ async function openSession(sid) {
     B.session = j.session;
     try { localStorage.setItem('devagent_console_sid', B.sid); } catch (e) {}
     document.body.classList.remove('show-composer');
+    renderSideSessions();   // 先同步点亮左侧当前会话，不等列表刷新
     renderBench();
-    refreshSessions(B.sid);
+    await refreshSessions(B.sid);
   } catch (e) { flash('打开会话失败：' + e.message, true); }
 }
 
@@ -1185,241 +1189,6 @@ function renderFlow(s) {
     '<b>' + esc(n[1]) + '</b><span>' + esc(n[2]) + '</span></div>').join('');
 }
 
-/* 左侧竖向 Agent 工作流（实时显示当前节点） */
-function sideFlowModel(s) {
-  const nodes = [
-    { k: 'req', no: '01', name: '需求受理', hint: '业务原文 · 数据研发工程师' },
-    { k: 'router', no: '02', name: 'Router 分诊', hint: '六类意图 · 不产 SQL' },
-    { k: 'analyst', no: '03', name: 'Analyst 起草 DDL', hint: '注册任务 / LLM 新需求' },
-    { k: 'h1', no: 'H1', name: '审批① DDL 冻结', hint: '确认 · 重起草 · 驳回', human: true },
-    { k: 'dev', no: '04', name: 'Developer 生成', hint: '加工口径（LOAD SQL）· 沙箱建表' },
-    { k: 'tester', no: '05', name: 'Tester 验证', hint: '独立沙箱 · 全量用例' },
-    { k: 'reviewer', no: '06', name: 'Reviewer 审阅', hint: '七类确定性规则' },
-    { k: 'h2', no: 'H2', name: '审批② 打回决策', hint: '仅打回时触发', human: true },
-    { k: 'h3', no: 'H3', name: '审批③ 终审放行', hint: '放行才交付', human: true },
-    { k: 'deliver', no: '07', name: '交付完成', hint: '产物落盘 · 可追溯' },
-  ];
-  const keys = nodes.map(n => n.k);
-  const idx = k => keys.indexOf(k);
-  const st = {}, sub = {};
-  keys.forEach(k => { st[k] = 'pending'; });
-  if (!s) return { nodes, st, sub, now: '未开始', live: false };
-
-  const stage = s.stage || '';
-  const text = String(((s.input || {}).text) || '').trim();
-  if (text) sub.req = text.length > 22 ? text.slice(0, 22) + '…' : text;
-  const r = s.router || {};
-  const rec = s.recommendation || null, recm = rec && rec.recommended;
-  const ds = s.draft_source || null;
-  const spec = s.spec;
-  const att = currentAttempt(s);
-  const art = s.artifacts || {};
-  const rep = art.tester_report, vd = art.verdict;
-  const devSub = (att && att.rows != null)
-    ? ('沙箱建表 ' + att.rows + ' 行' + (att.edited ? ' · 人工修改' : ''))
-    : '加工口径 · 沙箱建表';
-  const testSub = rep ? ((rep.verdict === 'pass' ? 'pass ' : 'fail ') +
-    ((rep.summary || {}).passed || 0) + '/' + ((rep.summary || {}).total || 0) + ' 用例') : '独立沙箱 · 全量用例';
-  const revSub = vd ? ((vd.verdict === 'pass' ? 'pass ' : 'reject ') + '规则 ' +
-    ((vd.summary || {}).rules_passed || 0) + '/' + ((vd.summary || {}).rules_total || 0)) : '七类确定性规则';
-
-  st.req = 'done';
-  if (stage === 'new') {
-    st.router = 'active'; sub.router = '待执行分诊';
-  } else if (stage === 'exit') {
-    st.router = 'done'; sub.router = '出口 · ' + (r.route || '—');
-    keys.slice(2).forEach(k => { st[k] = 'skip'; });
-  } else {
-    st.router = 'done';
-    sub.router = 'route=' + (r.route || 'develop') + (r.task_id ? ' · ' + r.task_id : (spec ? '' : ' · 未命中'));
-    if (stage === 'routed_develop') {
-      st.analyst = 'active';
-      sub.analyst = recm ? ('推荐已有表 ' + recm.table)
-        : (rec && rec.hit ? ('命中 ' + rec.task_id + ' · 表未上线') : '未命中 · 可 LLM 起草');
-    }
-    if (spec) {
-      st.analyst = 'done';
-      sub.analyst = (ds && ds.kind === 'llm_new')
-        ? ('新需求 LLM · ' + (spec.task_id || '') + (ds.attempts > 1 ? ' · 第 ' + ds.attempts + ' 次通过' : ''))
-        : ((ds && ds.via_recommend ? '推荐采用 · ' : '') + (spec.task_id || ''));
-    }
-    const ap = s.approval || null;
-    const frozen = ap ? ('已冻结 · ' + (ap.confirmed_by || '—')) : '已冻结';
-    if (stage === 'spec_draft') { st.h1 = 'active'; sub.h1 = '待确认冻结 / 可重起草'; }
-    if (stage === 'spec_rejected') {
-      st.h1 = 'error'; sub.h1 = '审批① 已驳回';
-      keys.slice(idx('h1') + 1).forEach(k => { st[k] = 'skip'; });
-    }
-    if (stage === 'await_developer') { st.h1 = 'done'; sub.h1 = frozen; st.dev = 'active'; }
-    if (stage === 'await_developer_confirm') {
-      st.h1 = 'done'; sub.h1 = frozen; st.dev = 'active';
-      sub.dev = '产物待确认 · 可手工改 DDL / SQL';
-    }
-    if (stage === 'await_tester') {
-      st.h1 = 'done'; sub.h1 = frozen; st.dev = 'done'; sub.dev = devSub; st.tester = 'active';
-    }
-    if (stage === 'await_tester_confirm') {
-      st.h1 = 'done'; sub.h1 = frozen; st.dev = 'done'; sub.dev = devSub;
-      st.tester = 'active'; sub.tester = '待确认测试结果 · ' + testSub;
-    }
-    if (stage === 'await_reviewer') {
-      st.h1 = 'done'; sub.h1 = frozen; st.dev = 'done'; sub.dev = devSub;
-      st.tester = 'done'; sub.tester = testSub; st.reviewer = 'active';
-    }
-    if (stage === 'await_reviewer_confirm') {
-      st.h1 = 'done'; sub.h1 = frozen; st.dev = 'done'; sub.dev = devSub;
-      st.tester = 'done'; sub.tester = testSub; st.reviewer = 'active';
-      sub.reviewer = '待确认审阅结果 · ' + revSub;
-    }
-    if (stage === 'await_final_approval') {
-      st.h1 = 'done'; sub.h1 = frozen; st.dev = 'done'; sub.dev = devSub;
-      st.tester = 'done'; sub.tester = testSub; st.reviewer = 'done'; sub.reviewer = revSub;
-      st.h2 = 'skip'; sub.h2 = '未触发（Reviewer 已放行）';
-      st.h3 = 'active'; sub.h3 = '待终审放行';
-    }
-    if (stage === 'done') {
-      const f = s.final || {};
-      st.h1 = 'done'; sub.h1 = frozen; st.dev = 'done'; sub.dev = devSub;
-      st.tester = 'done'; sub.tester = testSub; st.reviewer = 'done'; sub.reviewer = revSub;
-      st.h2 = 'skip'; sub.h2 = '未触发（Reviewer 已放行）';
-      st.h3 = 'done';
-      const pub = f.published || {};
-      sub.h3 = pub.published ? ('已放行 · 已上线 adadm.' + (pub.table || '') + '（' + (pub.rows || 0) + ' 行）')
-        : (pub.already_online ? ('已放行 · adadm.' + (pub.table || '') + ' 已上线')
-          : ('已放行 · ' + (f.approved_by || '—')));
-      st.deliver = 'done';
-      sub.deliver = '产物落盘 · 尝试 ' + (f.attempts_used == null ? '—' : f.attempts_used) +
-        ' 次 · 修复 ' + (f.repairs_used == null ? 0 : f.repairs_used) + ' 次';
-    }
-    if (stage === 'await_repair_decision' || stage === 'human_required') {
-      st.h1 = 'done'; sub.h1 = frozen;
-      const attempts = s.attempts || [];
-      const last = attempts[attempts.length - 1] || {};
-      if (last.developer === 'error') {
-        st.dev = 'error'; sub.dev = 'Developer 失败';
-        st.tester = 'skip'; st.reviewer = 'skip';
-      } else {
-        st.dev = 'done'; sub.dev = devSub;
-        st.tester = 'done'; sub.tester = testSub;
-        st.reviewer = 'error'; sub.reviewer = vd
-          ? ((vd.verdict || 'reject') + ' · 规则 ' + ((vd.summary || {}).rules_passed || 0) +
-             '/' + ((vd.summary || {}).rules_total || 0))
-          : 'reject';
-      }
-      if (stage === 'await_repair_decision') {
-        st.h2 = 'active'; sub.h2 = 'Reviewer 打回 · 已用修复 ' + (s.attempt || 0) + '/' + (s.max_repairs || 0);
-      } else {
-        st.h2 = 'error'; sub.h2 = '转人工处理';
-      }
-      st.h3 = 'skip'; st.deliver = 'skip';
-    }
-  }
-
-  // 活跃 / 失败节点之前仍为 pending 的节点统一视为已完成
-  const anchor = keys.find(k => st[k] === 'active' || st[k] === 'error');
-  if (anchor) {
-    const cur = idx(anchor);
-    keys.forEach((k, i) => { if (i < cur && st[k] === 'pending') st[k] = 'done'; });
-  }
-  const activeKey = keys.find(k => st[k] === 'active');
-  let now = '未开始', live = false;
-  if (stage === 'done') now = '已交付';
-  else if (stage === 'exit') now = '出口 · ' + (r.route || '');
-  else if (stage === 'spec_rejected') now = '已驳回';
-  else if (stage === 'human_required') now = '转人工';
-  else if (activeKey) { now = (idx(activeKey) + 1) + ' / ' + keys.length; live = true; }
-  return { nodes, st, sub, now, live };
-}
-
-function svgTrunc(s, n) {
-  s = String(s == null ? '' : s);
-  return s.length > n ? s.slice(0, n - 1) + '…' : s;
-}
-
-function renderSideFlow(s) {
-  const box = $('side-flow');
-  if (!box) return;
-  const m = sideFlowModel(s);
-  const stateLabel = { done: '完成', active: '进行中', error: '未通过', pending: '待执行', skip: '跳过' };
-  const byKey = {};
-  m.nodes.forEach(n => { byKey[n.k] = n; });
-  const stateOf = k => m.st[k] || 'pending';
-  const CARD_W = 196, CARD_H = 50, GAP = 16, TOP = 10, STEP = CARD_H + GAP, W = 300;
-  const mainKeys = ['req', 'router', 'analyst', 'h1', 'dev', 'tester', 'reviewer', 'h3', 'deliver'];
-  const pos = {};
-  mainKeys.forEach((k, i) => { pos[k] = { x: 4, y: TOP + i * STEP, w: CARD_W, h: CARD_H }; });
-  const rev = pos.reviewer, dev = pos.dev;
-  pos.h2 = { x: 208, y: rev.y + 3, w: 88, h: 44 };
-  const h2p = pos.h2;
-  const H = TOP + mainKeys.length * STEP + 4;
-
-  // ---- 连线（主链 + 审批② 打回回环）----
-  let links = '';
-  for (let i = 0; i < mainKeys.length - 1; i++) {
-    const a = pos[mainKeys[i]], b = pos[mainKeys[i + 1]];
-    const ax = a.x + a.w / 2, ay = a.y + a.h, bx = b.x + b.w / 2, by = b.y;
-    const sa = stateOf(mainKeys[i]), sb = stateOf(mainKeys[i + 1]);
-    let cls = 'pending';
-    if (sa === 'done' && (sb === 'done' || sb === 'pending' || sb === 'skip')) cls = 'done';
-    if (sb === 'active' || sb === 'error') cls = 'active';
-    if (sa === 'skip' || sb === 'skip') cls = 'skip';
-    links += '<path class="ff-link ' + cls + '" d="M ' + ax + ' ' + ay +
-      ' C ' + ax + ' ' + (ay + 10) + ', ' + bx + ' ' + (by - 10) + ', ' + bx + ' ' + by + '"/>';
-  }
-  const hs = stateOf('h2');
-  const hy = h2p.y + h2p.h / 2;
-  const branchCls = (hs === 'active' || hs === 'error') ? 'active' : (hs === 'skip' ? 'skip' : '');
-  links += '<path class="ff-link ' + branchCls + '" d="M ' + (rev.x + rev.w) + ' ' + (rev.y + rev.h / 2) +
-    ' C ' + (rev.x + rev.w + 8) + ' ' + (rev.y + rev.h / 2) + ', ' + (h2p.x - 8) + ' ' + hy + ', ' + h2p.x + ' ' + hy + '"/>';
-  const loopLive = (hs === 'active' || hs === 'error' || stateOf('reviewer') === 'error');
-  const loopPath = 'M ' + (h2p.x + h2p.w / 2 - 14) + ' ' + (h2p.y + h2p.h) +
-    ' C ' + 294 + ' ' + (h2p.y + h2p.h + 22) + ', ' + 294 + ' ' + (dev.y + dev.h / 2) + ', ' + (dev.x + dev.w) + ' ' + (dev.y + dev.h / 2);
-  links += '<path class="ff-loop' + (loopLive ? ' live' : '') + '" d="' + loopPath + '" marker-end="url(#arrowAmber)"/>';
-
-  // ---- 节点 ----
-  function nodeSvg(k, p, compact) {
-    const n = byKey[k] || { k: k, no: '', name: k, hint: '', human: false };
-    const st = stateOf(k);
-    const no = st === 'done' ? '✓' : (st === 'error' ? '!' : n.no);
-    const subRaw = m.sub[k] || n.hint || '';
-    const cx = compact ? 18 : 24, cy = compact ? 22 : 25, r = compact ? 10.5 : 12, tx = compact ? 33 : 44;
-    const nameRaw = compact ? String(n.name).replace(/^审批②\s*/, '') : n.name;
-    const name = svgTrunc(nameRaw, compact ? 5 : 13);
-    const sub = svgTrunc(subRaw, compact ? 7 : 15);
-    return '<g class="sf-node flow-node ' + st + (n.human ? ' human' : '') + (compact ? ' compact' : '') +
-      (st === 'active' ? ' is-live' : '') + '" data-k="' + k + '" data-state="' + st +
-      '" transform="translate(' + p.x + ',' + p.y + ')">' +
-      '<title>' + esc(n.name + ' · ' + (stateLabel[st] || st) + ' · ' + subRaw) + '</title>' +
-      '<rect class="ff-card" x="0" y="0" width="' + p.w + '" height="' + p.h + '" rx="' + (compact ? 12 : 13) + '"/>' +
-      (st === 'active' ? '<circle class="ff-pulse" cx="' + cx + '" cy="' + cy + '" r="' + (r + 3) + '"/>' : '') +
-      '<circle class="ff-dot" cx="' + cx + '" cy="' + cy + '" r="' + r + '"/>' +
-      '<text class="ff-no" x="' + cx + '" y="' + (cy + 3) + '" text-anchor="middle">' + esc(no) + '</text>' +
-      '<text class="ff-name" x="' + tx + '" y="' + (compact ? 20 : 21) + '">' + esc(name) + '</text>' +
-      '<text class="ff-sub" x="' + tx + '" y="' + (compact ? 33 : 37) + '">' + esc(sub) + '</text></g>';
-  }
-  let nodesSvg = mainKeys.map(k => nodeSvg(k, pos[k], false)).join('');
-  nodesSvg += nodeSvg('h2', h2p, true);
-
-  box.innerHTML = '<svg viewBox="0 0 ' + W + ' ' + H + '" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Agent 工作流动态流程图">' +
-    '<defs>' +
-    '<linearGradient id="flowGrad" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#4f6ef7"/><stop offset=".55" stop-color="#7c5cff"/><stop offset="1" stop-color="#0ea5b7"/></linearGradient>' +
-    '<linearGradient id="flowAmber" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#f59e0b"/><stop offset="1" stop-color="#d97706"/></linearGradient>' +
-    '<marker id="arrowAmber" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="5" markerHeight="5" orient="auto-start-reverse">' +
-    '<path d="M 0 1 L 9 5 L 0 9 z" fill="#d97706" opacity=".82"/></marker>' +
-    '</defs>' +
-    '<g class="ff-links">' + links + '</g>' + nodesSvg + '</svg>';
-
-  const doneCount = m.nodes.filter(n => stateOf(n.k) === 'done').length;
-  const pct = s ? Math.max(4, Math.round(doneCount / m.nodes.length * 100)) : 0;
-  const bar = $('side-flow-bar');
-  if (bar) bar.style.width = pct + '%';
-  const now = $('side-flow-now');
-  if (now) {
-    now.textContent = m.now;
-    now.classList.toggle('live', !!m.live);
-  }
-}
-
 function approverVal() {
   // 身份固定为数据研发工程师（全流程权限），审批处不再逐次填写姓名
   return '数据研发工程师';
@@ -1470,6 +1239,10 @@ function terminalPanel(s) {
       '<span>修复次数：' + esc(f.repairs_used) + '</span>' +
       '<span>冻结 spec sha：' + esc(String(f.spec_sha256 || '').slice(0, 12)) + '…</span>' +
       pubTxt + '</div>' +
+      ((!pub.published && !pub.already_online && pub.error)
+        ? '<div class="toolbar" style="margin-top:8px"><button class="btn sm" id="btn-republish">🔄 重试发布上线</button>' +
+          '<span class="muted" style="font-size:11px">按冻结产物重放建表 DDL + 加工口径（幂等；等价于重新点一次上线）</span></div>'
+        : '') +
       '<div class="muted">产物目录：' + esc((s.files || {}).session_dir || '') + '</div></div>';
   }
   if (s.stage === 'exit') {
@@ -1538,7 +1311,7 @@ function renderDdlPreview(pv, opts) {
   const sd = pv.source_ddl || [];
   src.innerHTML = sd.length
     ? '<details style="margin-top:7px"><summary>查看源表结构 DDL（HiveSQL · ' + sd.length + ' 张：' + sd.map(x => esc(x.table)).join(' / ') + '）</summary>' +
-      sd.map(x => '<pre>' + esc(x.ddl) + '</pre>').join('') + '</details>'
+      sd.map(x => '<pre>' + esc(fmtSql(x.ddl)) + '</pre>').join('') + '</details>'
     : '';
 }
 
@@ -1697,7 +1470,7 @@ function renderApproval(s) {
       '<div id="spec-src-ddl"></div></div>' +
       '<div class="toolbar" style="margin-top:8px">' +
       '<input type="text" id="spec-instruction" placeholder="用自然语言让 Analyst 改草案：输出列加上 ltv_total / 把 ltv_total 加到输出列 / 指标去掉 ad_expo_cnt / 验收加一条：…（多条用分号隔开）">' +
-      '<button class="btn primary" id="btn-redraft">🔄 让 Analyst 重起草</button>' +
+      '<button class="btn" id="btn-redraft">🔄 让 Analyst 重起草</button>' +
       '</div>' +
       '<div class="rchips"><span class="muted" style="font-size:11px">快捷指令：</span>' +
       '<button type="button" class="rchip" data-ins="输出列加上 ltv_total">输出列加上 ltv_total</button>' +
@@ -1852,9 +1625,9 @@ function renderApproval(s) {
       '<div class="muted">Developer 已生成建表 DDL 与加工口径（LOAD SQL）并通过静态校验。请核对 SQL 是否正确：可直接在下方手工修改建表 DDL 或 LOAD SQL，点确认时服务端会重新做静态校验（命名 / 方言 / R1–R19 / 写 dev schema / 窗口过滤等），通过后才进入 ④ Tester。</div>' +
       (cur.edited ? '<div class="muted" style="margin-top:6px"><span class="pill warn">已人工修改</span> 修改人 ' + esc(cur.edited_by || '—') + '</div>' : '') +
       '<div class="artifact-edit"><label>建表 DDL（沙箱执行口径 · dev schema · 可手工修改）</label>' +
-      '<textarea id="dev-ddl" rows="12" spellcheck="false">' + esc(art.ddl_sql || '') + '</textarea></div>' +
+      '<textarea id="dev-ddl" rows="12" spellcheck="false">' + esc(fmtSql(art.ddl_sql || '')) + '</textarea></div>' +
       '<div class="artifact-edit"><label>加工口径（LOAD SQL · 可手工修改）</label>' +
-      '<textarea id="dev-load" rows="14" spellcheck="false">' + esc(art.load_sql || '') + '</textarea></div>' +
+      '<textarea id="dev-load" rows="14" spellcheck="false">' + esc(fmtSql(art.load_sql || '')) + '</textarea></div>' +
       '<div class="muted" style="font-size:11px">回刷窗口 ' + esc(win.start || '—') + ' ~ ' + esc(win.end || '—') +
       ' · 沙箱建表 ' + esc(cur.rows == null ? '—' : cur.rows) + ' 行</div>' +
       '<div class="toolbar" style="margin-top:10px"><button class="btn ok" id="btn-confirm-dev">✅ 确认产物 → 进入 ④ Tester</button>' +
@@ -1933,6 +1706,8 @@ function renderApproval(s) {
     return;
   }
   el.innerHTML = terminalPanel(s);
+  const rp = $('btn-republish');
+  if (rp) rp.addEventListener('click', () => doAction('republish', {}, '正在重新发布上线…', rp));
 }
 
 function currentAttempt(s) {
@@ -2023,7 +1798,7 @@ function testerReportInner(rep) {
   if (sqlCases.length) {
     html += '<details style="margin-top:8px"><summary>展开每条用例执行的 SQL / 原始期望与实际（' + sqlCases.length + ' 条）</summary>' +
       sqlCases.map(c => '<div class="muted" style="margin-top:6px"><b>' + esc(c.id) + '</b> · ' + esc(c.name || '') + '</div>' +
-        '<pre>' + esc((c.sql || []).join(';\n') + ';') + '</pre>' +
+        '<pre>' + esc(fmtSql((c.sql || []).join(';\n') + ';')) + '</pre>' +
         '<div class="muted" style="font-size:10.5px">期望：' + esc(brief(c.expected, 400)) +
         ' ｜ 实际：' + esc(brief(c.actual, 400)) + '</div>').join('') + '</details>';
   }
@@ -2129,19 +1904,26 @@ function renderCards(s) {
   if (art.ddl_sql && s.stage !== 'await_developer_confirm') {
     const win = (cur && cur.window) || {};
     const val = cur && cur.validation;
-    html += '<div class="card"><div class="card-head"><h3>③ Developer 产出 · 建表 DDL + 加工口径</h3>' +
+    const gen = (cur && cur.generation) || {};
+    const genTxt = gen.generated_by ? (gen.generated_by === 'llm'
+      ? ('LLM 生成（' + esc(gen.model || '—') + ' · 第 ' + esc(gen.attempts || 1) + ' 轮）')
+      : '确定性构建') : '';
+    html += '<div class="card"><div class="card-head"><h3>③ Developer 产出 · 加工口径（LOAD SQL）</h3>' +
       '<span class="pill ok">已生成并通过静态校验</span>' +
       (cur && cur.edited ? '<span class="pill warn">已人工修改（' + esc(cur.edited_by || '—') + '）</span>' : '') +
-      '<span class="muted">建表 DDL 已在审批① 冻结，本步重点看加工口径</span></div>' +
+      '<span class="muted">本步核心产物 = 加工口径（LOAD SQL）；建表 DDL 已在审批① 冻结</span></div>' +
       '<div class="kv">' +
       (cur && cur.rows != null ? '<span>沙箱建表：<b>' + esc(cur.rows) + ' 行</b></span>' : '') +
+      (genTxt ? '<span>生成方式：' + genTxt + '</span>' : '') +
       '<span>回刷窗口：' + esc(win.start || '—') + ' ~ ' + esc(win.end || '—') +
       (win.mode ? '（' + esc(win.mode) + '）' : '') + '</span>' +
       '<span>静态校验：' + (val && val.ok ? 'R1–R19 + 命名 + 方言 通过' : '—') + '</span></div>' +
       '<div class="detail-note">加工口径（LOAD SQL）：从源表按回刷窗口过滤、按粒度键聚合、派生列/窗口列/比率列加工后写入目标表的完整逻辑（与冻结 DDL 一致）。</div>' +
-      '<div class="muted"><b>加工口径（LOAD SQL）</b></div><pre>' + esc(art.load_sql) + '</pre>' +
+      '<div class="sql-block"><div class="sql-block-head"><b>加工口径（LOAD SQL）</b><span class="pill">核心产物</span>' +
+      '<span class="muted" style="font-size:11px">下方为格式化展示，文件原文见 attempts/aN/load.sql</span></div>' +
+      '<pre>' + esc(fmtSql(art.load_sql)) + '</pre></div>' +
       '<details style="margin-top:8px"><summary>建表 DDL（审批① 已冻结，点开查看沙箱实际执行的 DDL）</summary><pre>' +
-      esc(art.ddl_sql) + '</pre></details></div>';
+      esc(fmtSql(art.ddl_sql)) + '</pre></details></div>';
   }
   if (art.tester_report && ['await_tester_confirm', 'await_final_approval'].indexOf(s.stage) < 0) {
     const rep = art.tester_report, sum = rep.summary || {};
@@ -2196,7 +1978,6 @@ function renderBench() {
     $('bench-flow-hint').textContent = '';
     const bb0 = $('btn-back');
     if (bb0) bb0.style.display = 'none';
-    renderSideFlow(null);
     return;
   }
   empty.style.display = 'none';
@@ -2216,7 +1997,6 @@ function renderBench() {
     bb.textContent = bt ? ('← 返回上一步 · ' + (STAGE_LABEL[bt] || bt)) : '← 返回上一步';
     bb.title = bt ? ('返回上一步到：' + (STAGE_LABEL[bt] || bt) + '（清掉当前及下游产物，保留上游 DDL）') : '';
   }
-  renderSideFlow(s);
   renderFlow(s);
   renderApproval(s);
   renderCards(s);
@@ -2324,8 +2104,8 @@ async function openDetail(tid) {
       (r.first_pass ? '一次通过' : (r.passed ? '通过' : '未过')) + '</span>').join(' ') + '</div>';
   }
   if (d.kind === 'sql_build' && ml.ddl_sql) {
-    left += '<div class="muted" style="margin-top:8px">DDL</div><pre>' + esc(ml.ddl_sql) + '</pre>' +
-            '<div class="muted">LOAD SQL</div><pre>' + esc(ml.load_sql) + '</pre>';
+    left += '<div class="muted" style="margin-top:8px">DDL</div><pre>' + esc(fmtSql(ml.ddl_sql)) + '</pre>' +
+            '<div class="muted">LOAD SQL</div><pre>' + esc(fmtSql(ml.load_sql)) + '</pre>';
     const rep = ml.tester_report || {};
     const sum = rep.summary || {};
     const ver = ml.verdict || {};
@@ -2397,7 +2177,10 @@ $('req-text').addEventListener('keydown', (e) => {
   startSession();
 });
 $('toast').addEventListener('click', () => { $('toast').style.display = 'none'; });
-$('btn-open').addEventListener('click', () => { const sid = $('session-select').value; if (sid) openSession(sid); });
+$('side-sessions').addEventListener('click', (e) => {
+  const it = e.target.closest ? e.target.closest('.sess-item') : null;
+  if (it && it.dataset.sid) openSession(it.dataset.sid);
+});
 $('btn-new').addEventListener('click', () => {
   document.body.classList.toggle('show-composer');
   if (document.body.classList.contains('show-composer')) $('req-text').focus();
@@ -2409,13 +2192,6 @@ $('btn-back').addEventListener('click', () => {
   if (!bt) return;
   if (!confirm('返回上一步：' + (STAGE_LABEL[bt] || bt) + '？\n当前及下游产物会被清除（上游 DDL / 草稿保留）。')) return;
   doAction('back', {}, '正在返回上一步…', $('btn-back'));
-});
-$('side-flow').addEventListener('click', (e) => {
-  const g = e.target.closest ? e.target.closest('.sf-node.is-live') : null;
-  if (g) {
-    const ap = $('approval-panel');
-    if (ap) ap.scrollIntoView({ behavior: 'smooth', block: 'start' });
-  }
 });
 $('btn-delete').addEventListener('click', deleteCurrent);
 $('show-archived').addEventListener('change', (e) => {
@@ -2447,8 +2223,7 @@ $('run-btn').addEventListener('click', async () => {
     await refreshSessions();
     let last = null;
     try { last = localStorage.getItem('devagent_console_sid'); } catch (e) {}
-    const sel = $('session-select');
-    if (last && Array.from(sel.options).some(o => o.value === last)) await openSession(last);
+    if (last && (B.sessions || []).some(r => r.id === last)) await openSession(last);
   } catch (e) { flash('加载会话列表失败：' + e.message, true); }
   if (!B.session) renderBench();
   loadBoard();
