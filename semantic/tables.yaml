@@ -442,6 +442,24 @@ tables:
 #   两条都跑得通、都有理由，只有把连接图写下来才能机械判定。
 # 判定规则：右侧 ON 列覆盖某个 unique_key → N:1 安全；否则就是 1:N 扇出，必须拦。
 # ============================================================================
+
+  - name: mid_buy_convert_group_1d
+    cn: devagent 交付表（mid_buy_convert_group_1d）
+    layer: mid
+    expose: true
+    grain: group_id × dt
+    unique_keys: [[group_id, dt]]
+    refresh: devagent 交付上线（T+1，登记于自动语义层）
+    columns:
+      - {n: group_id, cn: 投放单元 ID, type: string}
+      - {n: dt, cn: 分区日期, type: string}
+      - {n: principle_id, cn: 委托人 ID, type: string}
+      - {n: ad_cost, cn: ad_cost, type: "decimal(18,2)"}
+      - {n: ad_expo_cnt, cn: ad_expo_cnt, type: bigint}
+      - {n: ad_clk_cnt, cn: ad_clk_cnt, type: bigint}
+      - {n: activate_cnt, cn: activate_cnt, type: bigint}
+      - {n: pay_cnt, cn: pay_cnt, type: bigint}
+      - {n: pay_amt, cn: pay_amt, type: "decimal(18,2)", exposure: restricted}
 joins:
   # ---- 明细 → 维表（维表主键唯一，安全）----
   - {left: mid_game_1d, right: dim_industry_df, on_cols: [[industry_id, industry_id]]}
@@ -450,6 +468,8 @@ joins:
   - {left: mid_buy_convert_1d, right: dim_group_df, on_cols: [[child_unit_id, group_id]], note: 子单元 → 单元}
   - {left: mid_buy_convert_1d, right: dim_ad_df, on_cols: [[ad_id, ad_id]]}
   - {left: mid_buy_convert_1d, right: dim_principle_df, on_cols: [[principle_id, principle_id]]}
+  - {left: mid_buy_convert_group_1d, right: dim_group_df, on_cols: [[group_id, group_id]]}
+  - {left: mid_buy_convert_group_1d, right: dim_principle_df, on_cols: [[principle_id, principle_id]]}
   - {left: mid_media_monetize_1d, right: dim_game_df, on_cols: [[game_id, game_id]]}
   - {left: mid_media_monetize_1d, right: dim_ad_pos_df, on_cols: [[ad_pos_id, ad_pos_id]]}
   - {left: mid_attrib_1d, right: dim_group_df, on_cols: [[group_id, group_id]]}

@@ -172,11 +172,11 @@ def main():
     print("=== 命名守卫 ===")
     print(f"库名 {SCHEMA}｜表名前缀 {'/'.join(sorted(LAYERS))}_")
     if errors:
-        print(f"\n❌ 失败 {len(errors)} 项：")
+        print(f"\n[FAIL] 失败 {len(errors)} 项：")
         for e in errors:
             print("  -", e)
         return 1
-    print("\n✅ 命名一致：DDL / Hive / 物理库 / 语义层 四处对齐，无旧前缀残留")
+    print("\n[OK] 命名一致：DDL / Hive / 物理库 / 语义层 四处对齐，无旧前缀残留")
     return 0
 
 

@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import sys
 import tempfile
@@ -264,6 +265,91 @@ def main() -> int:
         err2 = _expect_error(lambda: workflow.approve_spec(fid, spec=wrong, console_dir=cdir), "bad_request")
         chk("人工审批①：spec.task_id 与会话任务不一致 → 禁止冻结",
             err2 is not None and workflow.get_session(fid, console_dir=cdir)["stage"] == "spec_draft")
+
+        # ---------- 3d. 阶段 8.16：模板草案允许改 DDL（改表名 / 粒度 / 指标）→ 另建新表新任务 ----------
+        hs = workflow.create_session(entries["A1"]["raw"], console_dir=cdir)
+        hsid = hs["id"]
+        workflow.step_router(hsid, console_dir=cdir)
+        hs = workflow.step_analyst(hsid, new=True, console_dir=cdir)
+        hpv = hs.get("ddl_preview") or {}
+        chk("命中已有需求按模板起草：仍挂 A1（registry·from_new_request）且可进审批①",
+            hs["stage"] == "spec_draft" and hs["task_id"] == "A1"
+            and (hs.get("draft_source") or {}).get("kind") == "registry"
+            and (hs.get("draft_source") or {}).get("from_new_request") is True
+            and hpv.get("ok") is True)
+        hddl = (hpv.get("target_ddl") or "").replace(
+            "mid_buy_convert_group_1d", "mid_buy_convert_group_alt_1d")
+        hsyn = workflow.ddl_sync(hs["spec"], hddl)
+        chk("模板任务改 DDL 目标表名（不再报已注册任务不可改）→ 自动另建新任务号 N… + 新表 + 预览通过",
+            re.match(r"^N\d{6}_[a-z0-9]{4}$", hsyn["spec"]["task_id"] or "") is not None
+            and hsyn["spec"]["task_id"] != "A1"
+            and hsyn["spec"]["target"]["table"] == "mid_buy_convert_group_alt_1d"
+            and any("另建新任务 A1 →" in x for x in hsyn["changes"])
+            and (hsyn.get("preview") or {}).get("ok") is True
+            and hs["spec"]["target"]["table"] == "mid_buy_convert_group_1d"
+            and workflow.get_session(hsid, console_dir=cdir)["spec"]["task_id"] == "A1")
+        hs2 = workflow.approve_spec(hsid, spec=hsyn["spec"], confirmed_by="李一飞", console_dir=cdir)
+        hnew = hs2["task_id"]
+        h_pub = cdir / hsid
+        ht_txt = (h_pub / "tests" / hnew / "tests.yaml").read_text(encoding="utf-8")
+        chk("模板改表冻结为新任务 N…：会话 task_id 切到新任务、specs/<N>.json + manifest 写入、draft_source=derived",
+            hs2["stage"] == "await_developer" and hnew == hsyn["spec"]["task_id"]
+            and (hs2.get("draft_source") or {}).get("kind") == "derived"
+            and (hs2.get("draft_source") or {}).get("based_on_task_id") == "A1"
+            and (h_pub / "specs" / f"{hnew}.json").exists()
+            and hnew in json.loads((h_pub / "specs" / "manifest.json").read_text(encoding="utf-8"))["entries"]
+            and not (h_pub / "specs" / "A1.json").exists()
+            and any("基于任务模板另建新任务" in e.get("summary", "") for e in hs2["steps"]))
+        chk("模板改表后 Tester tests.yaml 按新冻结 spec 动态派生：用例表名=新表、旧用例/旧表未沿用",
+            "mid_buy_convert_group_alt_1d" in ht_txt
+            and "mid_buy_convert_group_1d" not in ht_txt.replace("mid_buy_convert_group_alt_1d", "")
+            and f"task_id: {hnew}" in ht_txt
+            and not (h_pub / "tests" / "A1" / "tests.yaml").exists())
+
+        # 改粒度（自然语言重起草）→ 另建新任务 + 改名新表 → 冻结后 tests.yaml 粒度键 / 表名 / 输出列全跟新 spec
+        gs0 = workflow.create_session(entries["A1"]["raw"], console_dir=cdir)
+        gsid = gs0["id"]
+        workflow.step_router(gsid, console_dir=cdir)
+        workflow.step_analyst(gsid, task_id="A1", console_dir=cdir)
+        gs = workflow.redraft_spec(gsid, instruction="粒度改为 group_id × principle_id × dt", console_dir=cdir)
+        chk("redraft「粒度改为 …」：target.grain 更新 + 自动另建新任务号（draft_source=derived）",
+            gs["spec"]["target"]["grain"] == "group_id × principle_id × dt"
+            and re.match(r"^N\d{6}_[a-z0-9]{4}$", gs["task_id"] or "") is not None
+            and gs["task_id"] != "A1"
+            and (gs.get("draft_source") or {}).get("kind") == "derived"
+            and (gs.get("draft_source") or {}).get("based_on_task_id") == "A1"
+            and "粒度 group_id × dt → group_id × principle_id × dt" in (gs["steps"][-1].get("changes") or []),
+            str((gs.get("draft_source"), gs["steps"][-1].get("changes")))[:220])
+        gpv = workflow.ddl_preview(gs["spec"])
+        gsyn = workflow.ddl_sync(gs["spec"], (gpv["target_ddl"] or "").replace(
+            "mid_buy_convert_group_1d", "mid_buy_convert_group_grain_1d"))
+        gs2 = workflow.approve_spec(gsid, spec=gsyn["spec"], confirmed_by="李一飞", console_dir=cdir)
+        gnew = gs2["task_id"]
+        gt_txt = (cdir / gsid / "tests" / gnew / "tests.yaml").read_text(encoding="utf-8")
+        chk("改粒度 + 改表名冻结后：Tester 用例动态更新（新表名 / 新粒度键 pk_unique / columns_present）",
+            gs2["stage"] == "await_developer" and gnew == gs["task_id"]
+            and "mid_buy_convert_group_grain_1d" in gt_txt
+            and "name: 主键（group_id, principle_id, dt）唯一" in gt_txt
+            and "name: 主键（group_id, principle_id, dt）无 NULL" in gt_txt
+            and "name: 规格要求的输出列齐全（粒度键 + output_columns）" in gt_txt
+            and gt_txt.count("- principle_id") >= 4,
+            gt_txt[:200])
+        # JSON 直接改粒度（不经过 redraft/ddl_sync）→ ddl-preview 按另建新任务试算通过，冻结时自动另建任务号
+        js = workflow.create_session(entries["A1"]["raw"], console_dir=cdir)
+        jsid = js["id"]
+        workflow.step_router(jsid, console_dir=cdir)
+        js = workflow.step_analyst(jsid, task_id="A1", console_dir=cdir)
+        jmod = json.loads(json.dumps(js["spec"]))
+        jmod["target"]["grain"] = "group_id × principle_id × dt"
+        jmod["target"]["table"] = "mid_buy_convert_group_json_1d"
+        jpv = workflow.ddl_preview(jmod)
+        js2 = workflow.approve_spec(jsid, spec=jmod, confirmed_by="李一飞", console_dir=cdir)
+        chk("审批① JSON 直接改表/粒度：ddl-preview 按另建新表试算通过（detached_preview），冻结自动分配新任务号 N…",
+            jpv.get("ok") is True and jpv.get("detached_preview") is True
+            and js2["stage"] == "await_developer" and js2["task_id"] != "A1"
+            and re.match(r"^N\d{6}_[a-z0-9]{4}$", js2["task_id"] or "") is not None
+            and js2["spec"]["target"]["grain"] == "group_id × principle_id × dt"
+            and js2["spec"]["target"]["table"] == "mid_buy_convert_group_json_1d")
 
         # 合法确认冻结（带确认人）：写 manifest + 生成 tests.yaml；Developer 才能读
         edited = json.loads(json.dumps(s["spec"]))
@@ -679,7 +765,13 @@ def main() -> int:
                 and "生成方式：" in html
                 and "renderSideSessions();" in html and "openSession(it.dataset.sid)" in html
                 and 'id="btn-republish"' in html and "重试发布上线" in html
-                and "doAction('republish'" in html and "正在重新发布上线…" in html)
+                and "doAction('republish'" in html and "正在重新发布上线…" in html
+                and 'id="spec-grain-edit"' in html and "表粒度" in html
+                and "另建新任务" in html and "按新 spec 动态生成" in html
+                and "-webkit-line-clamp: 2" in html and "padding: 8px 14px" in html
+                and "width: 244px; flex: 0 0 244px" in html
+                and 'sess-time' in html and 'sess-meta' not in html and 'class="sess-id"' not in html)
+
             chk("GET /（1.4.5）：推荐卡主操作区只留复制 SQL、LLM 起草按钮收进折叠且旧两张说明卡移除 / 执行确认后滚回执行链路顶部 scrollToExecHead",
                 html.index('id="btn-copy-sql-main"') < html.index('<details class="new-build"')
                 and html.index('<details class="new-build"') < html.index('id="btn-draft-new"')

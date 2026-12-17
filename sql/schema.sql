@@ -272,3 +272,15 @@ CREATE OR REPLACE TABLE adadm.adm_algo_feature_ds (
     feat_clk_7d     BIGINT,
     label_activate  INTEGER
 );
+
+CREATE OR REPLACE TABLE adadm.mid_buy_convert_group_1d (
+    group_id             VARCHAR,
+    dt                   VARCHAR,
+    principle_id         VARCHAR,
+    ad_cost              DECIMAL(18,2),
+    ad_expo_cnt          BIGINT,
+    ad_clk_cnt           BIGINT,
+    activate_cnt         BIGINT,
+    pay_cnt              BIGINT,
+    pay_amt              DECIMAL(18,2)
+);

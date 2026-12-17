@@ -1474,9 +1474,9 @@ def approve_spec(sid: str, *, spec: dict | None = None, confirmed_by: str = DEFA
         if not isinstance(candidate, dict):
             raise WorkflowError("缺少DDL草案，无法冻结")
         entries = _entries()
-        candidate, detach_from, detach_changes = _detach_new_task(candidate)
         c_tid = str(candidate.get("task_id") or "")
-        if detach_from is None and c_tid != session_tid:
+        detach_from, detach_changes = None, []
+        if c_tid != session_tid:
             if spec_validate.NEW_TASK_RE.match(c_tid) and session_tid in entries:
                 # 页面 ddl-sync 已为「基于任务模板改表 / 粒度」另建新任务号（无需再重分配）
                 detach_from = session_tid
@@ -1484,6 +1484,10 @@ def approve_spec(sid: str, *, spec: dict | None = None, confirmed_by: str = DEFA
             else:
                 raise WorkflowError(
                     f"DDL task_id={candidate.get('task_id')!r} 与会话任务 {session_tid} 不一致，禁止冻结")
+        else:
+            # 模板任务在审批① 直接改了表名 / 粒度 / 来源（JSON 或 ddl-preview）→ 另起新任务号
+            candidate, detach_from, detach_changes = _detach_new_task(candidate)
+            c_tid = str(candidate.get("task_id") or "")
         try:
             analyst.assert_valid(candidate)
         except analyst.SpecError as exc:

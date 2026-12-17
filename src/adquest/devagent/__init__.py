@@ -253,7 +253,19 @@ token AYZgdDysToNoRYxkD0ocVYTGnjb）。与项目二（generation / retrieval / s
 - `webapp_page.py`（8.15）：会话管理侧栏（`.sess-item` / `#side-sessions`）、`fmtSql` SQL 格式化（SELECT 列表 /
   CREATE TABLE 列清单逐行缩进、子句换行、字符串字面量遮蔽保护）、③ 产物卡重构、审批① 重起草按钮改普通 btn。
 
-阶段 0–8.15 已收口（2026-12-17）。阶段 8.14（P0-1 / P1-2 / last_n）同日完成。
+- 8.16 模板草案改 DDL 另建新表 + 页面收紧（webapp 1.5.1，2026-12-17）：审批① 允许改目标表名 /
+  粒度 / 指标 / 来源 → 自动另起新任务号（N…）按新表走冻结与下游（Tester tests.yaml 按冻结 spec
+  动态派生；未偏离任务集时仍保持原任务号）；redraft 支持「粒度改为 …」；前端加表粒度输入行
+  （`#spec-grain-edit`）、derived 来源徽标；会话阶段条 / 左侧会话卡片收紧（需求摘要 3 行 clamp）。
+
+- 8.17 修复自动登记 GBK 回滚 + 左侧会话卡片改版（webapp 1.5.2，2026-12-17）：`semantic_register._run`
+  子进程强制 `PYTHONIOENCODING=utf-8` / `PYTHONUTF8=1`（Windows webapp 子进程 GBK 下 `loader.py`
+  打印非 GBK 字符抛 UnicodeEncodeError 被误判校验失败并回滚登记）；`loader.py` / `check_naming.py`
+  输出标记改 ASCII `[OK]` / `[FAIL]`；侧栏 332 → 244px，会话卡片去掉左上角会话号、时间挪到左上角、
+  去掉底部 `task_id · 时间` 行、需求摘要 3 → 2 行 clamp；真实库 `adadm.mid_buy_convert_group_1d`
+  重发上线并完成语义库登记（23 表）。自测 console 105/105、ui_cdp 14/14、semantic_register 10/10。
+
+阶段 0–8.17 已收口（2026-12-17）。阶段 8.14（P0-1 / P1-2 / last_n）、8.15（页面再迭代）同日完成。
 """
 
-__version__ = "0.16.1"
+__version__ = "0.16.3"

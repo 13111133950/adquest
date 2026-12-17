@@ -66,7 +66,7 @@ DEFAULT_TESTS = BUILD / "devagent" / "tests"
 DEFAULT_SINGLE = ROOT / "runs" / "stage8_single"
 DEFAULT_CONSOLE = ROOT / "runs" / "console"
 SERVICE = "adquest-devagent-demo"
-VERSION = "1.5.0"
+VERSION = "1.5.2"
 
 
 def _read_json(path: Path, default=None):

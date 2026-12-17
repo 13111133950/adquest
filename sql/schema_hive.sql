@@ -296,3 +296,17 @@ CREATE TABLE IF NOT EXISTS adadm.adm_algo_feature_ds (
 PARTITIONED BY (dt string)
 STORED AS PARQUET
 TBLPROPERTIES ('parquet.compression'='snappy');
+
+CREATE TABLE IF NOT EXISTS adadm.mid_buy_convert_group_1d (
+    group_id             string,
+    principle_id         string,
+    ad_cost              decimal(18,2),
+    ad_expo_cnt          bigint,
+    ad_clk_cnt           bigint,
+    activate_cnt         bigint,
+    pay_cnt              bigint,
+    pay_amt              decimal(18,2)
+)
+PARTITIONED BY (dt string)
+STORED AS PARQUET
+TBLPROPERTIES ('parquet.compression'='snappy');

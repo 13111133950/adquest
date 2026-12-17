@@ -440,12 +440,12 @@ def main():
             print("  -", n)
 
     if errors:
-        print(f"\n❌ 校验失败 {len(errors)} 项：")
+        print(f"\n[FAIL] 校验失败 {len(errors)} 项：")
         for e in errors:
             print("  -", e)
         return 1
 
-    print("\n✅ 全部一致，已产出 build/schema.json / whitelist.json / denylist.json")
+    print("\n[OK] 全部一致，已产出 build/schema.json / whitelist.json / denylist.json")
     return 0
 
 

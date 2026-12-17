@@ -138,6 +138,30 @@ def main() -> int:
                 if t["name"] == "mid_demo_delivery_1d") == 1,
             str(res2)[:200])
 
+        # ---------- 2.5 Windows GBK 代码页（webapp 子进程）下仍登记成功 ----------
+        # 复现 2026-12-17 12:41 故障：loader.py 打印非 GBK 字符 → UnicodeEncodeError 被判失败回滚。
+        repo_g = _clone(tmp, "gbk")
+        dbg = repo_g / "adquest.duckdb"
+        _make_delivery(dbg)
+        old_io, old_utf8 = os.environ.get("PYTHONIOENCODING"), os.environ.get("PYTHONUTF8")
+        os.environ["PYTHONIOENCODING"] = "gbk"
+        os.environ.pop("PYTHONUTF8", None)
+        try:
+            r_gbk = sr.register(_SPEC, dbg, **_kw(repo_g))
+        finally:
+            if old_io is None:
+                os.environ.pop("PYTHONIOENCODING", None)
+            else:
+                os.environ["PYTHONIOENCODING"] = old_io
+            if old_utf8 is None:
+                os.environ.pop("PYTHONUTF8", None)
+            else:
+                os.environ["PYTHONUTF8"] = old_utf8
+        chk("外部 PYTHONIOENCODING=gbk（Windows webapp 子进程）→ 子进程强制 UTF-8，登记仍成功不回滚",
+            r_gbk.get("registered") is True
+            and "UnicodeEncodeError" not in str(r_gbk.get("error")),
+            str(r_gbk)[:200])
+
         # ---------- 3. 拒绝登记（不碰任何文件）：全 NULL 列 / 唯一键不唯一 / 非法前缀 ----------
         repo_n = _clone(tmp, "nullcol")
         dbn = repo_n / "adquest.duckdb"

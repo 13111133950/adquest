@@ -87,8 +87,8 @@ PAGE_HTML = r"""<!DOCTYPE html>
 
   /* ---------------- sidebar ---------------- */
   .sidebar {
-    width: 332px; flex: 0 0 332px; position: sticky; top: 0; height: 100vh;
-    display: flex; flex-direction: column; padding: 22px 16px 16px;
+    width: 244px; flex: 0 0 244px; position: sticky; top: 0; height: 100vh;
+    display: flex; flex-direction: column; padding: 16px 12px 12px;
     background: rgba(255, 255, 255, .80); backdrop-filter: blur(18px);
     border-right: 1px solid var(--line);
     box-shadow: 1px 0 0 rgba(255, 255, 255, .8) inset;
@@ -124,11 +124,11 @@ PAGE_HTML = r"""<!DOCTYPE html>
   .side-sessions-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 0 4px 6px; }
   .side-sessions-head .side-label { padding: 0; margin: 0; letter-spacing: 1.6px; color: #4056d6; }
   .side-arch { padding: 0 4px 8px; }
-  .side-sessions { flex: 1 1 auto; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; gap: 6px;
-                   padding: 2px 2px 8px; }
-  .sess-item { display: flex; flex-direction: column; gap: 4px; width: 100%; text-align: left; cursor: pointer;
-               border: 1px solid var(--line); background: rgba(255, 255, 255, .72); border-radius: 11px;
-               padding: 9px 10px; transition: border-color .15s, background .15s, box-shadow .15s;
+  .side-sessions { flex: 1 1 auto; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; gap: 5px;
+                   padding: 1px 2px 6px; }
+  .sess-item { display: flex; flex-direction: column; gap: 3px; width: 100%; text-align: left; cursor: pointer;
+               border: 1px solid var(--line); background: rgba(255, 255, 255, .72); border-radius: 10px;
+               padding: 6px 8px; transition: border-color .15s, background .15s, box-shadow .15s;
                font-family: inherit; color: inherit; }
   .sess-item:hover { border-color: rgba(79, 110, 247, .38); background: #ffffff; }
   .sess-item.active { border-color: rgba(79, 110, 247, .5);
@@ -136,17 +136,22 @@ PAGE_HTML = r"""<!DOCTYPE html>
                       box-shadow: 0 4px 12px -8px rgba(79, 110, 247, .55); }
   .sess-item.archived { opacity: .6; }
   .sess-top { display: flex; align-items: center; gap: 6px; }
-  .sess-id { font-family: var(--mono); font-size: 10.2px; color: var(--dim); }
-  .sess-stage { margin-left: auto; font-size: 10.5px; color: #4056d6; font-weight: 650; white-space: nowrap; }
-  .sess-text { font-size: 12px; line-height: 1.45; color: #0f172a; display: -webkit-box; -webkit-line-clamp: 2;
+  .sess-time { font-family: var(--mono); font-size: 9.4px; color: var(--dim); letter-spacing: -.1px;
+               white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .sess-stage { margin-left: auto; font-size: 10px; color: #4056d6; font-weight: 650; white-space: nowrap; }
+  .sess-text { font-size: 11.4px; line-height: 1.36; color: #0f172a; display: -webkit-box; -webkit-line-clamp: 2;
                -webkit-box-orient: vertical; overflow: hidden; }
-  .sess-meta { font-family: var(--mono); font-size: 10.2px; color: var(--dim); }
   .side-empty { font-size: 11.5px; color: var(--dim); padding: 14px 6px; text-align: center; line-height: 1.6; }
   .side-sessions-foot { display: flex; gap: 8px; padding-top: 8px; border-top: 1px solid var(--line); }
   .side-sessions-foot .btn { flex: 1; justify-content: center; }
   .sql-block { border: 1px solid var(--line); border-radius: 12px; background: #fbfcff; padding: 10px 12px; margin-top: 6px; }
   .sql-block-head { display: flex; align-items: center; gap: 8px; margin-bottom: 6px; font-size: 12px; }
   .sql-block pre { margin: 0; }
+  .grain-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin: 4px 0 8px; font-size: 11.5px; color: var(--muted); }
+  .grain-row label { font-weight: 600; color: #334155; }
+  .grain-row input { width: 230px; max-width: 100%; padding: 5px 9px; border-radius: 8px; border: 1px solid var(--line-strong);
+                     background: #fbfcff; font-family: var(--mono); font-size: 11.5px; color: var(--ink); }
+  .grain-row input:focus { outline: none; border-color: rgba(79, 110, 247, .62); background: #fff; }
   /* 细节面板（Tester / Reviewer 明细表） */
   .detail-note { font-size: 11.5px; color: var(--muted); margin: 4px 0 6px; line-height: 1.55; }
   .case-table { width: 100%; border-collapse: collapse; font-size: 11.5px; }
@@ -385,15 +390,16 @@ PAGE_HTML = r"""<!DOCTYPE html>
   .trust-chip { color: var(--muted); font-size: 11.5px; background: rgba(255, 255, 255, .7); }
 
   /* ---------------- session strip / flow ---------------- */
-  .session-strip { display: flex; align-items: center; justify-content: space-between; gap: 16px;
-                   flex-wrap: wrap; padding: 14px 18px; margin-top: 14px; }
-  .strip-main { display: flex; align-items: center; gap: 18px; flex-wrap: wrap; flex: 1; min-width: 0; }
-  .strip-stage { display: flex; flex-direction: column; gap: 2px; padding-right: 18px; border-right: 1px solid var(--line); }
-  .strip-stage b { font-size: 15px; font-weight: 650; letter-spacing: -.1px; color: #0f172a; }
-  .strip-meta { display: flex; flex-wrap: wrap; gap: 6px 16px; font-size: 12px; color: #475569; }
+  .session-strip { display: flex; align-items: center; justify-content: space-between; gap: 4px 12px;
+                   flex-wrap: wrap; padding: 8px 14px; margin-top: 8px; border-radius: 13px; }
+  .strip-main { display: flex; align-items: center; gap: 4px 12px; flex-wrap: wrap; flex: 1; min-width: 0; }
+  .strip-stage { display: flex; align-items: baseline; gap: 6px; padding-right: 12px; border-right: 1px solid var(--line); }
+  .strip-stage .section-kicker { font-size: 9.4px; letter-spacing: 1.1px; }
+  .strip-stage b { font-size: 13.4px; font-weight: 650; letter-spacing: -.1px; color: #0f172a; }
+  .strip-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 3px 12px; font-size: 11.4px; color: #475569; line-height: 1.35; }
   .strip-meta b { color: #0f172a; font-weight: 600; }
-  .strip-side { display: flex; flex-direction: column; align-items: flex-end; gap: 8px; }
-  .strip-side .muted { font-family: var(--mono); font-size: 10.8px; text-align: right; }
+  .strip-side { display: flex; flex-direction: row; align-items: center; gap: 8px; flex-wrap: wrap; justify-content: flex-end; }
+  .strip-side .muted { font-family: var(--mono); font-size: 9.8px; line-height: 1.35; text-align: right; }
   .artifact-edit { margin-top: 10px; }
   .artifact-edit label { display: block; font-size: 11.5px; color: var(--muted); font-weight: 600; margin-bottom: 4px; }
   .artifact-edit textarea { width: 100%; background: #fbfcff; color: #1e293b; border: 1px solid var(--line-strong);
@@ -854,15 +860,14 @@ function renderSideSessions() {
   box.innerHTML = rows.map(r => {
     const active = r.id === B.sid;
     const text = String(r.text || '（无需求原文）');
-    const shortText = text.length > 46 ? text.slice(0, 46) + '…' : text;
+    const shortText = text.length > 60 ? text.slice(0, 60) + '…' : text;
+    const timeTxt = r.updated_at ? fmtTime(r.updated_at).slice(5, 16) : '';
     return '<button type="button" class="sess-item' + (active ? ' active' : '') + (r.archived ? ' archived' : '') +
       '" data-sid="' + esc(r.id) + '" title="' + esc(r.id + ' · ' + text) + '">' +
-      '<span class="sess-top"><span class="sess-id">' + esc(String(r.id).slice(-11)) + '</span>' +
+      '<span class="sess-top"><span class="sess-time">' + esc(timeTxt || '—') + '</span>' +
       (r.archived ? '<span class="pill">已归档</span>' : '') +
       '<span class="sess-stage">' + esc(STAGE_LABEL[r.stage] || r.stage || '—') + '</span></span>' +
-      '<span class="sess-text">' + esc(shortText) + '</span>' +
-      '<span class="sess-meta">' + esc(r.task_id || '—') +
-      (r.updated_at ? ' · ' + esc(fmtTime(r.updated_at).slice(5, 16)) : '') + '</span></button>';
+      '<span class="sess-text">' + esc(shortText) + '</span></button>';
   }).join('');
 }
 
@@ -1453,6 +1458,10 @@ function renderApproval(s) {
         (u.prompt_tokens != null ? '<span>tokens ' + esc(u.prompt_tokens) + ' / ' + esc(u.completion_tokens) + '</span>' : '') +
         (u.latency_ms != null ? '<span>' + (Math.round(Number(u.latency_ms) / 100) / 10) + 's</span>' : '') +
         '<span>校验：语义层白名单 / build 计划 / PII·restricted / Developer 预演 / 测试覆盖 全部通过</span></div>';
+    } else if (ds && ds.kind === 'derived') {
+      srcHtml = '<div class="draft-src"><span class="pill warn">基于任务 ' + esc(ds.based_on_task_id || '') + ' 修改 · 另建新任务</span>' +
+        '<span>新任务号 <b>' + esc(ds.task_id || s.task_id || '') + '</b>（新表，不再受原任务集表名 / 粒度约束）</span>' +
+        (ds.edited_by ? '<span>经 ' + esc(ds.edited_by) + ' 重起草</span>' : '') + '</div>';
     } else if (ds && ds.kind === 'registry') {
       srcHtml = '<div class="draft-src"><span class="pill">已注册任务 · ' + esc(ds.task_id || '') + '</span>' +
         (ds.via_recommend ? '<span class="pill ok">采用已上线表推荐</span>' : '') +
@@ -1463,6 +1472,9 @@ function renderApproval(s) {
       srcHtml +
       '<div class="muted">Analyst 只出草案、不冻结。<b>核心交互是下面这份建表 DDL</b>：直接修改 DDL（改列 COMMENT / 类型 / 列名 / 顺序，或删除列、按规则改表名），改动会自动反向同步到 JSON（JSON 默认折叠，数据开发人员无需关注）；确认冻结会写入 manifest（操作人 / 时间 / sha256）并生成 Tester 的 tests.yaml；下游 Developer 只读冻结后的 DDL。非法编辑或驳回都不会落盘。</div>' +
       '<div class="spec-tiles" id="spec-tiles"></div>' +
+      '<div class="grain-row"><label for="spec-grain-edit">表粒度</label>' +
+      '<input id="spec-grain-edit" spellcheck="false" placeholder="group_id × dt" aria-label="表粒度（× 分隔）">' +
+      '<span class="muted">改目标表名 / 粒度 / 指标 → 自动另建新表（新任务号 N…）：不再受原任务集约束，Tester 的 tests.yaml 按新 spec 动态生成</span></div>' +
       '<div class="ddl-box" id="spec-ddl-box">' +
       '<div class="ddl-head"><b>目标表 DDL（HiveSQL · 含分区字段与字段 COMMENT · 可直接编辑）</b><span class="muted" id="spec-ddl-note">可直接编辑，改后自动同步 JSON</span></div>' +
       '<textarea id="spec-ddl-edit" rows="15" spellcheck="false" aria-label="建表 DDL（可编辑）"></textarea>' +
@@ -1501,6 +1513,8 @@ function renderApproval(s) {
       const box = $('spec-tiles');
       if (box) box.innerHTML = tiles.map(t => '<div class="spec-tile"><div class="k">' + esc(t[0]) +
         '</div><div class="v">' + esc(t[1]) + '</div></div>').join('');
+      const gEl = $('spec-grain-edit');
+      if (gEl && document.activeElement !== gEl) gEl.value = String((sp.target || {}).grain || '');
     };
     refreshSpecTiles(s.spec);
     const ddlEl = $('spec-ddl-edit'), jsonEl = $('spec-editor'), stEl = $('spec-ddl-status'), noteEl = $('spec-ddl-note');
@@ -1570,6 +1584,33 @@ function renderApproval(s) {
           setDdlStatus('<span class="pill bad">预览失败</span><span class="ddl-err">' + esc(e.message) + '</span>');
         }
       }, 420);
+    });
+    const grainEl = $('spec-grain-edit');
+    if (grainEl) grainEl.addEventListener('change', async () => {
+      const val = (grainEl.value || '').trim();
+      if (!val) { refreshSpecTiles(specDraft); return; }
+      if (ddlDirty) { const okSync = await syncDdlNow(); if (!okSync) { refreshSpecTiles(specDraft); return; } }
+      const sp = JSON.parse(JSON.stringify(specDraft || {}));
+      sp.target = sp.target || {};
+      sp.target.grain = val;
+      try {
+        const j = await api('/api/console/sessions/' + encodeURIComponent(s.id) + '/ddl-preview', { spec: sp });
+        if (j.preview && j.preview.ok) {
+          specDraft = sp;
+          jsonEl.value = JSON.stringify(specDraft, null, 2);
+          renderDdlPreview(j.preview, { setDdl: true, keepText: true, keepStatus: true });
+          refreshSpecTiles(specDraft);
+          noteEl.textContent = '粒度已改 · DDL 已刷新';
+          setDdlStatus('<span class="pill ok">粒度已改</span><span class="muted">改粒度 / 表名 / 指标 → 另建新表（冻结时自动分配新任务号 N…）</span>');
+        } else {
+          setDdlStatus('<span class="pill bad">粒度校验未通过</span><span class="ddl-err">' +
+            esc((j.preview || {}).error || '无法生成 DDL') + '</span>');
+          refreshSpecTiles(specDraft);
+        }
+      } catch (e) {
+        setDdlStatus('<span class="pill bad">粒度修改失败</span><span class="ddl-err">' + esc(e.message) + '</span>');
+        refreshSpecTiles(specDraft);
+      }
     });
     el.querySelectorAll('.rchip').forEach(c => c.addEventListener('click', () => {
       const inp = $('spec-instruction');

@@ -254,8 +254,17 @@ ADQUEST_PORT=8010 ADQUEST_W_VEC=0 uv run adquest-serve   # 换端口 / 显式关
 - **修复「点上线报 CatalogException: Table ... does not exist」**：`_rewrite_sql_to_adadm` 原来按行删 `CREATE SCHEMA`，P1-2 起 LLM 生成的 `ddl.sql` 是单行多语句（`CREATE SCHEMA ...; CREATE TABLE dev.x (...);`），整行被吞 → 上线只跑 INSERT 找不到目标表；改为按语句删 `CREATE SCHEMA ...;`，只把 `dev.` → `adadm.`。
 - 已终审但当时上线失败的会话：交付完成卡出现「🔄 重试发布上线」按钮（`POST .../republish` → `workflow.republish_session`，幂等、按冻结产物重放，成功/失败都更新 `final.published` 并记 `Human/republish` 日志）。
 - 自测：console 98/98、new_demand 65/65（新增单行 DDL 上线回归 + 多语句改写断言）、ui_cdp 14/14（真实浏览器：品牌 / 无 side-flow / 左侧会话列表高亮）、stage3/4/5/7 40/40/58/41 等回归绿；`eval/gate.py --offline` 全绿。
-本地演示服务：`uv run python -m adquest.devagent.webapp` → http://127.0.0.1:8760（1.4.5，浅色玻璃拟态视觉，工作区切换在右上角：交互工作台 / 评测看板）：
-- **交互工作台**（阶段 8.5–8.15）：输入业务需求 → ① Router 分诊（同时判断是否已有需求：相似度 **>90%** 且目标表已上线 → **优先推荐已有表**并直接给只读实测过的**查询 SQL** + 样例行可复制；点名已上线表也直接推荐；命中但表未上线提示按任务开发；都不命中 → **按新需求起草**：生成档 `qwen4-35b-a3b` 起草新规格（任务号 `N<yymmdd>_<4位hex>`）+ 校验器严格预演（语义层白名单 / build 计划 / PII·restricted / Developer 预演 / 测试覆盖）+ 失败带错误重试 1 次，绝不升 Max）→ ② Analyst 起草规格 → **人工审批① 口语重起草 / 快捷 chips / HiveSQL DDL 预览（分区字段 + 字段 COMMENT）/ 来源标记（新需求 · LLM 起草 或 采用已上线表推荐）/ 确认冻结 / 驳回** →
+**阶段 8.16（2026-12-17，模板草案改 DDL → 另建新表 + 页面收紧 · webapp 1.5.2）**：
+- **命中已有需求 / 按已注册任务模板起草后，允许继续改 DDL 另建一张新表**：去掉「已注册任务目标表不可改」限制；改目标表名 / 粒度 / 来源表 / 回刷窗口（偏离 tasks.yaml 条目）时自动另起新任务号 `N<yymmdd>_<hex>`（`workflow._detach_new_task`），按新表 / 新需求路径冻结、Developer、Tester、发布并自动登记语义库；未偏离的编辑（改注释 / 列名 / 指标 / 验收）仍保持原任务号。`ddl-preview` / `ddl_sync` / `redraft_spec` / `approve_spec` 四处均支持；`redraft-spec` 新增「粒度改为 group_id × principle_id × dt」指令。审批① 新增**表粒度**输入行（`#spec-grain-edit`）。
+- **Tester 的 tests.yaml 始终由冻结后的 spec 动态派生**（`tester.derive_tests`，不沿用任务集旧用例）：模板改出的新表 / 新粒度 / 新输出列，冻结时重新生成 `tests/<新任务号>/tests.yaml`（用例表名、主键列、输出列、窗口全部跟随新 spec）。
+- **页面视觉收紧**：顶部「当前阶段」会话条内联单行（padding 8px 14px、字号/间距减小）；左侧会话卡片 padding/行高收紧、需求摘要由 2 行 → **3 行**（`-webkit-line-clamp: 3`），时间/任务号更小。
+- 自测：`test_devagent_console.py` **105/105**（新增命中已有需求模板改表、改粒度 redraft、JSON 直接改粒度、tests.yaml 动态派生等 7 条），new_demand 65/65，ui_cdp 14/14，页面源码断言补粒度输入 / derived 徽标 / 紧凑样式。
+**阶段 8.17（2026-12-17，语义库自动登记 GBK 回滚修复 + 侧栏会话卡片改版 · webapp 1.5.2）**：
+- **修复自动登记被误判回滚**：12:41 上线的 `adadm.mid_buy_convert_group_1d` 发布成功但语义库没更新——`semantic_register._run` 子进程继承 webapp 的 GBK stdout，`loader.py` 打印非 GBK 字符抛 `UnicodeEncodeError` 被判校验失败并回滚。修：子进程强制 `PYTHONIOENCODING=utf-8` / `PYTHONUTF8=1`，`loader.py` / `check_naming.py` 输出改 `[OK]` / `[FAIL]`；`test_semantic_register.py` 加 GBK 回归 10/10。该表已按冻结产物重发上线（8000 行）并完成语义库登记（`csv/schema/tables/hive/verified`，23 表）。
+- **左侧会话卡片改版**：侧栏 332 → **244px**；卡片去掉左上角会话号与底部 `task_id · 时间` 行，时间挪左上角、阶段在右上；需求摘要最多 **2 行**（`-webkit-line-clamp: 2`，截 60 字）。console 105/105、ui_cdp 14/14、gate --offline PASS。
+
+本地演示服务：`uv run python -m adquest.devagent.webapp` → http://127.0.0.1:8760（1.5.2，浅色玻璃拟态视觉，工作区切换在右上角：交互工作台 / 评测看板）：
+- **交互工作台**（阶段 8.5–8.16）：输入业务需求 → ① Router 分诊（同时判断是否已有需求：相似度 **>90%** 且目标表已上线 → **优先推荐已有表**并直接给只读实测过的**查询 SQL** + 样例行可复制；点名已上线表也直接推荐；命中但表未上线提示按任务开发；都不命中 → **按新需求起草**：生成档 `qwen4-35b-a3b` 起草新规格（任务号 `N<yymmdd>_<4位hex>`）+ 校验器严格预演（语义层白名单 / build 计划 / PII·restricted / Developer 预演 / 测试覆盖）+ 失败带错误重试 1 次，绝不升 Max）→ ② Analyst 起草规格 → **人工审批① 口语重起草 / 快捷 chips / HiveSQL DDL 预览（分区字段 + 字段 COMMENT）/ 来源标记（新需求 · LLM 起草 或 采用已上线表推荐）/ 确认冻结 / 驳回** →
   ③ Developer（主展示加工口径（LOAD SQL），建表 DDL 折叠）→ **人工确认产物（可手工改 DDL / LOAD SQL，改动过静态校验）** → ④ Tester（固定判据 + 全部用例明细 + 每条 SQL）→ **人工确认测试结果** → ⑤ Reviewer（七规则核查依据表）→ **人工确认审阅裁决** → **人工审批② 打回重修/转人工** 或 **人工审批③ 终审放行**；（放行即发布上线 `adadm.<target>`，幂等；审批①/②/③ 均不索要确认人/操作人/终审人）；
   提交身份固定为数据研发工程师（拥有全流程权限，页面不设角色选择入口）；
   每步人工点击推进一环（会话态自动折叠 Hero 与输入卡，点「＋ 新需求」再展开；需求框 Enter/Ctrl+Enter 提交，错误右下角 toast），
@@ -533,7 +542,7 @@ adquest/
 
 **还没做的。**
 项目二阶段 8 作品化（3 分钟演示录屏 + 对外结果卡）尚未做。项目一阶段 8 已有结果卡
-`build/devagent_gate_card.md` 与本地演示服务（`python -m adquest.devagent.webapp`，1.5.0 浅色界面，含「交互工作台」逐环执行 + 人工审批（审批① 可编辑 HiveSQL DDL 反向同步 JSON）+ 人工确认卡点（③ 可手工改 DDL / LOAD SQL）+ 返回上一步
+`build/devagent_gate_card.md` 与本地演示服务（`python -m adquest.devagent.webapp`，1.5.2 浅色界面，含「交互工作台」逐环执行 + 人工审批（审批① 可编辑 HiveSQL DDL 反向同步 JSON）+ 人工确认卡点（③ 可手工改 DDL / LOAD SQL）+ 返回上一步
 + 口语重起草 + 权限固定为数据研发工程师 + 审批① HiveSQL DDL 预览 + ③ 加工口径 ④⑤ 明细卡 + 终审放行即发布上线 + 相似度 >90% 推荐已上线表与查询 SQL + 全新需求 LLM 起草 + 归档删除，与「评测看板」两页签），但演示录屏与云端部署按要求暂停、未做。
 项目一的门禁边界两项已改为自动核验（升级率走 LLM 调用台账；真实库口径接 `--prod-db` 跑 `caliber.py`）——
 前者有模型调用才是真判据（离线仍标未自动核验），后者要对**生产库快照**接 `--prod-db` 才算 PASS

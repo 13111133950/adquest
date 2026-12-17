@@ -93,9 +93,10 @@ uv run python -m adquest.devagent.webapp --port 9000    # 换端口
 - 云端化映射（后续）：`--host 0.0.0.0`、`--port $PORT`，把 `adquest.duckdb`、`build/devagent/{specs,tests}`、
   `build/devagent_gate_report.json` 随镜像/部署数据带入；无状态读文件 + `POST /api/run/<id>` 写临时 run 目录即可单容器起。
   当前未做鉴权与限流（演示件），上线前需补。
-- 页面视觉（阶段 8.6–8.15，`webapp.py` 1.5.0，2026-12-17）：浅色玻璃拟态 + 柔和渐变背景 + 左上品牌**「数据梦工厂」**
+- 页面视觉（阶段 8.6–8.16，`webapp.py` 1.5.2，2026-12-17）：浅色玻璃拟态 + 柔和渐变背景 + 左上品牌**「数据梦工厂」**
   + **左侧 332px 会话管理**（`renderSideSessions`：会话列表按更新时间倒序，条目显示尾号 / 阶段 / 任务号 / 需求摘要 2 行 / 更新时间，
   当前会话高亮；顶部「＋ 新需求」、显示已归档、归档 / 删除；原 SVG 动态流程图与右侧执行链路重合，已移除）
+  + 8.16 收紧：会话条单行紧凑（padding 8px 14px、stage inline、meta 小字）；左侧会话卡 padding/字号/行高收紧，需求摘要 3 行 clamp；审批① 表粒度输入行 `#spec-grain-edit`（改粒度/表名/指标 → 自动另起新任务 N… 另建新表，Tester tests.yaml 按新冻结 spec 动态生成）
   + 顶栏（面包屑、**右上角工作区切换 `#ws-tabs`：交互工作台 / 评测看板**、
   本地服务在线、HUMAN-IN-THE-LOOP、进度条）+ Hero 区 + 渐变边框需求输入卡（无角色选择入口，默认数据研发工程师全流程权限）+
   审批面板（**审批① 核心是可编辑 HiveSQL DDL `#spec-ddl-edit`**，改 DDL 自动 `ddl-sync` 反向同步 JSON；JSON 默认折叠在

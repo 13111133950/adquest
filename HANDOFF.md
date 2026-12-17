@@ -283,6 +283,16 @@ vs `eval/bad_sql.yaml`（50 条 + gold 33/33 回归，只测 `validate.py` 规�
 - **last_n 口径**：`resolve_window` 的 `last_n` 改为按源表**真实分区**取末 N 个（`basis: "partitions"`；无分区清单才退回日历减天并标 `basis: "calendar"`），Tester 复用同一实现（删掉第二份真相）；`new_demand.normalize_spec` 从需求原文确定性抽取「最近 N 天」（含中文数字如「三十」）强制覆盖模型给的 `refresh_range`（模型常给 `full`）。
 - **验证**：`eval/gate.py --offline` **PASS · 91 s · 21 套全绿**；console 97/97、new_demand 61/61、stage1 36/36、stage2 29/29、stage3 40/40、stage4 40/40、stage5 58/58、stage6 31/31、stage7 41/41、stage8 55/55、bc 94/94、gate_auto 15/15、`eval/test_semantic_register.py` 9/9。`scripts/load.py` 断言由 `==22` 放宽为 `>=22` + 每表必须有 CSV；`eval/test_service.py` `/health` `tables_total` 改 `≥22`。`__version__ 0.15.3 → 0.16.0`。
 
+**2026-12-17 续二十三：阶段 8.16 模板草案改 DDL → 另建新表 + 页面收紧（webapp 1.5.1）。**
+- 命中已有需求 / 选已注册任务模板起草后，审批① 可改 DDL 目标表名 / 粒度 / 表来源 / 输出指标：偏离 tasks.yaml 条目 → `_detach_new_task` 自动另起新任务号 N…（`ddl_sync` / `ddl_preview` / `redraft_spec` / `approve_spec` 全链路支持；redraft 新增「粒度改为 …」）；Tester tests.yaml 始终由冻结 spec 动态派生，新表/新粒度重新生成用例。
+- 页面：审批① 加表粒度输入行 `#spec-grain-edit`；`draft_source.kind=derived` 徽标；顶部当前阶段条内联紧凑；左侧会话卡片收紧 + 摘要 3 行。
+- 验证：console 105/105，new_demand 65/65，ui_cdp 14/14，node --check OK，gate --offline 全绿。`__version__ 0.16.2`、webapp `1.5.1`。**未提交**（工作区同时有另一会话 staged 改动，提交时只挑本项目文件）。
+
+**2026-12-17 续二十四：修复自动登记 GBK 回滚 + 左侧会话卡片改版（webapp 1.5.2）。**
+- 语义库没更新根因：12:41 上线 `adadm.mid_buy_convert_group_1d` 成功，但 `semantic_register._run` 子进程继承 webapp 的 GBK stdout，`semantic/loader.py` 末行打印非 GBK 字符抛 `UnicodeEncodeError` → 被误判校验失败并逐字节回滚（表发布不回滚）。修：`_run` 强制 `PYTHONIOENCODING=utf-8` + `PYTHONUTF8=1`；`loader.py` / `check_naming.py` 输出改 ASCII `[OK]` / `[FAIL]`；`test_semantic_register.py` 加 GBK 回归（10/10）。
+- 已按冻结产物重发 `adadm.mid_buy_convert_group_1d`（8000 行）并完成登记（csv/schema/tables/hive/verified，语义库 23 表），session `c261217_124104_9753` 的 `final.published` 已更新。
+- 页面：`.sidebar` 332 → 244px；`.sess-item` 去掉左上角会话号与底部 `task_id · 时间` 行，时间挪到左上角、阶段右上；需求摘要 2 行 clamp（截 60 字）。console 105/105、ui_cdp 14/14、gate --offline PASS。
+
 **2026-12-17 续二十二：阶段 8.15 页面再迭代（webapp 1.5.0）— 左侧工作流→会话管理 / 品牌数据梦工厂 / ③核心产物加工口径+SQL 格式化 / 修复上线表不存在。**
 - 移除左侧 Agent 工作流 SVG（与右侧执行链路重合）：左侧改会话管理 `#side-sessions`（列表 + 当前高亮 + ＋新需求 / 显示已归档 / 归档 / 删除；主区 session-bar 移除）。
 - 左上品牌 `ADQUEST` → **数据梦工厂**；审批① 重起草按钮去 primary 高亮。

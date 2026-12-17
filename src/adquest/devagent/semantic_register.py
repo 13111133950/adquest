@@ -26,6 +26,7 @@
 """
 from __future__ import annotations
 
+import os
 import re
 import subprocess
 import sys
@@ -127,8 +128,14 @@ def _yaml_entry(table: str, spec: dict, cols: list[dict]) -> str:
 
 
 def _run(root: Path, args: list[str], timeout: int = 240) -> tuple[bool, str]:
+    # Windows 下 webapp 子进程 stdout 被管道捕获时默认 locale 编码（GBK），校验脚本打印
+    # 非 GBK 字符（✅/❌）会 UnicodeEncodeError 把「已通过」判成失败并回滚登记 —— 强制 UTF-8。
+    env = dict(os.environ)
+    env["PYTHONIOENCODING"] = "utf-8"
+    env["PYTHONUTF8"] = "1"
     r = subprocess.run([sys.executable] + args, cwd=str(root), capture_output=True,
-                       text=True, encoding="utf-8", errors="replace", timeout=timeout)
+                       text=True, encoding="utf-8", errors="replace", timeout=timeout,
+                       env=env)
     return r.returncode == 0, (r.stdout or "") + (r.stderr or "")
 
 
