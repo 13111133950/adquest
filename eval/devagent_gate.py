@@ -14,7 +14,8 @@
     D 类预期出口不计
   · 单 Agent 对照：同生成档 qwen4-35b-a3b 一次 prompt 走完同一任务，输入给齐需求原文 + 冻结 spec
     + 语义层检索片段（+ 数据窗口）；**不给测试用例**；判分走与多 Agent 同一把尺子
-  · 限制照写：多 Agent 侧当前是确定性规格驱动实现（不调 LLM），不是同模型换架构的纯对照
+  · 限制照写：非 --offline 时多 Agent 侧 Developer 真调同一生成档 qwen4-35b-a3b 写 SQL（其余角色
+    规则/校验），单 Agent 侧一次生成；--offline 时 Developer 走确定性注入（不调模型，只验链路）
 
 用法：
     uv run python eval/devagent_gate.py                 # 全套（多 Agent 20×3 + 单 Agent 20×3 真调模型）
@@ -236,7 +237,8 @@ def _build_card(args, report: dict) -> str:
     else:
         repair_txt = "**N/A**（首轮失败 0 次，分母 0 不报 1.0）"
     lines += ["", "## 关键数字", "",
-              f"- 多 Agent（确定性规格驱动，不调 LLM）：运行级一次通过 **{ms.get('first_pass_rate')}**"
+              f"- 多 Agent（{'--offline 确定性注入，不调 LLM' if rep.get('offline') else 'Developer 真调 ' + str(rep.get('model')) + ' 写 SQL；其余角色规则/校验'}）："
+              f"运行级一次通过 **{ms.get('first_pass_rate')}**"
               f"（{ms.get('first_pass_runs')}/{ms.get('n_runs')}）；任务级 {rp} 次全一次通过 "
               f"**{ms.get('task_first_pass_rate')}**；通过率 **{ms.get('pass_rate')}**；"
               f"{rp} 次一致率 **{ms.get('stability')}**；平均人工干预 **{ms.get('avg_interventions')}**；"
@@ -335,9 +337,13 @@ def main(argv: list[str] | None = None) -> int:
     json_path.parent.mkdir(parents=True, exist_ok=True)
     audit_path = json_path.parent / f"{json_path.stem}_llm_audit.jsonl"
     old_audit_env = os.environ.get("ADQUEST_LLM_AUDIT")
+    old_dev_mode = os.environ.get("ADQUEST_DEV_MODE")
     if not args.offline:
         audit_path.write_text("", encoding="utf-8")
         os.environ["ADQUEST_LLM_AUDIT"] = str(audit_path)
+    else:
+        # P1-2：Developer 默认走 LLM；--offline 明确不调模型 → 注入确定性构建
+        os.environ["ADQUEST_DEV_MODE"] = "deterministic"
     try:
         entries = analyst.load_tasks()
         print("\n[1/2] 多 Agent：20 条 ×" + str(repeat), flush=True)
@@ -355,6 +361,11 @@ def main(argv: list[str] | None = None) -> int:
                                                   max_workers=args.workers)
             ss = single["summary"]
     finally:
+        if args.offline:
+            if old_dev_mode is None:
+                os.environ.pop("ADQUEST_DEV_MODE", None)
+            else:
+                os.environ["ADQUEST_DEV_MODE"] = old_dev_mode
         if not args.offline:
             if old_audit_env is None:
                 os.environ.pop("ADQUEST_LLM_AUDIT", None)
@@ -431,9 +442,15 @@ def main(argv: list[str] | None = None) -> int:
     verdict = ("PASS" if fails == 0 else f"FAIL（{fails} 项）") + f"，另有 {manual} 项未自动核验"
 
     limits = [
-        "**非同模型纯架构对照**：多 Agent 侧当前是确定性规格驱动实现（Analyst/Developer/Tester/Reviewer "
-        "用规则与模板产出，不调用 LLM）；单 Agent 侧真调 " + SINGLE_MODEL + " 一次生成。"
-        "差值反映「规格冻结 + 校验闭环 + 分工检查点」相对「单次裸生成、无修复轮」的收益，不能读成同模型换架构。",
+        ("**模型口径**：本次 --offline 未调模型——多 Agent 侧 Developer 走确定性构建注入"
+         "（ADQUEST_DEV_MODE=deterministic，只验链路、不是同模型换架构对照）；"
+         "非 --offline 时 Developer 真调生成档 " + SINGLE_MODEL + " 写 DDL + 装载 SQL"
+         "（静态校验不过带错误清单重写 ≤2 轮），与单 Agent 同模型。"
+         if args.offline else
+         "**模型口径（P1-2）**：多 Agent 侧 Developer 真调生成档 " + SINGLE_MODEL +
+         " 写 DDL + 装载 SQL（静态校验不过带错误清单重写 ≤2 轮；Analyst 起草同档），"
+         "单 Agent 侧同模型一次生成——差值反映「冻结规格 + 校验闭环 + 修复轮 + 分工检查点」的收益，"
+         "不是纯模型能力差。"),
         "**单 Agent 判分仍用既有 tests.yaml**（不把用例喂给模型，只作为判分尺子）；"
         "C5 的单 Agent 判据为 decision=process_guard 且提到 loader / naming（关键词判据）。",
         "**样本为合成数据 + 反推任务集**（label: paraphrase）；业务方逐条确认前不升级为 real。",

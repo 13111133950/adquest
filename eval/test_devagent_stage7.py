@@ -22,6 +22,7 @@ from __future__ import annotations
 import copy
 import hashlib
 import json
+import os
 import shutil
 import sys
 import tempfile
@@ -29,6 +30,8 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
+# P1-2：Developer 默认走 LLM；单测/离线基线注入确定性构建（不联网、可复现）
+os.environ.setdefault("ADQUEST_DEV_MODE", "deterministic")
 
 import yaml  # noqa: E402
 

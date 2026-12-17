@@ -44,6 +44,46 @@ MAX_TOKENS = 2800
 DEFAULT_TASK_PREFIX = "N"
 _ALLOWED_TOP = ("target", "source_tables", "metrics", "refresh_range", "build", "restricted_columns")
 
+# 「最近 N 天」由**代码**从需求原文读，不交给模型判断（2026-12-17 修）。
+# 为什么不信模型：prompt 第 6 条已写明 last_n 的格式，实测仍反复给 full——
+# 而 full 与 last_n 在数据上差几百个分区，SQL 全合法、不报错，只是答案错。
+# 纪律 3「时间边界由代码算，不交给模型口算」本来就是这个意思，之前只落实在 SQL 侧没落实到窗口侧。
+_CN_NUM = {"一": 1, "二": 2, "两": 2, "三": 3, "四": 4, "五": 5, "六": 6,
+           "七": 7, "八": 8, "九": 9, "十": 10}
+_LAST_N_PATTERNS = (
+    re.compile(r"(?:最近|近|过去)\s*(\d+)\s*(?:个)?\s*(?:天|日)"),
+    re.compile(r"(?:最近|近|过去)\s*([一二两三四五六七八九十]{1,3})\s*(?:个)?\s*(?:天|日)"),
+)
+
+
+def _cn_to_int(raw: str) -> int:
+    """中文数字 → int。支持「七」「十」「十五」「三十」「九十」这类窗口常见写法。"""
+    if not raw:
+        return 0
+    if raw == "十":
+        return 10
+    if "十" in raw:
+        head, _, tail = raw.partition("十")
+        tens = _CN_NUM.get(head, 1) if head else 1
+        ones = _CN_NUM.get(tail, 0) if tail else 0
+        return tens * 10 + ones
+    total = 0
+    for ch in raw:
+        total = total * 10 + _CN_NUM.get(ch, 0)
+    return total
+
+
+def extract_last_n(text: str) -> int | None:
+    """从需求原文里读「最近 N 天」。读不到返回 None（不猜、不默认）。"""
+    q = str(text or "")
+    for pat in _LAST_N_PATTERNS:
+        m = pat.search(q)
+        if m:
+            raw = m.group(1)
+            n = int(raw) if raw.isdigit() else _cn_to_int(raw)
+            return n if n > 0 else None
+    return None
+
 
 class NewDemandError(Exception):
     """新需求起草失败（模型输出不合规且重试仍失败 / 调用失败）。"""
@@ -315,6 +355,17 @@ def normalize_spec(doc: dict, text: str, tid: str, sem: dict) -> dict:
     if not isinstance(rr, dict):
         rr = {"mode": "full"}
     refresh = {k: rr[k] for k in ("mode", "n", "start_dt", "end_dt") if k in rr} or {"mode": "full"}
+    # 需求原文说了「最近 N 天」，就以原文为准（模型给 full 也改回来）：
+    # 原文没说的不补，原文说清的不让模型覆盖——窗口错不会报错，只会让答案错。
+    said_n = extract_last_n(text)
+    if said_n and refresh.get("mode") != "range":
+        refresh = {"mode": "last_n", "n": said_n}
+    elif refresh.get("mode") == "last_n":
+        try:
+            if int(refresh.get("n") or 0) <= 0:
+                raise ValueError
+        except (TypeError, ValueError):
+            raise NewDemandError(f"refresh_range.mode=last_n 但 n 非法：{rr!r}") from None
 
     build_in = doc.get("build")
     if not isinstance(build_in, dict):
@@ -391,6 +442,15 @@ def _source_span(sources: list[str], sem: dict) -> tuple[str, str]:
         con.close()
 
 
+def _read_rows(sql: str):
+    """只读连接跑一条查询并返回全部行（供 recent_partitions 复用同一分区取法）。"""
+    con = duckdb.connect(str(spec_validate.ROOT / "adquest.duckdb"), read_only=True)
+    try:
+        return con.execute(sql).fetchall()
+    finally:
+        con.close()
+
+
 def validate_new_spec(spec: dict, *, sem: dict | None = None) -> list[str]:
     """新需求 spec 的完整预检：结构/语义层校验 + Developer SQL 生成预演 + 用例派生覆盖。
 
@@ -405,7 +465,10 @@ def validate_new_spec(spec: dict, *, sem: dict | None = None) -> list[str]:
         plan = developer.plan_build(spec, sem)
         ddl = developer.build_ddl(plan)
         span = _source_span(list(spec.get("source_tables") or []), sem)
-        window = developer.resolve_window(spec["refresh_range"], span)
+        window = developer.resolve_window(
+            spec["refresh_range"], span,
+            partitions=developer.recent_partitions(
+                lambda q: _read_rows(q), list(spec.get("source_tables") or [])))
         load_sql = developer.build_load_sql(plan, window)
         # 静态校验也放进预演：白名单列 / 方言 / 受限列授权 / 命名等问题若等到 Developer 才报，
         # 草案已经冻结，只能靠打回重修空耗次数（2026-12-17 N261217_dda9 实测）。

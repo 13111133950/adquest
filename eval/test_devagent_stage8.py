@@ -30,6 +30,8 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 sys.path.insert(0, str(ROOT / "eval"))
+# P1-2：Developer 默认走 LLM；单测/离线基线注入确定性构建（不联网、可复现）
+os.environ.setdefault("ADQUEST_DEV_MODE", "deterministic")
 
 import yaml  # noqa: E402
 
@@ -283,7 +285,8 @@ def main() -> int:
             rc == 0 and card.exists() and report_p.exists()
             and rep["offline"] is True and rep["repeat"] == 1, f"rc={rc}")
         chk("门禁结果卡：口径与判据照写；单 Agent 未跑项标「未自动核验」而非 PASS",
-            "未自动核验" in card_txt and "非同模型纯架构对照" in card_txt
+            "未自动核验" in card_txt and "模型口径" in card_txt
+            and "ADQUEST_DEV_MODE=deterministic" in card_txt
             and any("未自动核验" in str(c[2]) and c[0] == "单 Agent 对照"
                     for c in rep["checks"])
             and "--repeat 1" in card_txt and "抽样" in card_txt)

@@ -17,12 +17,15 @@ from __future__ import annotations
 
 import copy
 import json
+import os
 import sys
 import tempfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
+# P1-2：Developer 默认走 LLM；单测/离线基线注入确定性构建（不联网、可复现）
+os.environ.setdefault("ADQUEST_DEV_MODE", "deterministic")
 
 import duckdb  # noqa: E402
 
@@ -85,7 +88,8 @@ def main() -> int:
         chk("A1 闭环返回成功且静态校验 0 违规",
             res["validation"]["ok"] and res["validation"]["violations"] == [])
         chk("回刷窗口=full 取源表全跨度（20260527–20261212）",
-            res["window"] == {"start": "20260527", "end": "20261212", "mode": "full"},
+            {k: res["window"][k] for k in ("start", "end", "mode")}
+            == {"start": "20260527", "end": "20261212", "mode": "full"},
             str(res["window"]))
         chk("产物落文件 ddl.sql / load.sql（runs/stage3_A1/files/）",
             (runs / "stage3_A1" / "files" / "ddl.sql").exists()
@@ -224,6 +228,123 @@ def main() -> int:
         except developer.DeveloperError:
             multi_blocked = True
         chk("多源但未声明 build 计划（不在最小闭环）→ 显式抛错，不硬写错 SQL", multi_blocked)
+
+        # ---------- 8. 「最近 N 天」必须按真实分区取（2026-12-17） ----------
+        # 旧实现按日历天相减：分区一断档，「最近 7 天」覆盖的分区数就不是 7。
+        # 这类错不报错、SQL 全合法，只是答案错——所以拿断档样本钉住。
+        gappy = ["20261101", "20261102", "20261110", "20261120", "20261121", "20261122"]
+        w = developer.resolve_window({"mode": "last_n", "n": 3}, ("20261101", "20261122"),
+                                     partitions=gappy)
+        chk("last_n=3 取末 3 个真实分区（断档不影响），起点 20261120",
+            w["start"] == "20261120" and w["end"] == "20261122" and w["basis"] == "partitions",
+            str(w))
+        cal = developer.resolve_window({"mode": "last_n", "n": 3}, ("20261101", "20261122"))
+        chk("无分区清单时退回日历天减法并标 basis=calendar（不静默冒充分区口径）",
+            cal["basis"] == "calendar" and cal["start"] == "20261120", str(cal))
+        n_over = False
+        try:
+            developer.resolve_window({"mode": "last_n", "n": 9}, ("20261101", "20261122"),
+                                     partitions=gappy)
+        except developer.DeveloperError:
+            n_over = True
+        chk("last_n 超过可用分区数按分区数判（不是按日历跨度判）", n_over)
+
+        # ---------- 9. P1-2：Developer 默认 LLM 生成（注入假模型验证首轮/重试/红线） ----------
+        old_mode = os.environ.pop("ADQUEST_DEV_MODE", None)
+        try:
+            chk("ADQUEST_DEV_MODE 未设时默认 llm（不再默认确定性规则）",
+                developer.sqlgen_mode() == "llm")
+            os.environ["ADQUEST_DEV_MODE"] = "weird"
+            bad_mode = False
+            try:
+                developer.sqlgen_mode()
+            except developer.DeveloperError:
+                bad_mode = True
+            chk("ADQUEST_DEV_MODE 非法值显式报错（不静默猜模式）", bad_mode)
+        finally:
+            if old_mode is None:
+                os.environ.pop("ADQUEST_DEV_MODE", None)
+            else:
+                os.environ["ADQUEST_DEV_MODE"] = old_mode
+
+        calls: list[dict] = []
+
+        def stub(seq):
+            def _chat(messages, **kw):
+                calls.append({"messages": messages, "kw": kw})
+                txt = seq(len(calls) - 1) if callable(seq) else seq
+                class _R:
+                    text = txt
+                    model = kw.get("model", "stub")
+                    prompt_tokens = 120
+                    completion_tokens = 80
+                    cached_tokens = 0
+                    reasoning_tokens = 0
+                    latency_ms = 3
+                return _R()
+            return _chat
+
+        good = json.dumps({"ddl_sql": res["ddl_sql"], "load_sql": res["load_sql"]})
+        bad = json.dumps({"ddl_sql": res["ddl_sql"],
+                          "load_sql": res["load_sql"] + "\nQUALIFY 1=1"})
+        src0 = (plan_a1.get("sources") or [plan_a1["source"]])[0]
+
+        calls.clear()
+        out = developer.llm_generate(plan_a1, res["window"], spec_a1, chat_fn=stub(good))
+        p0 = "\n".join(m["content"] for m in calls[0]["messages"])
+        chk("LLM 生成首轮通过：generated_by=llm / attempts=1 / 只用生成档",
+            out["generated_by"] == "llm" and out["attempts"] == 1
+            and out["model"] == developer.llm.PRIMARY_MODEL
+            and out["ddl_sql"] == res["ddl_sql"] and out["load_sql"] == res["load_sql"],
+            str(out.get("model")))
+        chk("Prompt 含目标表 / 窗口 / 源表列 / 授权受限列（只给规格与计划，不给对话）",
+            spec_a1["target"]["table"] in p0 and res["window"]["start"] in p0
+            and src0 in p0 and "pay_amt" in p0 and "messages" not in p0)
+
+        calls.clear()
+        out2 = developer.llm_generate(plan_a1, res["window"], spec_a1,
+                                      chat_fn=stub(lambda i: bad if i == 0 else good))
+        retry_msg = "\n".join(m["content"] for m in calls[1]["messages"])
+        chk("首轮静态校验不过 → 带错误清单重写，第 2 轮通过（attempts=2，日志两轮）",
+            out2["attempts"] == 2 and len(calls) == 2
+            and "上一轮产物的静态校验错误" in retry_msg and "QUALIFY" in retry_msg
+            and out2["log"][0]["ok"] is False and out2["log"][1]["ok"] is True,
+            retry_msg[-160:])
+
+        blocked = ""
+        try:
+            developer.llm_generate(plan_a1, res["window"], spec_a1, chat_fn=stub(bad),
+                                   max_attempts=2)
+        except developer.DeveloperError as exc:
+            blocked = str(exc)
+        chk("连续 2 轮静态校验不过 → 抛 DeveloperError（不静默退回确定性兜底）",
+            "2 轮" in blocked, blocked[:120])
+
+        esc = False
+        try:
+            developer.llm_generate(plan_a1, res["window"], spec_a1, chat_fn=stub(good),
+                                   model=developer.llm.ESCALATE_MODEL)
+        except developer.DeveloperError:
+            esc = True
+        chk("Developer 拒绝升级档（Qwen4-Max 红线不越过）", esc)
+
+        calls.clear()
+        developer.llm_generate(plan_a1, res["window"], spec_a1, chat_fn=stub(good),
+                               feedback=[{"rule": "tester", "message": "抽查行数不一致-xyz"}])
+        fb_msg = "\n".join(m["content"] for m in calls[0]["messages"])
+        chk("评审打回理由进入下一轮 prompt", "抽查行数不一致-xyz" in fb_msg)
+
+        os.environ["ADQUEST_DEV_MODE"] = "llm"
+        try:
+            calls.clear()
+            res_llm = developer.run_spec(spec_a1, run_id="stage3_llm_stub",
+                                         runs_dir=td_path / "runs_llm", chat_fn=stub(good))
+            chk("run_spec 默认模式=LLM：注入假模型生成并沙箱执行成功（行数对齐）",
+                res_llm["generation"]["generated_by"] == "llm"
+                and res_llm["rows"] == res["rows"] and len(calls) == 1,
+                str(res_llm.get("generation")))
+        finally:
+            os.environ["ADQUEST_DEV_MODE"] = "deterministic"
 
     print(f"\n{ok} / {total} 通过")
     return 0 if ok == total else 1

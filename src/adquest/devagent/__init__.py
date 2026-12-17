@@ -222,7 +222,28 @@ token AYZgdDysToNoRYxkD0ocVYTGnjb）。与项目二（generation / retrieval / s
   替代原 `keepViewport`（恢复原阅读位置仍会停在页面靠下的确认按钮处）
 - 自测：`eval/test_devagent_console.py` 97/97、`eval/test_devagent_new_demand.py` 57/57（页面 1.4.5 断言）；stage1–8 + bc + gate_auto 全绿
 
-阶段 0–8.13 已收口（2026-12-17）。
+阶段 8.14（2026-12-17，P0-1 / P1-2 / last_n 三项）：
+- `semantic_register.py`（P0-1）—— 交付表发布上线后**自动登记语义库**：`workflow.publish_delivery` 成功且落真实底库
+  （非 `ADQUEST_BASE_DB` 临时副本）时调用 `register`：从真库体检（表存在 / 列合法 / grain 键 count distinct 唯一 /
+  无全 NULL 列 / 前缀 mid·adm·dim）→ 导 `data/<table>.csv` → 追加 `sql/schema.sql` DDL → 往 `semantic/tables.yaml`
+  的 `joins:` 前插表条目（列从真库实际结构派生、中文名取 spec `output_columns`、restricted 列标 exposure、
+  唯一键取 grain 键）→ 重生成 `sql/schema_hive.sql` → 跑 `semantic/loader.py` + `scripts/check_naming.py` 验证；
+  任一不过逐字节回滚三份文本并删 csv（发布本身不回滚）。指标不自动登记（口径须业务确认）。
+  `scripts/load.py` 去 `== 22` 硬断言改 `≥22` + 每表必须有 CSV；`eval/test_service.py` `/health` 表总数改 `≥22`
+- `developer.py`（P1-2）—— Developer **默认走生成档模型**（`ADQUEST_DEV_MODE` 默认 `llm`）：`llm_generate` 把冻结规格 +
+  建表计划 + 源表列 + 窗口 + 授权受限列 + 上一轮错误/评审打回理由交给 `qwen4-35b-a3b`（T=0，拒升级档 Max），
+  输出 JSON `{ddl_sql, load_sql}`；静态校验（`validate_output`，新增缺列检查）或沙箱执行（`execute_fn`，每轮新
+  `Sandbox` 拷干净底库）不过就把错误清单回喂重写（≤2 轮），仍不过抛 `DeveloperError` 不静默退回确定性；
+  `ADQUEST_DEV_MODE=deterministic` 保留确定性构建为单测/离线基线注入（8 个 devagent 测试 + `devagent_gate.py --offline`
+  自动注入）；`run_spec` 结果带 `generation`（generated_by/model/attempts/usage）与 `usage` 供 loop 预算计费；
+  `workflow.step_developer` 记 generation 并在日志写明 LLM(model·第 N 轮) 或确定性注入；`devagent_gate.py` 结果卡
+  限制文案改为「模型口径」（非 offline 多 Agent 与单 Agent 同模型）
+- `resolve_window` / `spec/new_demand.py`（last_n 口径，2026-12-17）—— ① `last_n` 改按源表**真实分区**取末 N 个
+  （`recent_partitions`，`basis: partitions`；无分区清单退回日历天减法并标 `basis: calendar`），Tester 复用同一实现；
+  ② `new_demand.normalize_spec` 从需求原文确定性抽取「最近 N 天」（含中文数字「三十」等）覆盖模型给的
+  `refresh_range`，模型给 full 也纠正
+
+阶段 0–8.13 已收口（2026-12-17）。阶段 8.14（P0-1 / P1-2 / last_n）同日完成。
 """
 
-__version__ = "0.15.3"
+__version__ = "0.16.0"

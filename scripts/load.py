@@ -22,7 +22,10 @@ SCHEMA = "adadm"   # 库名即项目名，与 sql/schema.sql 的 CREATE SCHEMA �
 tables = [r[0] for r in con.execute(
     "select table_name from information_schema.tables "
     "where table_schema = ? order by 1", [SCHEMA]).fetchall()]
-assert len(tables) == 22, f"表数异常：{len(tables)}"
+assert len(tables) >= 22, f"表数异常：{len(tables)}（基线 22 张，交付登记只会增不会减）"
+_no_csv = [t for t in tables if not (ROOT / "data" / f"{t}.csv").exists()]
+if _no_csv:
+    raise SystemExit(f"物理库表缺少 CSV（schema.sql 有、data/ 无）：{_no_csv}")
 
 print("=== 装载 ===")
 for t in tables:

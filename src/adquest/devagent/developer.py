@@ -6,16 +6,22 @@
   1. **冻结规格** ``spec.json``（必须经 ``analyst.load_frozen``，校验和不对直接拒）；
   2. **按规格检索到的语义层单元**（复用项目二 202 单元混合检索；向量不可用退回 BM25）。
 
+**SQL 由生成档模型写（P1-2，2026-12-17）**：``run_spec`` 默认 ``ADQUEST_DEV_MODE=llm`` ——
+把冻结规格 + 建表计划 + 源表结构 + 窗口交给 ``qwen4-35b-a3b`` 写 ``ddl_sql`` / ``load_sql``
+（temperature=0，绝不放升级档 Max）；静态校验或沙箱执行不过就把错误清单回喂重写（≤2 轮）。
+``ADQUEST_DEV_MODE=deterministic`` 只用于单测 / 离线基线注入（``build_ddl`` / ``build_load_sql``
+确定性构建保留为注入路径，不再默认生效）；LLM 失败不静默退回确定性。
+
 产物落文件不靠上下文传递：``runs/<run_id>/files/ddl.sql`` 与 ``load.sql``。
-生成后先过静态校验，零违规才执行；有错只试一轮确定性修复，修不好就抛错不硬跑：
+生成后先过静态校验；模型不是判据，校验器与沙箱才是：
   · R1–R19：复用 ``adquest.generation.validate.check_sql``（含 R19 窗口越界）；
   · 命名：复用 ``scripts/check_naming.py`` 的 TABLE_RE / LAYERS 判 mid_/adm_/dim_；
   · 方言：复用 ``scripts/check_dialect.py`` 的 lint（禁 QUALIFY / :: / nvl / 日期函数）；
   · 列权限：只能使用规格 ``restricted_columns`` 显式授权的受限列（如 A1 的 pay_amt），
     PII 永不出现；未授权交给静态校验 R4 + 沙箱双重拦截。
 
-最小闭环（阶段 3 验收范围）：**单源表、按粒度分组、可加列求和**的建表任务（A1）。
-其它形态（多源 join / 非可加列口径）显式抛 ``DeveloperError``，不硬写一条看起来对的 SQL。
+窗口「最近 N 天」按源表**真实分区**取末 N 个（``resolve_window(..., partitions=...)``），
+不按日历天相减（分区有断档就错）。
 
 用法：
     python -m adquest.devagent.developer --task A1 --specs build/devagent/specs
@@ -27,6 +33,7 @@ from __future__ import annotations
 import argparse
 import copy
 import json
+import os
 import re
 import sys
 from datetime import datetime, timedelta
@@ -37,6 +44,7 @@ from sqlglot import exp
 
 from .sandbox import Sandbox, WORK_SCHEMA
 from .spec import analyst, validate as spec_validate
+from ..generation import llm
 from ..generation.validate import check_sql
 from ..retrieval import build_units, corpus_text, load_schema
 from ..retrieval.hybrid import HybridSearcher
@@ -275,29 +283,63 @@ def plan_build(spec: dict, sem: dict | None = None) -> dict:
 # --------------------------------------------------------------------------- #
 # 窗口与 SQL 生成
 # --------------------------------------------------------------------------- #
-def resolve_window(refresh_range: dict, data_span: tuple[str, str]) -> dict:
-    """回刷范围 → (start_dt, end_dt)。full = 源表全跨度；last_n = 末 N 个分区；range 原样。"""
+def resolve_window(refresh_range: dict, data_span: tuple[str, str],
+                   partitions: list[str] | None = None) -> dict:
+    """回刷范围 → (start_dt, end_dt)。full = 源表全跨度；last_n = 末 N 个分区；range 原样。
+
+    ``last_n`` 的**取法决定口径对不对**（2026-12-17 修）：
+      传了 ``partitions``（源表真实 dt 分区清单）→ 取**末 N 个真实分区**，缺失日期不影响结果；
+      没传 → 退化成「max_dt 往前减 N-1 个日历日」并标 ``basis=calendar``。
+    旧实现一律用日历天相减，只要中间有断档（周更表、补数延迟、节假日不产数），
+    「最近 7 天」实际覆盖的分区数就不是 7，结果既不报错也不稳定 —— 这类错最难发现。
+    """
     min_dt, max_dt = data_span
     mode = refresh_range.get("mode")
     if mode == "full":
-        start, end = min_dt, max_dt
+        start, end, basis = min_dt, max_dt, "span"
     elif mode == "last_n":
         n = int(refresh_range.get("n") or 0)
         if n <= 0:
             raise DeveloperError(f"last_n 的 n 非法：{refresh_range!r}")
-        end = max_dt
-        start = (datetime.strptime(max_dt, "%Y%m%d") - timedelta(days=n - 1)).strftime("%Y%m%d")
-        if start < min_dt:
-            raise DeveloperError(f"last_n={n} 超出源表数据起点 {min_dt}（推不出边界应反问）")
+        if partitions:
+            parts = sorted({str(p) for p in partitions if p})
+            if n > len(parts):
+                raise DeveloperError(
+                    f"last_n={n} 超出源表可用分区数 {len(parts)}（{parts[0]}–{parts[-1]}，推不出边界应反问）")
+            start, end, basis = parts[-n], parts[-1], "partitions"
+        else:
+            end = max_dt
+            start = (datetime.strptime(max_dt, "%Y%m%d") - timedelta(days=n - 1)).strftime("%Y%m%d")
+            if start < min_dt:
+                raise DeveloperError(f"last_n={n} 超出源表数据起点 {min_dt}（推不出边界应反问）")
+            basis = "calendar"
     elif mode == "range":
-        start, end = refresh_range.get("start_dt"), refresh_range.get("end_dt")
+        start, end, basis = refresh_range.get("start_dt"), refresh_range.get("end_dt"), "explicit"
         if not (re.fullmatch(r"\d{8}", str(start or "")) and re.fullmatch(r"\d{8}", str(end or ""))):
             raise DeveloperError(f"range 模式缺合法 start_dt/end_dt：{refresh_range!r}")
         if start > end:
             raise DeveloperError(f"range 起止颠倒：{start} > {end}")
     else:
         raise DeveloperError(f"refresh_range.mode 不支持：{mode!r}")
-    return {"start": start, "end": end, "mode": mode}
+    return {"start": start, "end": end, "mode": mode, "basis": basis}
+
+
+def recent_partitions(fetch, sources: list[str], *, limit: int = 400) -> list[str]:
+    """取若干源表的全部 dt 分区（并集，升序）。
+
+    ``fetch(sql) -> rows`` 由调用方注入（Developer 走沙箱、Tester 走只读连接），
+    这样「末 N 个真实分区」只有一个实现，不会两边各算一套。
+    """
+    seen: set[str] = set()
+    for s in sources:
+        _ident_sql(s, "源表名")
+        try:
+            for row in fetch(f"SELECT DISTINCT dt FROM adadm.{s} ORDER BY dt DESC LIMIT {int(limit)}"):
+                if row and row[0] is not None:
+                    seen.add(str(row[0]))
+        except Exception:  # noqa: BLE001  维表无 dt / 表不存在：跳过，边界由 span 计算报错
+            continue
+    return sorted(seen)
 
 
 def build_ddl(plan: dict) -> str:
@@ -664,6 +706,224 @@ def build_load_sql(plan: dict, window: dict) -> str:
 
 
 # --------------------------------------------------------------------------- #
+# LLM 生成（P1-2）：Developer 默认走生成档模型，确定性构建只在测试注入时启用
+# --------------------------------------------------------------------------- #
+SQLGEN_ENV = "ADQUEST_DEV_MODE"
+LLM_MAX_ATTEMPTS = 2
+LLM_MAX_TOKENS = 3000
+
+
+def sqlgen_mode() -> str:
+    """生成模式：默认 ``llm``（真调生成档模型）；``ADQUEST_DEV_MODE=deterministic`` 仅测试/离线基线注入。"""
+    mode = (os.environ.get(SQLGEN_ENV) or "llm").strip().lower()
+    if mode not in ("llm", "deterministic"):
+        raise DeveloperError(f"{SQLGEN_ENV} 只认 llm / deterministic，得到 {mode!r}")
+    return mode
+
+
+_GEN_SYSTEM = """你是数仓数据研发（Developer）。只根据给定的冻结规格与建表计划写两条 SQL，输出一个 JSON 对象：
+{"ddl_sql": "...", "load_sql": "..."}
+
+硬约束（任一违反都会被静态校验打回，你要按错误清单重写）：
+1. ddl_sql：DuckDB 建表语句，建到沙箱工作 schema dev（可带 CREATE SCHEMA IF NOT EXISTS dev;）：
+   CREATE TABLE dev.<目标表> (列名 类型, ..., PRIMARY KEY (<粒度键>));
+   - 列必须与「建表计划.output_columns」完全一致（名称、类型、一个不多一个不少）；dt 用 VARCHAR；
+   - PRIMARY KEY 必须覆盖全部粒度键。
+2. load_sql：DuckDB 装载语句：
+   INSERT INTO dev.<目标表> (<目标列，按 output_columns 顺序>) SELECT ... FROM adadm.<源表> ...;
+3. 只能引用「源表结构」里列出的列；restricted 列只有出现在「已授权受限列」里才可用；PII 永不出现。
+4. 必须用 WHERE 把 dt 限定在给定窗口内（8 位 yyyyMMdd 字面量），不许用日期函数。
+5. 禁用：QUALIFY、:: 类型转换（用 CAST(x AS type)）、nvl（用 coalesce）、LATERAL VIEW。
+6. 建表计划语义：
+   - 简单计划（无 build）：输出列里的粒度键与其余键列 GROUP BY，agg=SUM 的列写 SUM(col)；
+   - build 计划按声明逐项实现：
+     · sources 多张源表 → 各自按粒度和 day_columns 汇总后 UNION ALL（列名/类型对齐）；
+     · joins（星型挂载）：先把左表按关联键聚合为子查询（别名 b），每张右表**先按 join keys
+       GROUP BY 聚合成子查询 jN**，再 `LEFT JOIN 子查询 jN ON b.k = jN.k AND ...`；
+       不要直接 JOIN 原始源表（语义层 join 图只认声明过的连接键，直接连原始表会报 R11_JOIN_KEY）；
+     · 维表（dim_*）挂载同理：先把它按连接键 GROUP BY（其余要用到的列用 ANY_VALUE/MAX 带出），
+       如 `(SELECT game_id, ANY_VALUE(principle_id) AS principle_id, ANY_VALUE(industry_id)
+       AS industry_id FROM adadm.dim_game_df GROUP BY game_id) dj ON s.game_id = dj.game_id`，
+       直接 JOIN 维表原始表会报 R12_JOIN_FANOUT；
+     · day_columns：按 dt 聚合，agg=sum → SUM(col)、agg=max → MAX(col)、
+       agg=count_distinct → COUNT(DISTINCT col)；带 filter 时用 CASE WHEN 条件 THEN col END
+       （sum 加 ELSE 0）；
+     · window_columns：在 (非 dt 粒度键) 分区、dt 排序的滚动窗口上 SUM(base) OVER (
+       PARTITION BY <非dt键> ORDER BY dt ROWS BETWEEN days-1 PRECEDING AND CURRENT ROW)，avg=true 再 ÷ days；
+     · ratio_columns：CAST(num AS DOUBLE) / NULLIF(den, 0)；add_columns：terms 逐项相加。
+7. 窗口 start/end 已由代码算好，照抄，不许自己改。
+只输出 JSON，不要解释文字。"""
+
+
+def _source_brief(plan: dict, sem: dict) -> str:
+    """源表列清单（名 + 类型 + exposure 标记），只给计划里声明的源表。"""
+    sources = plan.get("sources") or [plan["source"]]
+    lines = []
+    for s in sources:
+        tab = sem["tables"].get(s) or {}
+        cols = []
+        for c in tab.get("columns") or []:
+            exp = c.get("exposure", "query")
+            mark = f"[{exp}]" if exp != "query" else ""
+            cols.append(f"{c['n']} {c.get('type', '')}{mark}")
+        lines.append(f"- adadm.{s}: " + ", ".join(cols))
+    return "\n".join(lines)
+
+
+def _plan_brief(plan: dict, window: dict) -> dict:
+    brief = {
+        "target_schema": WORK_SCHEMA,
+        "target_table": plan["target"],
+        "layer": plan["layer"],
+        "grain_keys": plan["grain_keys"],
+        "sources": plan.get("sources") or [plan["source"]],
+        "output_columns": [
+            {"name": c["name"], "type": c["type"], "agg": c.get("agg") or "key"}
+            for c in plan["columns"]
+        ],
+        "window": {"start_dt": window["start"], "end_dt": window["end"],
+                   "mode": window.get("mode")},
+    }
+    if plan.get("mode") == "build":
+        brief["build"] = plan["build"]
+    return brief
+
+
+def _llm_messages(plan: dict, window: dict, spec: dict, sem: dict, *,
+                  errors: list[str] | None = None,
+                  feedback: list[dict] | None = None) -> list[dict]:
+    """Developer 只看：冻结规格 + 建表计划 + 源表结构 + 上一轮错误/打回理由（不读对话历史）。"""
+    spec_brief = {k: spec.get(k) for k in
+                  ("task_id", "target", "source_tables", "metrics", "refresh_range",
+                   "build", "output_columns", "restricted_columns") if k in spec}
+    spec_brief["business_ask"] = str((spec.get("raw") or {}).get("business_ask") or "")
+    parts = [
+        "## 冻结规格（唯一依据，不得改口径）\n" + json.dumps(spec_brief, ensure_ascii=False, indent=2),
+        "## 建表计划\n" + json.dumps(_plan_brief(plan, window), ensure_ascii=False, indent=2),
+        "## 源表结构（只能引用这些列；[restricted]=受限列，[pii]=永不可用）\n" + _source_brief(plan, sem),
+        "## 已授权受限列\n" + json.dumps(sorted(spec.get("restricted_columns") or []),
+                                    ensure_ascii=False),
+    ]
+    if feedback:
+        fb = [f"- [{r.get('rule')}] {r.get('message')}"
+              for r in feedback if isinstance(r, dict) and r.get("message")]
+        if fb:
+            parts.append("## 上一轮被评审打回的理由（逐条解决后再重写）\n" + "\n".join(fb[:12]))
+    if errors:
+        parts.append("## 上一轮产物的静态校验错误（逐条修掉后再重写）\n"
+                     + "\n".join(f"- {e}" for e in errors[:20]))
+    parts.append('输出格式：只输出一个 JSON 对象 {"ddl_sql": "…", "load_sql": "…"}，'
+                 '两段完整可执行 SQL，不要额外文字。')
+    return [
+        {"role": "system", "content": _GEN_SYSTEM},
+        {"role": "user", "content": "\n\n".join(parts)},
+    ]
+
+
+def _extract_sql_json(text: str) -> tuple[str, str]:
+    raw = str(text or "").strip()
+    m = re.search(r"```(?:json)?\s*(\{.*?\})\s*```", raw, re.S)
+    if m:
+        raw = m.group(1)
+    else:
+        i, j = raw.find("{"), raw.rfind("}")
+        if i >= 0 and j > i:
+            raw = raw[i:j + 1]
+    try:
+        doc = json.loads(raw)
+    except Exception as exc:  # noqa: BLE001
+        raise DeveloperError(f"模型输出不是合法 JSON：{exc}") from exc
+    if not isinstance(doc, dict):
+        raise DeveloperError("模型输出 JSON 顶层不是对象")
+    ddl = doc.get("ddl_sql") or doc.get("ddl")
+    load = doc.get("load_sql") or doc.get("load")
+    if not (isinstance(ddl, str) and ddl.strip() and isinstance(load, str) and load.strip()):
+        raise DeveloperError("模型输出 JSON 缺 ddl_sql / load_sql 字符串")
+    return ddl, load
+
+
+def _llm_usage(reply, model: str) -> dict:
+    """与批量对照口径一致的 usage（含 tokens 合计与按 config/models.yaml 单价算的元）。"""
+    pt = int(getattr(reply, "prompt_tokens", 0) or 0)
+    ct = int(getattr(reply, "completion_tokens", 0) or 0)
+    cached = int(getattr(reply, "cached_tokens", 0) or 0)
+    cost = 0.0
+    try:
+        from .batch import _cost_cny  # 单价唯一源（config/models.yaml），延迟导入避免循环
+        cost = _cost_cny(pt, ct, cached)
+    except Exception:  # noqa: BLE001
+        pass
+    return {
+        "model": getattr(reply, "model", model),
+        "prompt_tokens": pt,
+        "completion_tokens": ct,
+        "cached_tokens": cached,
+        "reasoning_tokens": int(getattr(reply, "reasoning_tokens", 0) or 0),
+        "latency_ms": int(getattr(reply, "latency_ms", 0) or 0),
+        "tokens": pt + ct,
+        "cost_cny": cost,
+    }
+
+
+def llm_generate(plan: dict, window: dict, spec: dict, *,
+                 errors: list[str] | None = None,
+                 feedback: list[dict] | None = None,
+                 chat_fn=None, model: str | None = None,
+                 max_attempts: int = LLM_MAX_ATTEMPTS,
+                 execute_fn=None) -> dict:
+    """生成档模型写 ddl.sql + load.sql；静态校验/沙箱执行不过就带着错误清单重写（≤max_attempts 轮）。
+
+    白名单 / 禁方言 / restricted 授权 / 窗口越界 / 命名 / 主键覆盖粒度都由
+    ``validate_output`` 兜底；``execute_fn(ddl, load) -> rows`` 传了才在沙箱真跑
+    （执行期错误如 BinderException 同样回喂重写）——模型不是判据，校验器与沙箱才是。
+    """
+    chat_fn = chat_fn or llm.chat
+    use_model = model or llm.PRIMARY_MODEL
+    if use_model == llm.ESCALATE_MODEL:
+        raise DeveloperError(
+            f"Developer 禁止使用升级档 {llm.ESCALATE_MODEL}（需用户明确确认；默认用 {llm.PRIMARY_MODEL}）")
+    if use_model != llm.PRIMARY_MODEL:
+        raise DeveloperError(f"Developer 只许用生成档 {llm.PRIMARY_MODEL}，得到 {use_model}")
+    sem = spec_validate.load_semantics()
+    errs = list(errors or [])
+    log: list[dict] = []
+    attempts = max(int(max_attempts), 1)
+    for attempt in range(1, attempts + 1):
+        messages = _llm_messages(plan, window, spec, sem, errors=errs, feedback=feedback)
+        try:
+            reply = chat_fn(messages, model=use_model, temperature=0.0,
+                            max_tokens=LLM_MAX_TOKENS)
+        except llm.NeedsApproval:
+            raise
+        except Exception as exc:  # noqa: BLE001
+            raise DeveloperError(
+                f"调用模型失败：{type(exc).__name__}: {exc}") from exc
+        usage = _llm_usage(reply, use_model)
+        rows = None
+        try:
+            ddl_sql, load_sql = _extract_sql_json(reply.text)
+            errs = validate_output(spec, plan, ddl_sql, load_sql, window)
+        except DeveloperError as exc:
+            ddl_sql = load_sql = None
+            errs = [str(exc)]
+        except Exception as exc:  # noqa: BLE001
+            ddl_sql = load_sql = None
+            errs = [f"{type(exc).__name__}: {exc}"]
+        if not errs and execute_fn is not None:
+            try:
+                rows = int(execute_fn(ddl_sql, load_sql))
+            except Exception as exc:  # noqa: BLE001
+                errs = [f"[SANDBOX] 沙箱执行失败：{type(exc).__name__}: {exc}"[:400]]
+        log.append({"attempt": attempt, "ok": not errs, "errors": errs[:14], "usage": usage})
+        if not errs:
+            return {"ddl_sql": ddl_sql, "load_sql": load_sql, "generated_by": "llm",
+                    "model": usage["model"], "attempts": attempt, "usage": usage,
+                    "rows": rows, "log": log, "errors": []}
+    raise DeveloperError(
+        f"LLM 生成未通过校验/执行（已尝试 {attempts} 轮）：" + "；".join(errs[:8]))
+
+
+# --------------------------------------------------------------------------- #
 # 静态校验（命名 / 方言 / R1–R19）
 # --------------------------------------------------------------------------- #
 def validate_ddl(spec: dict, plan: dict, ddl_sql: str) -> list[str]:
@@ -716,6 +976,9 @@ def validate_ddl(spec: dict, plan: dict, ddl_sql: str) -> list[str]:
     extra = got_cols - want_cols
     if extra:
         errs.append(f"[DDL] 出现计划外列：{sorted(extra)}")
+    missing = want_cols - got_cols
+    if missing:
+        errs.append(f"[DDL] 缺少计划内列：{sorted(missing)}")
     # 主键必须覆盖粒度键（保证主键唯一可执行）
     pk = None
     for e in (schema.expressions if schema is not None else []):
@@ -820,11 +1083,13 @@ def _split_statements(script: str) -> list[str]:
 
 def run_spec(spec: dict, *, run_id: str | None = None,
              runs_dir: Path | str | None = None,
-             feedback: list[dict] | None = None) -> dict:
-    """对一份已冻结（已校验）的 spec 跑 Developer 最小闭环。
+             feedback: list[dict] | None = None,
+             chat_fn=None) -> dict:
+    """对一份已冻结（已校验）的 spec 跑 Developer 闭环。
 
     ``feedback`` 只带上一轮被打回的理由（最新一轮的 reasons，不读整段历史）；
-    当前确定性生成器不改写 SQL，只留档供后续接入模型重生成时消费。
+    LLM 生成把 feedback 与上一轮校验错误一起喂给下一轮重写；
+    ``chat_fn`` 仅供单测注入假模型（默认 ``llm.chat``）。
     """
     errs = spec_validate.validate_spec(spec)
     if errs:
@@ -852,30 +1117,69 @@ def run_spec(spec: dict, *, run_id: str | None = None,
         span_mins.append(str(row[0]))
         span_maxs.append(str(row[1]))
     span = (min(span_mins), max(span_maxs))
-    window = resolve_window(spec["refresh_range"], (str(span[0]), str(span[1])))
+    # 传真实分区清单：last_n 才能取「末 N 个真实分区」，而不是减 N-1 个日历日
+    window = resolve_window(spec["refresh_range"], (str(span[0]), str(span[1])),
+                            partitions=recent_partitions(
+                                lambda q: sandbox.execute_sql(q)["rows"], dated_sources))
     context = retrieve_context(spec)
 
-    ddl_sql = build_ddl(plan)
-    load_sql = build_load_sql(plan, window)
-    violations = validate_output(spec, plan, ddl_sql, load_sql, window)
+    # P1-2：默认真调生成档模型写 SQL（校验/执行不过带错误清单重写）；确定性构建只在显式注入时启用
+    mode = sqlgen_mode()
     repaired = False
-    if violations:
-        fixed = repair_once(load_sql, violations)
-        if fixed is not None:
-            violations = validate_output(spec, plan, ddl_sql, fixed, window)
-            repaired = True
-            load_sql = fixed
-    if violations:
-        raise DeveloperError("静态校验未通过：" + "；".join(violations[:8]))
+    if mode == "llm":
+        sandbox.close()  # 让出 work.duckdb：每轮由新 Sandbox 从底库重拷一份干净副本
+        holder: dict = {}
 
-    sandbox.write_file("ddl.sql", ddl_sql)
-    sandbox.write_file("load.sql", load_sql)
-    for stmt in _split_statements(ddl_sql):
-        sandbox.execute_sql(stmt)
-    sandbox.execute_sql(load_sql)
-    rows = sandbox.execute_sql(f"SELECT COUNT(*) AS n FROM {WORK_SCHEMA}.{plan['target']}")["rows"][0][0]
-    if not rows:
-        raise DeveloperError(f"建表成功但装载 0 行：{plan['target']}")
+        def _execute(ddl_try: str, load_try: str) -> int:
+            sb = Sandbox(rid, runs_dir=runs_dir,
+                         allowed_restricted=set(spec.get("restricted_columns") or []))
+            try:
+                for stmt in _split_statements(ddl_try):
+                    sb.execute_sql(stmt)
+                sb.execute_sql(load_try)
+                n = int(sb.execute_sql(
+                    f"SELECT COUNT(*) AS n FROM {WORK_SCHEMA}.{plan['target']}"
+                )["rows"][0][0])
+                if not n:
+                    raise DeveloperError(f"建表成功但装载 0 行：{plan['target']}")
+            except Exception:
+                sb.close()
+                raise
+            holder["sandbox"] = sb
+            return n
+
+        gen_res = llm_generate(plan, window, spec, feedback=feedback, chat_fn=chat_fn,
+                               execute_fn=_execute)
+        sandbox = holder["sandbox"]
+        ddl_sql, load_sql = gen_res["ddl_sql"], gen_res["load_sql"]
+        rows = int(gen_res["rows"])
+        sandbox.write_file("ddl.sql", ddl_sql)
+        sandbox.write_file("load.sql", load_sql)
+        generation = {"generated_by": "llm", "model": gen_res["model"],
+                      "attempts": gen_res["attempts"], "usage": gen_res["usage"]}
+    else:
+        ddl_sql = build_ddl(plan)
+        load_sql = build_load_sql(plan, window)
+        violations = validate_output(spec, plan, ddl_sql, load_sql, window)
+        if violations:
+            fixed = repair_once(load_sql, violations)
+            if fixed is not None:
+                violations = validate_output(spec, plan, ddl_sql, fixed, window)
+                repaired = True
+                load_sql = fixed
+        if violations:
+            raise DeveloperError("静态校验未通过：" + "；".join(violations[:8]))
+        generation = {"generated_by": "deterministic"}
+        sandbox.write_file("ddl.sql", ddl_sql)
+        sandbox.write_file("load.sql", load_sql)
+        for stmt in _split_statements(ddl_sql):
+            sandbox.execute_sql(stmt)
+        sandbox.execute_sql(load_sql)
+        rows = sandbox.execute_sql(
+            f"SELECT COUNT(*) AS n FROM {WORK_SCHEMA}.{plan['target']}")["rows"][0][0]
+        if not rows:
+            raise DeveloperError(f"建表成功但装载 0 行：{plan['target']}")
+        rows = int(rows)
 
     return {
         "task_id": spec["task_id"],
@@ -887,6 +1191,8 @@ def run_spec(spec: dict, *, run_id: str | None = None,
         "load_sql": load_sql,
         "window": window,
         "rows": int(rows),
+        "generation": generation,
+        "usage": generation.get("usage"),
         "validation": {"ok": True, "violations": [], "repaired": repaired},
         "context": context,
         "feedback": list(feedback or []),

@@ -42,6 +42,8 @@ ROOT = Path(__file__).resolve().parents[1]
 os.environ.setdefault("ADQUEST_NO_PUBLISH", "1")  # 单测默认不改真实底库；上线发布用例用临时副本库显式验证
 sys.path.insert(0, str(ROOT / "src"))
 sys.path.insert(0, str(ROOT / "eval"))
+# P1-2：Developer 默认走 LLM；单测/离线基线注入确定性构建（不联网、可复现）
+os.environ.setdefault("ADQUEST_DEV_MODE", "deterministic")
 
 from adquest.devagent import demand, developer, reviewer, webapp, workflow  # noqa: E402
 from adquest.devagent.spec import analyst, new_demand, validate as spec_validate  # noqa: E402
@@ -231,6 +233,32 @@ def main() -> int:
             and sp_traffic["acceptance"][-1] == "dt 跨度与源表窗口一致"
             and set(sp_traffic["build"]["output_columns"]) == {c["name"] for c in sp_traffic["output_columns"]},
             str(errs_t)[:200])
+
+        # 「最近 N 天」以需求原文为准，不让模型给 full（2026-12-17）
+        chk("extract_last_n 认阿拉伯数字 / 中文数字，读不到返回 None",
+            (new_demand.extract_last_n("看最近 7 天的消耗") == 7
+             and new_demand.extract_last_n("近三十天走势") == 30
+             and new_demand.extract_last_n("按游戏看每天消耗") is None),
+            f'{new_demand.extract_last_n("看最近 7 天的消耗")}'
+            f'/{new_demand.extract_last_n("近三十天走势")}')
+        doc_win = copy.deepcopy(DOC_TRAFFIC)
+        doc_win["refresh_range"] = {"mode": "full"}
+        sp_win = new_demand.normalize_spec(doc_win, "看最近 7 天的渠道流量", "N261217_cc01", sem)
+        chk("模型给 full 但原文说「最近 7 天」→ 规范化为 last_n=7（原文优先）",
+            sp_win["refresh_range"] == {"mode": "last_n", "n": 7}, str(sp_win["refresh_range"]))
+        doc_win2 = copy.deepcopy(DOC_TRAFFIC)
+        doc_win2["refresh_range"] = {"mode": "last_n", "n": 30}
+        sp_win2 = new_demand.normalize_spec(doc_win2, "看最近的渠道流量", "N261217_cc02", sem)
+        chk("原文没说 N 天时保留模型给的 last_n（不被无端改写）",
+            sp_win2["refresh_range"] == {"mode": "last_n", "n": 30}, str(sp_win2["refresh_range"]))
+        bad_win = False
+        try:
+            new_demand.normalize_spec(
+                {**copy.deepcopy(DOC_TRAFFIC), "refresh_range": {"mode": "last_n", "n": 0}},
+                "看渠道流量", "N261217_cc03", sem)
+        except new_demand.NewDemandError:
+            bad_win = True
+        chk("last_n 的 n 非法（0）显式报错，不静默当成 full", bad_win)
 
         doc_dim = {
             "target": {"layer": "mid", "table": "mid_industry_traffic_1d", "grain": "industry_id × dt"},
@@ -685,10 +713,12 @@ def main() -> int:
                 r_after = demand.recommend("从 mid_traffic_channel_1d 看每天各渠道流量（DAU、新增）",
                                            db_path=copy_db)
                 rm_after = r_after.get("recommended") or {}
-                chk("交付放行 → 目标表发布上线 adadm.mid_traffic_channel_1d（可只读查询；同需求再提改为推荐已有表）",
+                chk("交付放行 → 目标表发布上线 adadm.mid_traffic_channel_1d（可只读查询；同需求再提改为推荐已有表；"
+                    "副本库发布不登记真实语义层 registered.skipped=True）",
                     before["online"] is False
                     and pub.get("published") is True and pub.get("table") == "mid_traffic_channel_1d"
                     and pub.get("rows", 0) > 0
+                    and (pub.get("registered") or {}).get("skipped") is True
                     and after["online"] is True and after["rows"] == pub.get("rows")
                     and s_pub["final"]["approved_by"] == "数据研发工程师"
                     and "目标表上线 adadm.mid_traffic_channel_1d" in

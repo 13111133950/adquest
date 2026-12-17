@@ -389,10 +389,12 @@ def _window_for(spec: dict) -> tuple[tuple[str, str], dict]:
         for s in dated:
             row = con.execute(f"SELECT MIN(dt), MAX(dt) FROM adadm.{s}").fetchone()
             spans.append((str(row[0]), str(row[1])))
+        parts = developer.recent_partitions(
+            lambda q: con.execute(q).fetchall(), dated)
     finally:
         con.close()
     span = (min(a for a, _ in spans), max(b for _, b in spans))
-    window = developer.resolve_window(spec["refresh_range"], span)
+    window = developer.resolve_window(spec["refresh_range"], span, partitions=parts)
     return span, window
 
 

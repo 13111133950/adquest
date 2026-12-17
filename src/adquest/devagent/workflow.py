@@ -55,7 +55,7 @@ import duckdb
 import yaml
 
 from . import demand, developer, harness, reviewer, router, tester
-from .sandbox import RUNS
+from .sandbox import BASE_DB, RUNS
 from .spec import analyst, new_demand, validate as spec_validate
 
 CONSOLE_DIR = RUNS / "console"
@@ -1521,12 +1521,14 @@ def step_developer(sid: str, *, console_dir: Path | str | None = None) -> dict:
             return _detail(session, d)
 
         ddl_sql, load_sql = res["ddl_sql"], res["load_sql"]
+        gen = res.get("generation") or {}
         (a_dir / "ddl.sql").write_text(ddl_sql, encoding="utf-8")
         (a_dir / "load.sql").write_text(load_sql, encoding="utf-8")
         latency_ms = int((time.perf_counter() - t0) * 1000)
         att_rec = _attempt_rec(session, att)
         att_rec.update({
             "developer": "ok", "rows": res.get("rows"), "window": res.get("window"),
+            "generation": gen,
             "validation": res.get("validation"), "tester": None, "reviewer": None,
             "reasons": [], "at": _now(),
         })
@@ -1535,8 +1537,10 @@ def step_developer(sid: str, *, console_dir: Path | str | None = None) -> dict:
         session["feedback"] = None
         session["stage"] = "await_developer_confirm"
         win = res.get("window") or {}
+        gen_txt = (f"LLM({gen.get('model')}·第{gen.get('attempts')}轮)" if gen.get("generated_by") == "llm"
+                   else "确定性注入")
         _log(session, d, "Developer", "generate", "ok",
-             summary=(f"生成建表 DDL + 加工口径（LOAD SQL）：建表 {res.get('rows')} 行 · 窗口 "
+             summary=(f"生成建表 DDL + 加工口径（LOAD SQL，{gen_txt}）：建表 {res.get('rows')} 行 · 窗口 "
                       f"{win.get('start')}~{win.get('end')}（{win.get('mode')}）· "
                       f"静态校验通过（feedback_read={feedback is not None}）；待人工确认产物（可手工修改 DDL / SQL）"),
              attempt=att, feedback_read=feedback is not None,
@@ -1970,6 +1974,10 @@ def publish_delivery(session: dict, d: Path, *, db_path: Path | str | None = Non
     """交付放行后把目标表发布上线到底库 ``adadm.<target>``（用冻结产物 DDL + 加工口径重放）。
 
     - 幂等：``adadm.<target>`` 已有数据（已上线）则跳过，不覆盖已有物理表；
+    - 自动登记语义库：发布到**真实底库**成功后再调用 ``semantic_register.register``，
+      把交付表补进 ``data/*.csv`` / ``sql/schema.sql`` / ``semantic/tables.yaml`` 并重生成 Hive DDL，
+      再跑 loader + check_naming 验证；登记失败不使发布回滚（表已上线，语义层未跟上只是「可查但未登记」）。
+      ``db_path``（或 ``ADQUEST_BASE_DB``）指向临时副本库时不登记，避免污染真实语义层。
     - 发布失败不抛出，返回 ``error`` 记入 ``final.published``（交付本身不因发布回滚）。
     """
     spec = session.get("spec") or {}
@@ -1977,6 +1985,7 @@ def publish_delivery(session: dict, d: Path, *, db_path: Path | str | None = Non
     if not re.match(r"^[A-Za-z_][A-Za-z0-9_]*$", target):
         return {"published": False, "table": target, "error": "DDL缺少合法目标表名"}
     db = demand._db_path(db_path)
+    is_real_db = str(db.resolve()) == str(BASE_DB.resolve())
     if not db.exists():
         return {"published": False, "table": target, "error": f"底库不存在：{db}"}
     cur = demand.table_status(target, db_path=db)
@@ -2004,8 +2013,6 @@ def publish_delivery(session: dict, d: Path, *, db_path: Path | str | None = Non
             con.execute(stmt)
         rows = int(con.execute(f"select count(*) from adadm.{target}").fetchone()[0])
         con.execute("COMMIT")
-        return {"published": True, "table": target, "rows": rows, "at": _now(),
-                "note": f"adadm.{target} 已上线（{rows} 行）"}
     except Exception as exc:  # noqa: BLE001
         try:
             con.execute("ROLLBACK")
@@ -2015,6 +2022,23 @@ def publish_delivery(session: dict, d: Path, *, db_path: Path | str | None = Non
                 "error": f"{type(exc).__name__}: {exc}"[:300]}
     finally:
         con.close()
+
+    # 发布成功 → 真实底库自动登记语义库（临时副本库/单测注入的 db 不登记）
+    reg = {"registered": False, "skipped": True}
+    if is_real_db:
+        try:
+            from . import semantic_register
+            with _PUBLISH_LOCK:
+                reg = semantic_register.register(spec, db)
+        except Exception as exc:  # noqa: BLE001
+            reg = {"registered": False, "error": f"{type(exc).__name__}: {exc}"[:200]}
+    note = f"adadm.{target} 已上线（{rows} 行）"
+    if reg.get("registered"):
+        note += f"；已登记语义库（{'/'.join(reg.get('steps', []))}）"
+    elif reg.get("error"):
+        note += f"；语义库登记失败：{str(reg.get('error'))[:120]}"
+    return {"published": True, "table": target, "rows": rows, "at": _now(),
+            "note": note, "registered": reg}
 
 
 def final_approve(sid: str, *, by: str = DEFAULT_OPERATOR,

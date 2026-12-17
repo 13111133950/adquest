@@ -34,6 +34,8 @@ ROOT = Path(__file__).resolve().parents[1]
 os.environ.setdefault("ADQUEST_NO_PUBLISH", "1")  # 单测不改真实 adadm 底库（上线发布另有专测）
 sys.path.insert(0, str(ROOT / "src"))
 sys.path.insert(0, str(ROOT / "eval"))
+# P1-2：Developer 默认走 LLM；单测/离线基线注入确定性构建（不联网、可复现）
+os.environ.setdefault("ADQUEST_DEV_MODE", "deterministic")
 
 from adquest.devagent import reviewer, webapp, workflow  # noqa: E402
 from adquest.devagent.spec import analyst  # noqa: E402

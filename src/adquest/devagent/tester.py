@@ -91,29 +91,19 @@ def _grain_keys(spec: dict) -> list[str]:
     return keys
 
 
-def _resolve_window(refresh_range: dict, span: tuple[str, str]) -> dict:
-    """回刷范围 → (start, end)。规则与阶段 3 一致：full / last_n / range。"""
-    min_dt, max_dt = span
-    mode = refresh_range.get("mode")
-    if mode == "full":
-        start, end = min_dt, max_dt
-    elif mode == "last_n":
-        n = int(refresh_range.get("n") or 0)
-        if n <= 0:
-            raise TesterError(f"last_n 的 n 非法：{refresh_range!r}")
-        end = max_dt
-        start = (datetime.strptime(max_dt, "%Y%m%d") - timedelta(days=n - 1)).strftime("%Y%m%d")
-        if start < min_dt:
-            raise TesterError(f"last_n={n} 超出源表数据起点 {min_dt}")
-    elif mode == "range":
-        start, end = str(refresh_range.get("start_dt") or ""), str(refresh_range.get("end_dt") or "")
-        if not (DATE_RE.match(start) and DATE_RE.match(end)):
-            raise TesterError(f"range 模式缺合法 start_dt/end_dt：{refresh_range!r}")
-        if start > end:
-            raise TesterError(f"range 起止颠倒：{start} > {end}")
-    else:
-        raise TesterError(f"refresh_range.mode 不支持：{mode!r}")
-    return {"mode": mode, "start": start, "end": end}
+def _resolve_window(refresh_range: dict, span: tuple[str, str],
+                    partitions: list[str] | None = None) -> dict:
+    """回刷范围 → (start, end)。
+
+    2026-12-17：改为委托 ``developer.resolve_window``，本函数只做**异常类型转换**（DeveloperError →
+    TesterError）。原因：两份独立实现一旦对「最近 N 天」取法不一致，Tester 就会拿另一个窗口去
+    验收 Developer 的产物，判「行数不对」时根本分不清是谁错——口径只能有一份。
+    """
+    from . import developer
+    try:
+        return developer.resolve_window(refresh_range, span, partitions=partitions)
+    except developer.DeveloperError as exc:
+        raise TesterError(str(exc)) from None
 
 
 def _source_span(sources: list[str], sem: dict) -> tuple[str, str]:
@@ -137,6 +127,23 @@ def _source_span(sources: list[str], sem: dict) -> tuple[str, str]:
         return min(mins), max(maxs)
     finally:
         con.close()
+
+
+def _partitions(sources: list[str], sem: dict) -> list[str]:
+    """源表真实 dt 分区清单（只读连接），供 last_n 取「末 N 个真实分区」。"""
+    from . import developer
+
+    def _fetch(sql: str):
+        con = duckdb.connect(str(BASE_DB), read_only=True)
+        try:
+            return con.execute(sql).fetchall()
+        finally:
+            con.close()
+
+    return developer.recent_partitions(_fetch, [
+        s for s in sources
+        if any(c["n"] == "dt" for c in (sem["tables"].get(s) or {}).get("columns", []))
+    ])
 
 
 def _measure_columns(spec: dict, sem: dict) -> list[str]:
@@ -578,7 +585,7 @@ def derive_tests(spec: dict, entry: dict | None = None, sem: dict | None = None)
     grain = _grain_keys(spec)
     sources = list(spec.get("source_tables") or [])
     span = _source_span(sources, sem)
-    window = _resolve_window(spec["refresh_range"], span)
+    window = _resolve_window(spec["refresh_range"], span, partitions=_partitions(sources, sem))
     allowed = list(spec.get("restricted_columns") or [])
 
     required_cols: list[str] = []

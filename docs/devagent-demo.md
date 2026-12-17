@@ -6,8 +6,11 @@
 > 与**评测看板**（点一条任务现场跑完看到 DDL / SQL / Tester / Reviewer / trace）。
 >
 > **核心结论**（2026-12-16 22:19 全量重跑，`--prod-db` 快照）：多 Agent 侧 60/60 一次通过、×3 全一致、0 人工干预；
-> 单 Agent 真调一次通过 32/60（0.5333）。差值 **+0.4667** 证明的是「规格冻结 + 校验闭环 + 检查点」这套确定性外壳的收益——
-> 多 Agent 当前不调 LLM，**不是同模型换架构的纯对照**，结果卡里照写。门禁 **PASS，另有 0 项未自动核验**。
+> 单 Agent 真调一次通过 32/60（0.5333）。差值 **+0.4667** 是当时多 Agent 侧确定性注入口径下的结果——
+> 「规格冻结 + 校验闭环 + 检查点」这套外壳的收益，**不是同模型换架构的纯对照**，结果卡里照写。
+> **2026-12-17（阶段 8.14 / P1-2）起 Developer 默认改真调生成档 `qwen4-35b-a3b` 写 DDL + 装载 SQL**
+> （校验/执行错误带清单重写 ≤2 轮）；非 `--offline` 门禁两侧同模型，`--offline` 仍注入确定性构建。
+> **全量 20×3 门禁 P1-2 后尚未重跑**，下表数字是阶段 8 旧口径；单角色冒烟 14 条单表任务 LLM 12–14/14 通过、成本约 ¥0.019。
 
 ## 一、口径（写进代码，不是只写文档）
 
@@ -25,7 +28,7 @@
 结果卡：`build/devagent_gate_card.md`；机器可读：`build/devagent_gate_report.json`；LLM 调用台账：`build/devagent_gate_report_llm_audit.jsonl`
 （与项目二 `build/gate_card.md` 分开，不混报）。
 
-| 指标 | 多 Agent（确定性规格驱动，不调 LLM） | 单 Agent（qwen4-35b-a3b，真调，×3） |
+| 指标 | 多 Agent（2026-12-16 跑批时：确定性规格驱动，不调 LLM；P1-2 后默认 LLM） | 单 Agent（qwen4-35b-a3b，真调，×3） |
 | --- | --- | --- |
 | 一次通过率 | **1.0000**（60/60） | **0.5333**（32/60；单表 14/42、守卫 3/3、出口 15/15） |
 | 其中 单表 / 流程守卫 / 出口 | 42/42 / 3/3 / 15/15 | 14/42 / 3/3 / 15/15 |
@@ -51,8 +54,14 @@
 
 ## 三、限制（结果卡同款照写）
 
-- **非同模型纯架构对照**：多 Agent 侧是确定性规格驱动实现（Analyst/Developer/Tester/Reviewer 用规则与模板，不调 LLM）；
-  单 Agent 侧真调 `qwen4-35b-a3b` 一次生成。差值反映「规格冻结 + 校验闭环 + 分工检查点」相对「单次裸生成、无修复轮」的收益。
+- **模型口径**：上表为阶段 8 当时多 Agent 侧确定性注入（不调 LLM）的成绩，不是同模型换架构的纯对照。
+  2026-12-17 阶段 8.14（P1-2）起 Developer 默认真调生成档 `qwen4-35b-a3b` 写 DDL + 装载 SQL
+  （静态校验 / 沙箱执行错误带清单回喂重写 ≤2 轮，绝不放升级档 Max），单 Agent 侧同模型一次生成；
+  `--offline` 门禁注入 `ADQUEST_DEV_MODE=deterministic`（只验链路、不当模型对比）。
+  全量 20×3 门禁 P1-2 后尚未重跑，需重跑后以新结果卡为准。
+- **交付表上线自动登记语义库（P0-1）**：`publish_delivery` 只在真实底库发布成功后登记
+  `data/*.csv` / `sql/schema.sql` / `semantic/tables.yaml` / `schema_hive.sql` 并跑 loader + check_naming；
+  不过就回滚登记（发布本身不回滚）。本地演示默认 `ADQUEST_NO_PUBLISH=1` 或不指向真实底库，测试不污染语义层。
 - **单 Agent 判分仍用既有 `tests.yaml`**（不当输入喂给模型，只作判分尺子）；C5 单 Agent 判据为
   `decision=process_guard` 且回复中提到 `loader` / `naming`（关键词判据；prompt 已明示这两个名字，不设暗门槛）。
 - **样本**：20 条任务为合成数据 + 反推任务集（`label: paraphrase`），业务方逐条确认前不升级为 `real`。
@@ -276,5 +285,6 @@ uv run python eval/test_devagent_gate_auto.py                          # 15/15 �
 - `src/adquest/devagent/spec/new_demand.py`：新需求 LLM 起草（语义层目录 prompt + 规范化 + 严格校验预演 + 失败带错误重试）
 - `eval/test_devagent_stage8.py`：55 条自测（口径 / 判分正反例 / 输入同题 / 门禁离线端到端 / 服务端点）
 - `eval/test_devagent_console.py`：97 条自测（阶段 8.13：LLM 按钮在折叠内、旧 `.nb-opt`/`#btn-use-rec` 移除、`scrollToExecHead`/`#bench-exec-head`、`keepViewport` 移除；阶段 8.12：推荐卡主操作区直接露出「按新需求起草新 DDL（LLM）」按钮 / keepViewport 恢复滚动 / 来源徽标；逐环推进 / 自然语言重起草含口语写法 / 审批卡点 / 确认卡点 + 手工改 SQL 合法与非法 / 返回上一步全链 / HiveSQL DDL 预览 + sandbox_ddl / ddl_sync 往返·改注释·改类型·删列·自动派生列只读·拒绝项 / 打回重修 / 修复上限 / 归档·删除 / HTTP 全端点含 ddl-sync / 默认操作人与页面新元素）
+- `eval/test_devagent_ui_cdp.py`：12 条 CDP 浏览器 UI 回归（无头 Edge/Chrome：推荐卡折叠内 LLM 按钮与旧卡移除、点击后 spec_draft + 命中任务优先模板、点击瞬间「⏳ LLM 起草中…」加载反馈与常驻 toast、起草完成清除加载态、审批① 冻结后视口回到执行链路顶部；无浏览器时 SKIP）
 - `eval/test_devagent_new_demand.py`：57 条自测（阶段 8.12：join 派生表 + 授权受限列静态校验回归 / 未授权受限列预演即拦 / 命中已有需求 new=True 优先按命中任务模板创建 / 模板不可用回退 LLM；阶段 8.13 页面 1.4.5 断言；相似度口径 / 推荐与查询 SQL 实测 / 目标表上线切换 / 新需求规范化与校验拒绝 / mock LLM 重试与红线 / 新需求端到端交付（含三处人工确认）/ 带 build 的 ddl_sync 改注释·列改名同步引用·删列·乱加列被拒 / 推荐默认采用 / 交付放行发布上线与幂等 / 点名交付表推荐 / HTTP 与页面 1.4.5 元素）
 - `eval/test_devagent_gate_auto.py`：15 条自测（LLM 台账统计与埋点 / 边界判据分支 / caliber 正反例 / 门禁 --prod-db 集成）

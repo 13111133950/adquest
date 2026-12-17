@@ -20,12 +20,15 @@ from __future__ import annotations
 
 import copy
 import json
+import os
 import sys
 import tempfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
+# P1-2：Developer 默认走 LLM；单测/离线基线注入确定性构建（不联网、可复现）
+os.environ.setdefault("ADQUEST_DEV_MODE", "deterministic")
 
 import yaml  # noqa: E402
 
@@ -107,7 +110,8 @@ def main() -> int:
         chk("A1 tests.yaml 覆盖 19 条用例（结构 + 6 项度量复算 + 静态守卫）",
             a1_ids == expected_ids, f"diff={sorted(a1_ids ^ expected_ids)}")
         chk("A1 窗口=full 全跨度 20260527–20261212",
-            a1["window"] == {"mode": "full", "start": "20260527", "end": "20261212"},
+            a1["window"] == {"mode": "full", "start": "20260527", "end": "20261212",
+                             "basis": "span"},
             str(a1["window"]))
         chk("A1 四条固定判据全部有自动用例覆盖（无 manual）",
             [f["status"] for f in a1["fixed_criteria"]] == ["covered"] * 4

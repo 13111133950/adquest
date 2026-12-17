@@ -62,7 +62,7 @@ flowchart TD
 | 工程 | 静态校验 | R1–**R19**，反例 **72/72** + gold **33/33** + R19 窗口越界 **5/5** | ✅ |
 | 工程 | 分层自测 | 校验 72 / 比对 16 / 修复 25 / 语义 16 / 拒答 **21** / 反问 **181** / 服务 **57** / 缺口 26 / 收题 28 | ✅ |
 | 服务 | 一键起 | `docker compose up --build` **30 s**，容器 healthy，三态 + SSE 实测 | ✅ |
-| 工程 | 评测门禁 | `eval/gate.py` 一键 14 套离线 + L1 检索 + 41×3 + 62×3，实测 **PASS**（557 s），2 项标「未自动核验」 | ✅ 结果卡 `build/gate_card.md` |
+| 工程 | 评测门禁 | `eval/gate.py` 一键 17 套离线 + L1 检索 + 41×3 + 62×3，实测 **PASS**，2 项标「未自动核验」 | ✅ 结果卡 `build/gate_card.md` |
 | 题库 | 业务原话 | **11 条**，入库 10 条（r53–r62；1 条与 r33 逐字重复不计新增） | ✅ 门禁要 10 条，已够 |
 
 > 每轮数字的由来与变化见 [阶段日志](docs/stage-log.md)。**41/41 是单次抽样，不当成绩报。**
@@ -207,13 +207,13 @@ ADQUEST_PORT=8010 ADQUEST_W_VEC=0 uv run adquest-serve   # 换端口 / 显式关
 
 产物：`adquest.duckdb`（22 张表，198,289 行）。
 
-## 项目一 devagent · 阶段 8 结果（2026-12-16）
+## 项目一 devagent · 阶段 8 结果（2026-12-16；P1-2 后 Development 默认 LLM，见下）
 
 `uv run python eval/devagent_gate.py --prod-db build/snapshots/adadm_snapshot_20261216.duckdb`
 一次跑完 20 条 ×3（多 Agent + 单 Agent 真调生成档同题对照 + 边界两项），
 产 `build/devagent_gate_card.md` / `build/devagent_gate_report.json`（与项目二 `build/gate_card.md` **分开，不混报**）：
 
-| 指标 | 多 Agent（确定性规格驱动，不调 LLM） | 单 Agent（qwen4-35b-a3b，真调，×3） |
+| 指标 | 多 Agent（2026-12-16 跑批时：确定性规格驱动，不调 LLM） | 单 Agent（qwen4-35b-a3b，真调，×3） |
 | --- | --- | --- |
 | 一次通过率 | **1.0000**（60/60） | **0.5333**（32/60；单表 14/42、流程守卫 3/3、出口 15/15） |
 | 结论一致率（×3） | **1.0000**（20 条全一致） | 0.9000 |
@@ -228,8 +228,23 @@ ADQUEST_PORT=8010 ADQUEST_W_VEC=0 uv run adquest-serve   # 换端口 / 显式关
 该快照是本地 `adquest.duckdb` 的副本（测试快照），**不等于真实生产库已核验**：真正生产口径仍需用真实生产库快照加 `--prod-db` 重跑；
 未接入时门禁仍标「未自动核验」并写明合成库口径自洽 7/7；离线模式升级率也仍标「未自动核验」（无模型调用不写假 0）。
 注：单 Agent `temperature=0` 不保证逐字复现，同代码多轮实测 0.5667 / 0.5167 / 0.5333；成绩按单轮抽样照报、并另报一致率（0.90）。
-限制照写：多 Agent 侧当前是确定性规格驱动（不调 LLM），不是「同模型换架构」的纯对照；
+限制照写：上表是多 Agent 侧确定性注入时的成绩，**不是同模型换架构对照**；
 单 Agent 判分仍用既有 `tests.yaml` 作尺子（不喂给模型）；样本为合成数据 + 反推任务集（`label: paraphrase`）。
+
+**阶段 8.14（2026-12-17，P0-1 / P1-2 / last_n 三条）**：
+- **P1-2 Developer 默认改 LLM**：`ADQUEST_DEV_MODE` 默认 `llm`——生成档 `qwen4-35b-a3b` 按冻结规格 + 建表计划 + 源表列 + 窗口
+  写 `ddl_sql` / `load_sql`（JSON，T=0，拒升级档 Max）；静态校验或沙箱执行不过把错误清单回喂重写（≤2 轮），仍不过抛
+  `DeveloperError` 不静默退回确定性；`ADQUEST_DEV_MODE=deterministic` 保留为单测 / `--offline` 门禁注入。
+  **全量 20×3 门禁（含单 Agent 对照）P1-2 后尚未重跑**（需真调模型花钱，结果卡以上表为旧口径）；单角色离线冒烟：
+  14 条单表任务 LLM 生成 12–14/14 通过（含 1–2 轮错误重写，失败项为维表 join 扇出 R12）、总成本约 ¥0.019。
+- **P0-1 交付表上线自动登记语义库**：`workflow.publish_delivery` 在真实底库发布成功后调 `semantic_register.register`——
+  体检（列合法 / grain 键唯一 / 无全 NULL 列 / 前缀）→ 导 `data/<table>.csv` → 追加 `sql/schema.sql` + `semantic/tables.yaml` →
+  重生成 `sql/schema_hive.sql` → 跑 loader + check_naming，**不过即回滚登记（发布本身不回滚）**；副本库（`ADQUEST_BASE_DB`）不登记。
+  新增自测 `eval/test_semantic_register.py` **9/9** 并挂进离线门禁（`eval/gate.py` 第 21 套「交付登记语义库」）。
+- **「最近 N 天」口径修复**：`last_n` 改按源表**真实分区**取末 N 个（`basis: partitions`），不再按日历天相减；
+  `new_demand.normalize_spec` 从需求原文确定性抽取「最近 N 天」（含中文数字）覆盖模型给的 `refresh_range`。
+- 回归：console 97/97、new_demand 61/61、stage1 36、stage2 29、stage3 40/40、stage4 40/40、stage5 58/58、stage6 31、stage7 41、
+  stage8 55、bc 94、gate_auto 15/15、test_semantic_register 9/9；`eval/gate.py --offline` **PASS · 91 s · 21 套离线全绿**。
 本地演示服务：`uv run python -m adquest.devagent.webapp` → http://127.0.0.1:8760（1.4.5，浅色玻璃拟态视觉，工作区切换在右上角：交互工作台 / 评测看板）：
 - **交互工作台**（阶段 8.5–8.13）：输入业务需求 → ① Router 分诊（同时判断是否已有需求：相似度 **>90%** 且目标表已上线 → **优先推荐已有表**并直接给只读实测过的**查询 SQL** + 样例行可复制；点名已上线表也直接推荐；命中但表未上线提示按任务开发；都不命中 → **按新需求起草**：生成档 `qwen4-35b-a3b` 起草新规格（任务号 `N<yymmdd>_<4位hex>`）+ 校验器严格预演（语义层白名单 / build 计划 / PII·restricted / Developer 预演 / 测试覆盖）+ 失败带错误重试 1 次，绝不升 Max）→ ② Analyst 起草规格 → **人工审批① 口语重起草 / 快捷 chips / HiveSQL DDL 预览（分区字段 + 字段 COMMENT）/ 来源标记（新需求 · LLM 起草 或 采用已上线表推荐）/ 确认冻结 / 驳回** →
   ③ Developer（主展示加工口径（LOAD SQL），建表 DDL 折叠）→ **人工确认产物（可手工改 DDL / LOAD SQL，改动过静态校验）** → ④ Tester（固定判据 + 全部用例明细 + 每条 SQL）→ **人工确认测试结果** → ⑤ Reviewer（七规则核查依据表）→ **人工确认审阅裁决** → **人工审批② 打回重修/转人工** 或 **人工审批③ 终审放行**；（放行即发布上线 `adadm.<target>`，幂等；审批①/②/③ 均不索要确认人/操作人/终审人）；
