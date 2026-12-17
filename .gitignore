@@ -15,3 +15,7 @@ docs/assets/*.png
 
 # devagent 沙箱运行目录（每 run 一份 work.duckdb 副本，跑完即弃）
 runs/
+
+# 前端单测用的本地 node 依赖（test_kb_ui.py 需要，不入库）
+node_modules/
+package-lock.json

@@ -201,9 +201,21 @@ def runtime() -> dict[str, Any]:
         except Exception:  # noqa: BLE001  缓存缺失 + 建索引失败 = 退回 BM25
             live = False
     raw = yaml.safe_load((ROOT / "semantic" / "tables.yaml").read_text(encoding="utf-8"))
+    # 口径正文：`build/caliber.json` 是**唯一来源**（由 scripts/gen_caliber.py 从语义层派生）。
+    # 读不到就置空——`caliber.answer()` 收空 dict 会返回 None，口径出口转反问，
+    # 而不是在服务层编一段「大概是这么算的」。
+    try:
+        calib = json.loads((ROOT / "build" / "caliber.json").read_text(encoding="utf-8"))
+        # 只取 `metrics` 这一层：`caliber.answer()` 拿它当「指标名 → 各节正文」的映射，
+        # 传整份（含 meta）会让它把 "meta" 也当成一个指标名参与打分（实测踩到，
+        # 表现是「投放消耗怎么算的」返回「语义层里没有这个词」）。
+        calib = calib.get("metrics") or {}
+    except Exception:  # noqa: BLE001
+        calib = {}
     _RT.update({
         "schema": schema,
         "units": units,
+        "caliber": calib,
         "searcher": HybridSearcher(units, corpus_text(units), vectors=vectors or []),
         "w_vec": w_target if live else 0.0,
         "vectors_live": live,
@@ -269,6 +281,109 @@ def _run(question: str, today: str | None, on_event=None) -> pipeline.Answer:
     return pipeline.ask(question, schema=rt["schema"], searcher=rt["searcher"],
                         units=rt["units"], w_vec=rt["w_vec"], today=today,
                         on_event=on_event)
+
+
+# ================================================================ 分流（2026-12-18）
+# 三个出口原来各开一个 API，用户不知道该调哪个。这里把 `router.route()` 接成唯一入口：
+# `/api/ask` 先判该走哪条，再调对应出口。**产品意义比技术意义大**——
+# 「两条路径共用一套门禁」这个设计，只有在同一个入口上才兑现；
+# 分成两个 URL 就还是两个系统，只是碰巧在同一个仓库里。
+#
+# 三条不做的事：
+#   · **不在服务层改写任何一路的结论**。kb 出口拒答就说拒答，caliber 答不了就转反问，
+#     取数该拒就拒。分流只决定「问谁」，不决定「怎么答」。
+#   · **不做模型兜底判断**。判成 sql 但那条路拒答了，不会「那就试试知识库」——
+#     那会把「分流错了」和「两路都没有答案」混成一个无法归因的行为。
+#   · **caliber → 反问不改契约**。`caliber.answer()` 返回 None 的既定契约是
+#     「调用方转反问」，所以这里落到 clarify 出口，而不是自己编一句说明。
+def _route_of(question: str) -> "router.Route":
+    from ..generation import router
+    rt = runtime()
+    return router.route(question, router.metric_vocab(rt["schema"]))
+
+
+def _ask_caliber(question: str) -> dict[str, Any]:
+    """口径出口。`caliber.answer()` 返回 None = 这条路答不了 → 转反问（既定契约）。"""
+    from ..generation import caliber
+    t0 = time.perf_counter()
+    rt = runtime()
+    a = caliber.answer(question, "caliber", rt["caliber"], rt["schema"])
+    ms = int((time.perf_counter() - t0) * 1000)
+    if a is None:
+        return {"exit": "clarify", "question": question, "latency_ms": ms,
+                "text": "这句问的是某个指标的口径，但语义层里没有这个词，没法给定义。",
+                "reason": "caliber.answer() 返回 None（词表未覆盖）",
+                "citations": [], "unsupported": [], "uncited_sentences": [], "hits": []}
+    return {"exit": "answer", "question": question, "latency_ms": ms,
+            "text": a.text, "reason": a.why,
+            "citations": [], "unsupported": [], "uncited_sentences": [],
+            "hits": [], "metric": a.metric, "kind": a.kind}
+
+
+def _ask_doc(question: str, acl: set[str] | None, k: int = 5) -> dict[str, Any]:
+    """知识库出口：检索 → 阈值闸 → 生成 → 引用闸。
+
+    与 `/api/kb/ask` 走同一套代码，只是这里没有 `stream`（分流入口同步返回）。
+    """
+    from ..kb.answer import REFUSE_TEXT, render_prompt
+
+    t0 = time.perf_counter()
+    a = _kb()
+    r = a.ask(question, acl=acl, k=k)
+    if r.exit == "refuse":
+        out = r.to_dict()
+        out.setdefault("citations", [])
+        # 前端答案卡统一读 question / latency_ms 两个字段画头部。
+        # 缺了它们不会报错，只会渲染成「空问句 + undefined ms」——
+        # 那种缺陷不抛异常，只在页面上看得出来，所以在这里补齐。
+        out["question"] = question
+        out["latency_ms"] = int((time.perf_counter() - t0) * 1000)
+        return out
+
+    ctx = a.build_context(r.hits)
+    text = llm.chat([{"role": "user", "content": render_prompt(ctx, question)}],
+                    max_tokens=900).text
+    cites, unsupported, uncited = a.verify(text, ctx)
+    ms = int((time.perf_counter() - t0) * 1000)
+    if unsupported:
+        return {"exit": "refuse", "question": question, "latency_ms": ms,
+                "text": "回答里出现了无法核对的引用编号，已拒绝提供。\n" + REFUSE_TEXT,
+                "reason": f"引用闸拦下：编号 {unsupported} 不在本轮上下文内",
+                "citations": [], "unsupported": unsupported,
+                "uncited_sentences": [], "hits": r.to_dict()["hits"]}
+    return {"exit": "answer", "question": question, "latency_ms": ms,
+            "text": text,
+            "reason": "" if not uncited else f"{len(uncited)} 句无引用",
+            "citations": [c.__dict__ for c in cites], "unsupported": [],
+            "uncited_sentences": uncited, "hits": r.to_dict()["hits"]}
+
+
+def ask_routed(question: str, today: str | None = None,
+               acl: set[str] | None = None, k: int = 5) -> dict[str, Any]:
+    """唯一入口：判 → 调 → 把三条路的结果归一成一个响应体。
+
+    响应体统一带 `exit` / `text` / `reason` / `citations`，**取数那一路补上它原有的字段**。
+    为什么要归一：前端只认一个 `exit` 决定渲染什么，不需要为每条路写一套。
+    """
+    route = _route_of(question)
+    base: dict[str, Any] = {"route": route.route, "route_why": route.why}
+
+    if route.is_doc:
+        return {**base, **_ask_doc(question, acl, k)}
+
+    if route.is_caliber:
+        return {**base, **_ask_caliber(question)}
+
+    # sql / clarify：走原链路，`payload()` 只做搬运
+    ans = _run(question, today)
+    body = payload(ans)
+    # decision 是取数链路的既有取值（sql / refuse / clarify），映射成统一出口名。
+    # **不覆盖 decision 本身**：它是那条路上的事实，改了就丢失「这条路自己怎么判的」。
+    body["exit"] = {"sql": "answer", "refuse": "refuse", "clarify": "clarify"}.get(
+        ans.decision, ans.decision)
+    body["text"] = ans.card()
+    body["citations"] = []
+    return {**base, **body}
 
 
 def _guard_today(today: str | None) -> None:
@@ -350,10 +465,16 @@ def schema_detail() -> JSONResponse:
 
 @app.post("/api/ask")
 def ask_api(req: AskIn) -> JSONResponse:
+    """统一入口：先分流，再调对应出口。响应体带 `route` 说明走了哪条路。
+
+    `route` / `route_why` 是这一层新增的两个字段，**它们不是调试信息**：
+    业务方看到的答案形态完全不同（表格 vs 一段带引用的说明 vs 一句反问），
+    不告诉他在哪条路上，他会以为是同一个东西换了个样子。
+    """
     _guard_today(req.today)
     t0 = time.perf_counter()
     try:
-        ans = _run(req.question.strip(), req.today)
+        body = ask_routed(req.question.strip(), req.today)
     except SystemExit as e:
         # 缺 schema / 缺 key 是「部署没齐」，不是「这条问不出来」：503，且不许吐 traceback。
         return JSONResponse(status_code=503,
@@ -364,7 +485,6 @@ def ask_api(req: AskIn) -> JSONResponse:
     except Exception as e:  # noqa: BLE001
         return JSONResponse(status_code=500,
                             content={"error": f"{type(e).__name__}: {e}"[:400]})
-    body = payload(ans)
     body["server_ms"] = int((time.perf_counter() - t0) * 1000)
     return JSONResponse(content=body)
 
@@ -384,8 +504,21 @@ async def ask_stream(req: AskIn) -> StreamingResponse:
             q.put((kind, data))
 
         try:
-            ans = _run(req.question.strip(), req.today, on_event=on_event)
-            q.put(("answer", payload(ans)))
+            route = _route_of(req.question.strip())
+            # 分流这件事本身要吐一个事件：页面得先知道「这次走的是哪条路」，
+            # 否则前端在 doc 出口上会一直等 sql 才会有的步骤事件，看起来像卡住。
+            on_event("route", {"route": route.route, "why": route.why})
+            if route.is_doc or route.is_caliber:
+                # 这两条路没有可流式的中间步骤（检索是毫秒级、生成是一次调用），
+                # 所以直接给最终结果。**不伪造步骤事件**凑进度条。
+                on_event("answer", ask_routed(req.question.strip(), req.today))
+            else:
+                ans = _run(req.question.strip(), req.today, on_event=on_event)
+                body = payload(ans)
+                body["exit"] = {"sql": "answer", "refuse": "refuse", "clarify": "clarify"}.get(
+                    ans.decision, ans.decision)
+                body["route"] = "sql"
+                on_event("answer", body)
         except SystemExit as e:
             q.put(("error", {"message": _setup_hint(str(e)), "code": 503}))
         except llm.NeedsApproval as e:
@@ -414,6 +547,128 @@ async def ask_stream(req: AskIn) -> StreamingResponse:
 def examples() -> dict[str, list[dict[str, str]]]:
     """页面上那几个示例问法。**不是评测数据**，只为了让第一次打开的人不用想问题。"""
     return {"items": EXAMPLES}
+
+
+# ============================================================== 知识库出口（阶段 3）
+# 与上面的取数出口**并列**，不合并进 `/api/ask`：
+# 两条路的产物结构不同（一个是数字表，一个是带引用的文字），
+# 混在一个响应里前端要按字段猜类型，而猜错的表现是「静默少显示一块」。
+# 分流（该走哪条）由 `generation/router.py` 判，判完再调对应出口——
+# 那一步还没接（见 docs/stage-kb-3.md 第五节），所以这里先给显式入口。
+
+_KB = None
+_KB_LOCK = threading.Lock()
+
+
+def _kb():
+    """知识库单例。惰性构建：向量与 BM25 索引要读 build/corpus.json，
+    启动时构建会让「只想查健康状态」的探活请求也等几秒。"""
+    global _KB
+    if _KB is None:
+        with _KB_LOCK:
+            if _KB is None:
+                from ..kb.answer import KBAnswerer
+                _KB = KBAnswerer()
+    return _KB
+
+
+class KBAskIn(BaseModel):
+    question: str = Field(min_length=1, max_length=500)
+    acl: list[str] | None = None
+    k: int = Field(default=5, ge=1, le=10)
+    stream: bool = False
+
+
+@app.get("/api/kb/health")
+def kb_health() -> dict[str, Any]:
+    """报告索引是否可用、向量是否退化、块数与阈值。
+
+    **退化必须说出来**：只跑 BM25 与混合检索的召回差是两位数百分比，
+    一次「找不到」若被当成「语料里没有」，后面的判断全错。
+    """
+    from ..kb.answer import THRESHOLD
+
+    try:
+        idx = _kb().index
+    except SystemExit as e:
+        return {"ok": False, "error": str(e)}
+    return {
+        "ok": bool(idx.kids),
+        "docs": len({c["doc_id"] for c in idx.kids}),
+        "chunks": len(idx.kids),
+        "vectors": len(idx.vectors),
+        "vector_error": getattr(idx, "vector_error", ""),
+        "mode": "hybrid" if idx.vectors else "bm25-only",
+        "threshold": THRESHOLD,
+        "fingerprint": (idx.payload or {}).get("fingerprint"),
+    }
+
+
+@app.post("/api/kb/ask")
+def kb_ask(req: KBAskIn) -> JSONResponse:
+    a = _kb()
+    q = req.question.strip()
+    from ..kb.answer import render_prompt
+
+    r = a.ask(q, acl=set(req.acl) if req.acl is not None else None, k=req.k)
+    if r.exit == "refuse":
+        return JSONResponse(content=r.to_dict())
+
+    # 生成。与 `ask(llm=None)` 分开调用：`ask` 已经做完检索与三道闸，
+    # 这里只补生成这一步，避免把检索跑两遍。
+    ctx = a.build_context(r.hits)
+    text = llm.chat([{"role": "user", "content": render_prompt(ctx, q)}],
+                    max_tokens=900).text
+    cites, unsupported, uncited = a.verify(text, ctx)
+    from ..kb.answer import REFUSE_TEXT
+
+    if unsupported:
+        out = {
+            "exit": "refuse",
+            "text": "回答里出现了无法核对的引用编号，已拒绝提供。\n" + REFUSE_TEXT,
+            "reason": f"引用闸拦下：编号 {unsupported} 不在本轮上下文内",
+            "citations": [], "unsupported": unsupported, "uncited_sentences": [],
+            "hits": r.to_dict()["hits"],
+        }
+        return JSONResponse(content=out)
+
+    return JSONResponse(content={
+        "exit": "answer",
+        "text": text,
+        "reason": "" if not uncited else f"{len(uncited)} 句无引用",
+        "citations": [c.__dict__ for c in cites],
+        "unsupported": [], "uncited_sentences": uncited,
+        "hits": r.to_dict()["hits"],
+    })
+
+
+@app.get("/api/kb/doc")
+def kb_doc(chunk_id: str, roles: str = "投放") -> JSONResponse:
+    """取某块的原文，供前端点引用后展开。
+
+    **权限在这里也要再查一遍**：前端拿到的 chunk_id 来自上一次回答，
+    但用户可能换了角色或链接被转发。引用能点开不等于内容该给他看。
+    这里不复用检索侧的裁剪逻辑，是因为那条路径的前提（候选池）在这里不存在。
+    """
+    idx = _kb().index
+    c = idx.by_id.get(chunk_id)
+    if not c:
+        raise HTTPException(status_code=404, detail="chunk 不存在")
+    want = {x for x in roles.split(",") if x}
+    if not (set(c.get("acl") or []) & want):
+        raise HTTPException(status_code=403, detail="无权访问该块")
+    return JSONResponse(content={
+        "chunk_id": chunk_id,
+        "doc_id": c["doc_id"],
+        "title": c["title"],
+        "anchor": c["anchor"],
+        "source_path": c["source_path"],
+        "level": c["level"],
+        "text": c["text"],
+        "meta": {k: c.get(k) for k in
+                 ("kind", "domain", "authority", "version",
+                  "effective_from", "effective_to", "acl")},
+    })
 
 
 EXAMPLES = [

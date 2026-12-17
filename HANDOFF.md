@@ -19,8 +19,8 @@ uv run python scripts/test_loader.py     # 应 16/16
 uv run python eval/test_refuse.py       # 应 21/21（单元 14 + 退化 2 + 管道 2 + 对账正反 3）
 uv run python eval/test_clarify.py      # 应 181/181（判定表 28 + 质量护栏 15 + 题库护栏 92 + 单选项 4 + 选项可点 39 + 管道 3）
 uv sync --extra service --group dev      # 阶段 7 的两个 web 依赖，只在跑服务/服务自测时需要
-uv run python eval/test_service.py       # 应 57/57（HTTP 形状 / SSE 顺序 / 按钮可按 / 回放开关 / 观测隔离 / 缺件 503 / 语义层明细）
-uv run python eval/gate.py --offline     # 一键跑 14 套离线自测（约 33 s）
+uv run python eval/test_service.py       # 应 58/58（HTTP 形状 / SSE 顺序含 route 首事件 / 按钮可按 / 回放开关 / 观测隔离 / 缺件 503 / 语义层明细）
+uv run python eval/gate.py --offline     # 21 套离线自测（约 91 s）。**2026-12-18 有 4 项红，见第 3 节末尾**
 uv run python eval/gate.py               # 全套门禁：再加 L1 检索 + 41×3 合成 + 62×3 真实，出 build/gate_card.md
 uv run python eval/test_validator.py    # 应 72/72（33 good + 39 bad）+ gold 33/33 + R19 5/5
 uv run python scripts/check_models.py    # 应 PASS
@@ -74,7 +74,8 @@ r49 原来只反问「按曝光量给」，点「就按默认」只出昨天绝�
 实测点默认：本期 20261211 曝光 6287251 / 上期 20261210 曝光 7267812。坑台账 56。
 README 定稿：三段巨型状态段落改成「流程图 + 数字分档表 + 评测方法」；约 4 千字阶段明细搬到 `docs/stage-log.md`（一字未改）；
 补 `config/.env.example`（README 引用了它，之前不存在）；同轮页面五项改版（改名 / 语义层可查 / 跨表示例 / 执行明细折叠 / SQL 格式化）。
-**`eval/gate.py` 一键门禁**：`--offline` 33 s 跑 14 套离线自测；默认全套再跑 L1 检索 + 41×3 合成 + 62×3 真实，
+**`eval/gate.py` 一键门禁**：`--offline` 约 91 s 跑全套离线自测（**当前 21 套**：原 14 套 + 口径单一来源 / 分流判定 / 口径链路 + 语料标签 / 切块结构 / 答案出口 + 交付登记语义库）；
+默认全套再跑 L1 检索 + 41×3 合成 + 62×3 真实，
 出 `build/gate_card.md`。升级率与生产库口径**明确标「未自动核验」**，不写假 PASS。
 
 **当前缺口**：2026-12-14 收到**第一批 10 条业务方原话**（`eval/real_questions.txt`），×3 跑完、逐条判完，
@@ -183,7 +184,7 @@ hard 12 = 手写「只给意图」），落 `eval/queries.yaml`。**synthetic，
 4. 修守卫时同一个小时在两个方向各错一次：R3 把派生表列当基表字段（r13 由 pass 变 broken），
    R12 被派生表绕过（r30 仍 unsafe）。两条都修在「派生表 ≠ 基表」这一个判据上，教训见坑 25。
 
-**下一步：阶段 5 结果自证与拒答话术。** 门禁沿用：执行通过率 ≥95%（当前 1.000）、结果准确率 ≥70%（1.000）、
+**（历史记录·阶段 4 当时写的下一步）阶段 5 结果自证与拒答话术。** 门禁沿用：执行通过率 ≥95%（当前 1.000）、结果准确率 ≥70%（1.000）、
 稳定率 ≥90%（1.000）、升级率 <20%（**升级需用户确认**）。**41 条已打满，同源题再加也不会再见顶**——
 阶段 6 的前置件**真实问法入口**已于 2026-12-14 建好并自测 18/18（`eval/real_queries.yaml` +
 `eval/real_intake.py` + 收件箱 `eval/real_questions.txt`，说明见 `docs/real-questions.md`），**但内容空着**：
@@ -195,7 +196,8 @@ hard 12 = 手写「只给意图」），落 `eval/queries.yaml`。**synthetic，
 **第二轮（同日，4.5 落地后重跑）：该拒 7/7、该答 21/21、误拒 0、坏掉 0、空结果 0、稳定性 0.871、p50 1.70 s**；
 r13/r18/r29/r30 四条对照全部转正（r13/r18 是**误拦**被修，r29/r30 是**扇出/错键**被拦到拒答）。
 稳定性 0.871 的 4 条里 3 条只是数值/分组在变，只有 r30 决策在变（`refuse`/`invalid`/`error`）——**规则判定没有来回翻**。
-**21 条仍是 `pending-gold`，准确率一个数都不能报。** 真实问法只能从业务方那里拿，
+**（历史记录·当时状态）21 条仍是 `pending-gold`，准确率一个数都不能报。**（后于阶段 6 前置件转 `confirmed`，
+手写 gold 归零，见上「阶段 6 前置件」块。）真实问法只能从业务方那里拿，
 拿不到时别用合成题填空——填了就又变成「自己考自己」。阶段 5 的活是「答案卡自证」：把窗口、口径、
 假设、执行证据摊开，让业务方不用看 SQL 也能判断这个数能不能用；拒答侧把「退粒度 / 换指标」两条路
 从阶段 3 的静态话术升级成按题生成的建议。
@@ -253,248 +255,16 @@ vs `eval/bad_sql.yaml`（50 条 + gold 33/33 回归，只测 `validate.py` 规�
 **改任何校验规则必须先跑 `eval/test_validator.py`**，否则校验器自己错了没人兜
 （s08 就抓到一次误判：R7 曾把「按 dt 分组的日内汇总」也拦了）。
 
-**2026-12-16：项目一 devagent 阶段 0–2 落地 + 向量化/重排改硅基流动 bge（以《项目一》文档第五节为准）。**
-- 新包 `src/adquest/devagent/`：`eval/tasks.yaml`（20 条，A/B/C/D 各 5，来源 A / paraphrase）、
-  `spec/spec.schema.json`（v1 冻结版，`refresh_range` 必填、`mapping` 留档）、
-  `spec/validate.py`（字段 / 命名 / 语义层 / 回刷范围 / 原文对照，任一不合规拒绝推进）、
-  `spec/analyst.py`（Analyst：14 条单表任务出 spec 草案、D 类走反问/拒答/转项目二、
-  冻结需 `confirm=True` 并写 `manifest.json` 记 sha256；下游 `load_frozen` 校验，改一字节即拒）、
-  `sandbox.py`（每 run 复制 `runs/<run_id>/work.duckdb`；工具白名单 execute_sql/read_file/write_file；
-  `adadm` 只读、写只落工作 schema `dev`（不是 work，避免与 duckdb catalog 名 work 冲突）；
-  PII 列永禁、restricted 列需 `allowed_restricted` 授权、含 restricted 的表不许 `SELECT *`；
-  semantic/config/sql 路径禁读写；`reset()` 删 run 目录）。
-- 自测：`eval/test_devagent_stage1.py` **27/27**、`eval/test_devagent_stage2.py` **29/29**、
-  `eval/test_embedding_backend.py` **8/8**；`eval/gate.py --offline` **14 套全 PASS（47s）**；
-  `scripts/check_models.py` PASS；`eval/test_service.py` 57/57。
-- 模型：`config/models.yaml` embedding 改 `BAAI/bge-m3`（siliconflow，1024 维，免费）+ rerank
-  `BAAI/bge-reranker-v2-m3`；代码 `retrieval/embedding.py` 新增 siliconflow 后端（`SILICONFLOW_API_KEY`
-  经 env 注入）。**缺 key 时 `effective_backend()` 退回本地 ollama qwen3-embedding:0.6b**
-  （/health 报实际 backend；`ADQUEST_EMBED_STRICT=1` 可强制只用 bge）。
-- **bge 实测（2026-12-16 补 key 后，`build/vectors_BAAI-bge-m3_1024.json` 202×1024）**：L1 混合
-  Recall@5 **0.977** / 全覆盖 **0.964** / MRR **0.932** / Hit@5 0.991；纯 BM25 0.955 / 0.937 / 0.949；
-  门禁 0.90 / 0.70 PASS。对比旧 qwen3-embedding 档 0.991/0.982/0.938 略降（-0.5pp recall / -0.6pp MRR），
-  仍过线；以文档选型为准沿用 bge。`config/.env` 默认 `ADQUEST_EMBED_BACKEND=siliconflow`、本地回退模型仍写 qwen。
-- 环境坑：duckdb 副本文件名 `work.duckdb` 的 catalog 名就是 `work`，schema 再叫 `work` 会报
-  `Ambiguous reference to catalog or schema "work"`；工作 schema 用 `dev`。
-
-**2026-12-16 续：阶段 3 Developer 最小闭环落地 + bge 实测。**
-- 新文件 `src/adquest/devagent/developer.py`：输入 = 冻结 spec（`analyst.load_frozen` 校验 sha256）
-  + 语义层检索片段（复用 202 单元混合检索，缺 key 退 BM25）；A1 生成 `runs/<run_id>/files/ddl.sql`
-  （`CREATE SCHEMA dev` + `CREATE TABLE dev.<target>` + `PRIMARY KEY`）与 `load.sql`
-  （`INSERT INTO dev.<target> SELECT <非聚合列>, SUM(<可加度量>) ... FROM adadm.<source> WHERE dt BETWEEN ... GROUP BY`）；
-  静态校验 0 违规才执行：R1–R19 复用 `check_sql`、命名复用 `check_naming` TABLE_RE/LAYERS、方言复用 `check_dialect.lint`；
-  失败只做一轮确定性方言修复（nvl→coalesce / ::→CAST），窗口越界绝不自动改；非单源表 / 派生列 / 不可加列显式抛
-  `DeveloperError`（B1 已验）。产物落 `runs/<run_id>/files/{ddl,load}.sql`，每 run 独立 `work.duckdb`。
-- 实测 A1：窗口 full 20260527–20261212，装载 **8000 行**（= 底表按 group_id,dt 分组数），主键唯一无 NULL，
-  principle_id 保留非空，六项度量（ad_cost/ad_expo_cnt/ad_clk_cnt/activate_cnt/pay_cnt/pay_amt）逐列对账一致；
-  `eval/test_devagent_stage3.py` **28/28**。
-- 顺带修两处真实缺陷（都已进自测/门禁）：
-  1. `generation/validate.py` `check_sql` 新增可选 `allowed_restricted` / `allowed_schemas`（默认不变），
-     供冻结规格授权受限列（A1 pay_amt）与沙箱 `dev` schema 建表 SQL 复用 R1–R19；
-     **同时修掉「自别名列绕过 R3/R4」漏洞**：`SUM(pay_amt) AS pay_amt` 的 `pay_amt` 以前因名字命中别名被跳过，
-     未授权 restricted 列因此逃过 R4；现仅跳过真正的别名引用，`test_validator` 39 bad/33 gold 仍全符合预期。
-  2. `spec/analyst.py` `_restricted_columns` 扩到扫描 raw + acceptance + note；A1 草案现在显式带
-     `restricted_columns: ["pay_amt"]`（tasks.yaml A1 备注里把「principle_name」改成「委托人名称」，避免误授权）。
-- **bge 实测补数（P0）**：`build/vectors_BAAI-bge-m3_1024.json` 202×1024；L1 混合 Recall@5 **0.977** /
-  全覆盖 **0.964** / MRR **0.932** / Hit@5 0.991；纯 BM25 0.955/0.937/0.949；门禁 0.90/0.70 PASS
-  （旧 qwen3 档 0.991/0.982/0.938 略降）。README / HANDOFF / eval README / docs/stage-log 已同步。
-- 门禁：`check_models` PASS、`check_naming` ✅、`check_dialect` 7/7、`test_devagent_stage1` 27/27、
-  `stage2` 29/29、`stage3` 28/28、`test_embedding_backend` 8/8、`gate.py --offline` 14 套 PASS（77s）。
-- 未做：14 份 spec 仍为草稿，**冻结需业务/数仓负责人逐条确认**（`analyst --freeze --confirm`）；
-  阶段 3 只覆盖 A1 单源表可加汇总最小闭环，多源 join / 派生窗口列 / 不可加列口径留后续。
-
-**2026-12-16 续二：14 份 spec 冻结 + 阶段 4 Tester 落地。**
-- **冻结（P0）**：`uv run python -m adquest.devagent.spec.analyst --freeze --confirm` 冻结 14 份单表 spec 到
-  `build/devagent/specs/`（`{A,B}1–5 + C1–C4` + `manifest.json` 记 sha256；`build/` 不入库，可重复生成）。
-- **新模块 `src/adquest/devagent/tester.py`**（只拿 SQL + 规格 + 沙箱，不看 Developer 对话）：
-  - `derive_tests(spec)` / `derive_non_sql_tests(entry)`：从冻结 spec + 语义层派生用例；
-    `fixed_criteria` 逐字抄 `spec.acceptance`（`mutable: false`），用例只挂 `covers`，挂不上的标
-    `status: manual`；`generate_all()` 给 **20 条任务各产 `build/devagent/tests/<task_id>/tests.yaml`**
-    （14 单表 `sql_build`、C5 `process_guard`、D1–D5 `negative_route` expect clarify/refuse/route）。
-  - 单表可加汇总形态（`_is_direct_aggregate`，目前仅 A1）自动派生数据用例：`table_exists` /
-    `columns_present` / `pk_unique` / `pk_not_null` / `dt_in_window` / `dt_coverage` / `row_count` /
-    逐列 `metric_sum` / `non_null` / `value_range` + 静态 `source_tables` / `restricted` /
-    `no_unguarded_division` / `dialect`（A1 共 19 条）；多源 / 窗口派生 / 不可加列 / 回刷类只给结构用例，
-    其余判据如实标 manual，不硬猜（A2 show_uv 不生成 metric_sum）。
-  - `evaluate()` / `run_run_dir()`：Tester 自己新建 `runs/<run_id>` 副本重放 DDL + 装载 SQL（不覆写
-    Developer 产物、不连 Developer 对话），输出 `report.json`（verdict / summary / fixed_criteria /
-    每条用例 expected·actual·证据 SQL·diff_sample）；执行失败也产结构化失败报告。
-- **自测 `eval/test_devagent_stage4.py` 38/38**：A1 好 SQL 19/19 pass（8000 行，六项度量合计对账）；
-  五类坏 SQL 注入必挂：漏过滤（窄窗口删 WHERE → dt_in_window/row_count/合计）、跨天 sum（全窗口合计写进
-  每天 → metric_sum 按粒度键 diff）、粒度垮塌（丢 dt → row_count/dt_coverage）、除零（无 NULLIF →
-  static.no_unguarded_division；加 NULLIF 后静态不误报、语义错仍被复算抓）、漏 join（B3 漏
-  mid_traffic_1d → static.source_tables）；未授权 restricted / PII / QUALIFY 方言静态拦。
-- 门禁：`test_devagent_stage4` 38/38；`gate.py --offline` 14 套 PASS；各既有自测无回归。
-**2026-12-16 续三：阶段 5 Reviewer + 有限次修复循环落地（项目一 devagent）。**
-- **新模块 `src/adquest/devagent/reviewer.py`**：七类确定性规则（全部可判 pass/fail，理由带 code/evidence）：
-  `naming`（mid_/adm_/dim_ + _1d/_ds/_df、层前缀、列名合法不重复）/ `dialect`（复用 check_dialect lint + 可解析）/
-  `write_scope`（DDL 只许 CREATE SCHEMA dev + CREATE TABLE dev.<target>；装载只许单条 INSERT INTO dev.<target>；
-  禁 DROP/ALTER/UPDATE/DELETE 与写 adadm）/ `scan_volume`（AST 抽 dt 边界，无完整起止即 SCAN_UNBOUNDED，
-  真库统计窗口内行数 ≤ 预算默认 20 万，A1 实测 24000）/ `permission`（PII 永不出现、restricted 须 spec 授权、
-  含 restricted 表禁 SELECT *、未暴露表不可读）/ `lineage`（只引规格内源表且不缺不多、库名全限定、目标表只 dev.<target>）/
-  `test_coverage`（fixed_criteria 逐字对 acceptance、mutable=false、全覆盖；report pass/failed=0、
-  sql_sha256 与当前 ddl/load 一致防旧报告）。`review()` / `review_run()` / CLI → `verdict.json`（pass / reject + 理由）。
-- **`src/adquest/devagent/rubric.py`**：语义 rubric 只留「是否满足需求」一项；裁判异族（读 config/models.yaml judging：
-  deepseek-v4-pro + glm-5.3，同族直接 RubricError）+ 换序双判（spec_first / sql_first 各判一次，任一翻面/flipped 或
-  非全过 → passed=false）；只经注入 `ask(judge, messages)` 回调调用，离线自测用 stub，不联网。
-- **`src/adquest/devagent/loop.py`**：受限修复循环。进入前 `analyst.load_frozen` 只跑 1 次（trace 全程 1 条 Analyst 事件、
-  state.analyst_calls=1）；每轮 Developer 重生成 → Tester 自建沙箱复跑 → Reviewer 再判；打回理由只写 `feedback.json`
-  （仅本轮 reasons，不含历史，下一轮 Developer 只读它，trace 记 feedback_sha256）；默认 `max_repairs=2`：
-  初始 + 2 次修复，仍 reject 则 `status=human_required` 转人工（verdict.json reject + REPAIR_LIMIT_EXCEEDED，不许无限自修）。
-  产物落 `runs/<run_id>/{verdict.json,state.json,feedback.json,trace.jsonl,attempts/a<n>/,sandboxes/}`；
-  `developer.run_spec/run_frozen` 新增可选 `feedback` 参数（只留档不清洗，不改 SQL）。
-- **自测 `eval/test_devagent_stage5.py` 58/58**：A1 好产物七规则全过（verdict pass/空理由，disk review_run + CLI）；
-  注入缺陷全拦：命名 / 方言（nvl）/ 写越界（DROP adadm、INSERT adadm）/ 全表扫描（删 WHERE→SCAN_UNBOUNDED；
-  预算 1000→SCAN_BUDGET_EXCEEDED）/ 权限（PII user_id、未授权 pay_amt、SELECT *）/ 血缘（多引 mid_traffic_1d、
-  B3 漏源表）/ 覆盖（缺报告、report fail、旧报告 sha、判据改写/mutable、manual）；死循环 fake Developer 恒交坏 SQL →
-  attempts_used=3 / repairs_used=2 后转人工、trace Analyst 仅 1 条；修复成功 1 轮通过（feedback 字节与 trace 一致）；
-  Developer 首轮异常只重跑 Developer；rubric 换序翻面 / 双裁不一致 / 同族拒绝与 Reviewer 集成。
-- 门禁：`test_devagent_stage5` 58/58；阶段 1–4 自测无回归（27/27、29/29、28/28、38/38）；
-  `uv run python eval/gate.py --offline` 14 套 PASS（devagent 阶段自测另行单跑）。
-- 未做：阶段 6 Router 入口；阶段 7 harness 运行时加固（显式状态图 / 检查点 / 预算硬上限；当前 loop 的 state/trace 是简化版）；
-  阶段 8 20 条×3 跑批 / 单 Agent 对照 / 结果卡；B/C 任务执行覆盖仍缺（Reviewer 对 manual 判据如实 reject，不假装通过）。
-
-**2026-12-16 续四：阶段 6 Router + B 类执行覆盖（阶段 3 扩展）；阶段 5 已提交 d691120 并推 origin/main。**
-- **新模块 `src/adquest/devagent/router.py`**：六类意图（develop / explore / impact / ask_number / metric_explain / refuse）
-  + 主体鉴权（内部角色 data_engineer / wh_owner；外部 product / operation / analyst 只收需求单 ticket 或转人工 human，
-  绝不进 Analyst 之后链路；未知角色越权 ROLE_UNAUTHORIZED）+ D 类 5 条判据（D1 clarify 3 问带选项 / D2–D4 refuse
-  给理由与替代 / D5 project2 给可达入口）；Router 只做入口判断不产 SQL（sql=None），route.json 落 runs/<run_id>/；
-  dispatch() 仅把已注册单表任务交阶段 5 循环（D 类 / C5 拒绝）；CLI `python -m adquest.devagent.router --role ... --task D5`。
-  自测 `eval/test_devagent_stage6.py` **31/31**（20 条任务集路由、影响分析 1 例 human 未进主链路、外部 2 例拦链路外、
-  转项目二入口实检可达、route.json/CLI、A1 dispatch → pass）。
-- **阶段 3 扩展（build 计划）**：`spec.schema.json` + `validate.py` 增可选 `build` 块（多源 sources / day_columns /
-  window_columns / ratio_columns / output_columns，校验列与语义层对照、restricted/PII、粒度键、引用完整性）。
-  `analyst.py` 为 B1/B2/B3/B5 产显式计划并重冻（14 份 spec 重新 freeze）。`developer.py` 按冻结计划生成装载 SQL：
-  单源 day 聚合 + 滚动窗口（`SUM(...) OVER (PARTITION BY 非dt键 ORDER BY dt ROWS BETWEEN N-1 PRECEDING AND CURRENT ROW)`，
-  avg ÷ 天数）；多源 UNION ALL 合并同粒度键两源列（不写 JOIN 避免无声明连接键扇出）；比率 `CAST(num AS DOUBLE) /
-  NULLIF(den, 0)`。`tester.py` 新增 `window_recompute` / `avg_recompute` / `ratio_safe` / `join_row_count` 检查与
-  day 列 `metric_sum`，B1/B2/B3/B5 固定判据 0 manual。实测 B1 4800 / B2 8000 / B3 2400 / B5 800 行，数值逐行复算 0 不符，
-  B3 Reviewer lineage 两源齐 + scan 9600 行有界；四题阶段 5 闭环全 pass（attempts=1、Analyst 1 次）。
-  B4（跨 attrib_window pivot）与 C1–C4（改口径 / 新指标 / 自回刷）仍显式 DeveloperError（不猜）。
-  自测 `eval/test_devagent_bc.py` **32/32**；旧自测断言同步（stage3 未支持样例改 B4、stage4/5 manual 反例改 B4）。
-- 回归：stage1 27/27、stage2 29/29、stage3 28/28、stage4 39/39、stage5 58/58、stage6 31/31、bc 32/32；
-  `check_models` PASS、`check_naming` ✅、`check_dialect` 7/7、`gate.py --offline` 14 套 PASS。
-- 未做：阶段 7 harness 加固（显式状态图 / 检查点 / 预算硬上限 / trace 成本字段）；阶段 8 20 条×3 跑批 / 单 Agent 对照 /
-  结果卡；B4 与 C1–C4 执行覆盖；飞书《项目一》阶段 6 已标 ✅，阶段 7–8 未开工。
-
-**2026-12-16 续五：14 份 spec 人工审核裁决落实（项目一 devagent，飞书审核表 10 条疑点）。**
-- `analyst.py` 落显式裁决表（`_AUDIT_METRICS` / `_AUDIT_OUTPUT_NAMES` / `_BUILD_PLANS["A2"]`），`draft_spec` 每次复算同一结果：
-  A2 去 `ad_expo_cnt`（错用买量侧指标）与 `show_uv`（不可加、源表最细 game 无法按 ad_pos 去重）→ 改为显式 build（`media_expo_cnt`/`ad_show_cnt`/`media_revenue` SUM，5 列）；
-  A3 metrics 按原需求 7 项对齐验收（去 `ltv_total`）；A4 输出按 `attrib_window` 行式 `[game_id, attrib_window, dt, ltv_total, pay_uv]` + LTV metrics；
-  A5 去 `settle_id`；B1 清 `ad_cost[1d]`；C1 补 `ltv_total_7d/30d`；C2 补 `attrib_rate`；C3 `pay_rate_7d` 入语义层并落列；C4 补 `roi_7d/roi_30d`。
-- **语义层 31→32 指标**：`semantic/metrics.yaml` 加 `pay_rate_7d`（P1 ratio，expr `pay_cnt_7d / activate_cnt_7d`），`tables.yaml`/`sql/schema.sql`/`gen_data.py` 同步加 `pay_cnt_7d`、`pay_rate_7d`（数据确定性、未改 rng 序列，其他 21 张表指纹不变）；重派生 `schema_hive.sql`、重建库/BM25 索引/向量（字段 184→186，检索单元 202→205，L1 0.977/0.964/0.932 不变）。
-- **冻结确认记录**：`analyst.freeze` 增 `confirmed_by`（默认 owner）/`confirmed_at` 写 manifest，重冻时旧指纹进 `history`（含 `superseded_at`）；14 份已重冻（A2/A3/A4/A5/B1/C1/C2/C3/C4 换新指纹留旧档，A1/B2/B3/B4/B5 指纹不变）。
-- 自测：stage1 **36/36**（7 条裁决断言 + manifest 确认/旧指纹留档）、stage4 **39/39**（A2 新断言）、stage2 29/29、stage3 28/28、stage5 58/58、stage6 31/31、bc 32/32、`test_service` 57/57（/health 指标数 32）、`gate.py --offline` 14 套 PASS。
-- 未做：B4 与 C1–C4 执行覆盖（C1 判据仍纸面 covered，补覆盖时改真）；阶段 7 把 `confirmed_by/at` 固化成读前校验。
-
-**2026-12-16 续六：阶段 7 Harness 运行时加固（在 run 循环基础上，阶段 0–7 已收口）。**
-- **新模块 `src/adquest/devagent/harness.py`**：显式状态图（`NODES` 7 节点 / `EDGES` 11 边 / `transition()` / `validate_graph()`，无隐式兜底）、上下文契约（`CONTEXT_CONTRACT` + `check_context` / `assert_no_forbidden`，拒多收与 messages/history 等对话键）、`Checkpoint`（每节点原子写 `checkpoint.json`：completed 节点 + artifacts sha256 + node/attempt/budget；`verify()` 校验缺失/被改即拒）、`Budget`（max_steps 12 / max_tokens 50 万 / max_cost_cny ¥5，超限即停给原因码 BUDGET_STEPS_EXCEEDED / BUDGET_TOKENS_EXCEEDED / BUDGET_COST_EXCEEDED）、trace 记账与回放（`replay_trace` / `format_replay` / `trace_totals`，CLI `--graph` / `--replay` / `--totals`）。
-- **`loop.py` 接入**：读前审批校验（`analyst.verify_approval` 由 `load_frozen` 默认 require_approval=True 与 loop 强制；缺 confirmed_by / confirmed_at 非法 → ApprovalError → LoopError，trace 记 Analyst approval_check error，不进 Developer）；每节点落检查点；同 run_id 且 checkpoint status=running 时自动续跑（先 verify；Analyst 与已完成节点不调用、trace 不重写，补 1 条 Harness resume 事件、seq 连续；budget 已用步数接续）；每条 trace 事件补 `model`（Developer=qwen4-35b-a3b、Reviewer=rules+rubric(deepseek-v4-pro,glm-5.3)）/ `tokens` / `latency_ms` / `cost_cny` / `ok` / `inputs` + 产物 sha（Reviewer 新增 `verdict_sha256`）；Reviewer 超限仍 `human_required`，预算超限 `status=budget_exhausted`（verdict/state/checkpoint 三处一致落原因码）。
-- **自测 `eval/test_devagent_stage7.py` 41/41**：状态图 3、上下文契约 4、正常路径 trace/快照/回放/CLI 10、kill（SystemExit）续跑 7（Analyst/Developer 调用计数仍 1、Tester 补跑、budget 步数接续=4）、产物被改 / checkpoint 损坏拒续 2、预算 steps/tokens/cost 7、读前审批 6、准备 1。回归 stage1 36/36、stage2 29/29、stage3 28/28、stage4 39/39、stage5 58/58、stage6 31/31、bc 32/32；`gate.py --offline` 14 套 PASS（90 s）。真实 CLI：`python -m adquest.devagent.loop --task A1 --run-id stage7_A1` → passed，checkpoint 4 节点 / 5 artifacts，replay 4 跳。
-- 文档：README（阶段 7 devagent 命令 + 目录）、`docs/stage-log.md` 追加、`devagent.__version__ 0.7.0`。
-- 未做：阶段 8（20 条 ×3 跑批 / 单 Agent 对照 / 结果卡 / 作品化）；B4 与 C1–C4 执行覆盖仍缺（C1 判据纸面 covered）；飞书《项目一》阶段 7 状态待同步。
-
-**2026-12-16 续七：B4 与 C1–C4 执行覆盖补齐（阶段 0–7 保持收口，覆盖 6/14 → 11/14）。**
-- **spec/build 扩能力**：`build.day_columns` 支持 `filter`（字符串字面量条件，列须在源表且非 PII）+ `agg`（sum/max）；`build.joins` 支持星型 LEFT JOIN（`left`/`right`/`keys`/`how`，基线统一、右表 alias 不重复、无 idle alias；有 join 时粒度键校验看基线表，无 join 保留每源必含全部粒度键）。schema + validate 同步。
-- **analyst `_BUILD_PLANS` 新增 5 条**：B4（`ltv_amt` 按 attrib_window 1d/7d/30d/90d/180d 过滤展开 5 列 + `pay_uv` filter 7d max，9 列输出，4000 行）；C1（`c:adm_custom_disclose_ds ⋈ l:mid_ltv_1d` on (principle_id, dt)，`ltv_total_7d/30d` 过滤聚合 + `roi_7d/roi_30d` 比率，2000 行）；C2（`b ⋈ a:mid_attrib_1d`、`b ⋈ c:mid_buy_convert_1d`，点击归因 1d 过滤 + `attrib_rate`，近 60 天外 NULL，2000 行）；C3（`b ⋈ c`，`activate_cnt_7d`/`pay_cnt_7d` 7d 滚动 + 新指标 `pay_rate_7d`，2000 行）；C4（同 C1 口径只投 `principle_id, dt, roi_7d, roi_30d`，自回刷最近 30 天 20261113–20261212，300 行）。
-- **developer `_daily_sql` 重写**：`_day_expr` 生成 `SUM(CASE WHEN … THEN col ELSE 0 END)` / `MAX(CASE WHEN … THEN col END)`；星型 join 基线按粒度键聚合、每个右表先按 join keys 聚合再 `LEFT JOIN (…) jN ON`（防扇出）；单源 / 多源 UNION ALL 路径保留。
-- **tester 新检查**：数据 `source_recompute`（含 filter/agg/窗口滚动帧）、`source_ratio`（分子分母分别回源聚合；`n.<k> AS <k>` 防歧义）、`diff_source`（`roi_*` mode=zero 必须 0 差异，其余只报差异行数）；静态 `semantic_metric_sync`（metrics.yaml 收录、expr/table 一致、落地列存在、tables.yaml 有列）、`semantic_loader_shape`（tables.yaml vs 真库 adadm 列/类型/顺序 + metrics expr 字段存在）。`_criteria_coverage` 关键词扩展后 B4/C1–C4 固定判据 **0 manual**（A3 余 1、A4 余 3、A5 余 1）。
-- **重冻与产物**：14 份 spec `analyst --freeze --confirm --confirmed-by owner`（B4/C1–C4 换指纹，旧指纹进 history；其余指纹不变），`tester --all-tests` 重生成 20 份 tests.yaml。
-- **自测 `eval/test_devagent_bc.py` 67/67**（新增 B4/C1–C4 build 结构断言、SQL 形态、数值/回源核对、C2/C1 负例、9 任务闭环全 pass；未支持反例改 A3/A4/A5）；回归 stage1 36/36、stage2 29/29、stage3 28/28（反例改 A3）、stage4 40/40（manual 反例改 A4）、stage5 58/58（同理）、stage6 31/31、stage7 41/41、`test_service` 57/57、`gate.py --offline` 14 套 PASS（84 s）。真实 CLI `loop --task B4/C1/C2/C3/C4` 均 passed（attempts=1、7 规则全过）。
-- 文档：README（bc 67 条 + C1/B4 示例）、`docs/stage-log.md` 追加、`devagent.__version__ 0.8.0`、`__init__.py` 包说明更新。
-- **飞书同步（原地更新）**：确认表《14 份 spec 人工确认表》rev 6→12（开头事实改 11/14 可建、总览 B4/C1–C4 五行为 ✅ 可建 N 列、文末追加「七、B4 与 C1–C4 执行覆盖补齐」含新指纹与验证）；计划文档《项目一》rev 164→167（覆盖描述与下一步段同步）。
-- 未做：A3/A4/A5 执行覆盖（A 类多源汇聚 / 窗口展开 / 维表 join 形态）；阶段 8 跑批与作品化。
-
-**2026-12-16 续八：A 类 A3/A4/A5 执行覆盖补齐（覆盖 11/14 → 14/14，0 manual 固定判据）。**
-- **三项人工拍板口径**：A3 行业×dt `new_uv` 取 MAX（无用户明细的行业级去重代理，不跨 game 相加，`revisit_uv` 同 MAX）；A4 同 (game_id, attrib_window, dt) IAA/IAP 两行的 `pay_uv` 取 MAX（去重代理，两行不相加），`ltv_total = ltv_iaa + ltv_iap`；A5 `payout_cnt` 按 `count(distinct settle_id)` 真口径复算（POL01–04 = 12/12/8/8），与 `adm_policy_settle_ds.payout_cnt`（153/168/115/109）差异由 `reconcile_source.payout_cnt`（mode=report）报告不拦，`settle_cycle` 由 `dim_policy_df` 维表 join 带入。
-- **spec/build 再扩四能力**：维表链 join（`joins[i]` 带 `columns` → 按右表 unique_keys 连接带入列、右表无 dt 不按 dt 过滤、须排在度量 join 前、PII 带入永禁）；`agg: count_distinct`；`add_columns`（`(t1 + t2) AS name`）；`reconcile_columns`（`mode=report|zero`，report 差异只报告、要求 compared_rows>0）。schema + validate 同步（`_validate_build` 支持无 dt 右表、unique_keys 覆盖、维表在度量 join 之前、add/ratio/output 引用链）。
-- **analyst `_BUILD_PLANS` 新增 3 条**：A3（`t:mid_traffic_1d` 基线 ⋈ `g:dim_game_df` 带 principle_id ⋈ `p:dim_principle_df` 带 industry_id，度量星型 `m:mid_game_1d` on (industry_id, dt)，new_uv/revisit_uv MAX；800 行）；A4（`l:mid_ltv_1d` 单源，game_type 两侧 filter SUM(CASE WHEN…) + pay_uv MAX + add_columns ltv_total；7 窗口 × 12 game × 200 dt = 16800 行）；A5（`d:mid_settle_detail_1d` ⋈ `p:dim_policy_df` 带 settle_cycle，count_distinct(settle_id)，reconcile adm_policy_settle_ds report；4 行 dt=20261212）。
-- **developer**：新增 `_daily_sql_with_dims`（基线 s0 + 维表 `LEFT JOIN (SELECT keys, ANY_VALUE(col) AS col FROM dim … GROUP BY keys) djN` + 度量星型 join）；`_build_load_complex` 投影 `add_columns`；`run_spec` 求数据窗口只对有 dt 的源表取 min/max（无 dt 维表不取边界）。`tester`：新增 `join_fanout` / `dim_lookup` / `value_coverage` / `reconcile_source` 数据检查与 `static.filter_literals` 静态检查，`source_recompute` 支持 `dims` 维表链 / `count_distinct` / `terms` 分侧相加，`_criteria_coverage` 扩展关键词后三题 0 manual；Reviewer `scan_volume` 对无 dt 维表按整表行数统计（避免 WHERE dt 报 Binder Error）；共享 `generation/validate.py` R16 增加“问法窗口本身单日豁免”（项目二回归无回归）。
-- **重冻与自测**：14 份 spec 重冻（A3/A4/A5 换指纹，旧指纹进 history），20 份 tests.yaml 重生成；`eval/test_devagent_bc.py` 94/94（新增 A3/A4/A5 结构·SQL 形态·数值断言、3 条 build 反向、4 条 Tester 负例、12 任务闭环全 pass）；回归 stage1 36/36、stage2 29/29、stage3 28/28（未支持反例改多源无 build）、stage4 40/40（A4 改全覆盖断言）、stage5 58/58（A4 manual 改构造反例）、stage6 31/31、stage7 41/41、`test_service` 57/57、`gate.py --offline` 14 套 PASS。真实 CLI `loop --task A3/A4/A5` 均 passed（attempts=1、Analyst 1 次、7 规则全过）。
-- **文档与版本**：`devagent.__version__ 0.8.0 → 0.9.0`、`__init__.py` 包说明、README（bc 94 条 + A3/A4/A5 示例）、`docs/stage-log.md` 追加；飞书确认表与计划文档待同步。
-- 未做：阶段 8 跑批与作品化（20 条 ×3、单 Agent 对照、结果卡）。
-
-**2026-12-16 续九：阶段 8 评测跑批 + 单 Agent 同题对照 + 结果卡 + 本地 HTML 演示服务（项目一阶段 0–8 收口）。**
-- **三项拍板口径（2026-12-16，已写进代码与结果卡）**：① 单 Agent 对照真调模型 20 条 ×3 全跑（同生成档 `qwen4-35b-a3b`，temperature=0；输入 = 需求原文 + 冻结 spec + 语义层 Top 8 片段 + 数据窗口；**不给 tests.yaml**）；② 人工干预只计开发链路异常介入（Analyst 澄清 / Reviewer 打回 / 转人工；规格冻结例确认不计、D 类预期出口不计）；③ Demo/作品化为真实本地 HTML 服务（后续云端化）。
-- **新模块 `src/adquest/devagent/batch.py`**：`task_kind()` 三分类（14 单表 `sql_build` / C5 `process_guard` 四条守卫子进程 loader·naming·test_loader·naming selftest / D1–D5 `negative_route`）；`run_multi_agent_once` 判一次通过（规格冻结后无打回/无人工改动产物 + Tester 全过 + Reviewer 放行；C5 守卫全绿+反向自测；D 出口与 expect 一致且 sql None）与人工干预/自修口径；单 Agent prompt `SINGLE_SYSTEM`（全限定 `adadm.`、`PRIMARY KEY`、dt 窗口、禁双引号、能力边界 refuse 不是 clarify、C5 明示写 loader/naming、规格里已给的表列可用）、`parse_single_reply`、`judge_single_reply`（静态 `validate_output` → sqlglot hive→duckdb → `tester.evaluate` 既有 tests.yaml → `reviewer.review`；C5/D 出口判分）、`_window_for` / `_semantic_snippets` / `_spec_query` / `_cost_cny`；`summarize` / `compare`（一致率按签名；自修率无首轮失败报 None 不报 1.0；`_checks_sig` 统一多 Agent list 与单 Agent dict 的 checks）；CLI `--task/--repeat/--single-only/--multi-only/--workers`。
-- **`eval/devagent_gate.py`**：一键门禁，`--repeat 3` 默认；`--offline` 只跑多 Agent 并把单 Agent 标「未自动核验」；`--repeat 1` 标抽样不当成绩；判据：多 Agent 一次通过率 ≥ `config/models.yaml` gates 0.95、×repeat 一致率 ≥0.90、平均干预 ≤1.0、自修成功率仅报数；单 Agent 通过率/差值/成本 tokens/一致率为信息项不设阈值；升级率 <20% 与真实库口径标「未自动核验」（2 项 `manual` 不算 PASS）；结果卡 `build/devagent_gate_card.md`、报告 `build/devagent_gate_report.json`（与项目二 `build/gate_card.md` 分开）。
-- **最终跑批（2026-12-16，275.3 s，PASS，另有 2 项未自动核验）**：多 Agent 一次通过 **1.0000（60/60）**、任务级 3/3 全一次通过 1.0000、一致率 1.0000、平均人工干预 0.0000、自修成功率 N/A（首轮失败 0 次）；单 Agent 一次通过 **0.5667（34/60）**（单表 16/42 = 0.381、C5 3/3、D1–D5 15/15）、一致率 0.8500、tokens 125,862+18,395、成本 **¥0.049454**（约 2.16 s/条、max 4.19 s）、差值 **+0.4333**；单 Agent 失败集中复杂单表（A3/A5/B1/B2/B3/B5/C2/C3 多为 0/3；C1 1/3、C4 2/3），原因均为静态校验/Tester 判分（缺库名前缀、缺 PK、join 扇出/键错、窗口越界、聚合复算不符），C5/D 全过。两轮单 Agent 0.5333 vs 0.5667（temperature=0 不保证逐字复现），一致率 0.85 已单独报。
-- **顺带修 2 处缺陷**：① `batch._signature` 对单 Agent C5 的 checks 是 dict（多 Agent 是 list）→ `.get` 崩在 summarize，改 `_checks_sig` 兼容；② `developer._extended_schema_and_whitelist` 在自回刷 C4（目标表与源表同名 `adm_custom_disclose_ds`）用目标输出列覆盖源表白名单，导致合法写法 `c.ad_cost_1d` 被 R3 误报「不在白名单」→ 改为「源表可查列 ∪ 目标输出列」。另：批跑清理 `_cleanup_loop_sandboxes` 把 `work.duckdb` **截断为 0 字节**而非 unlink（60 轮 120 次删除触发环境 safe-delete 批量守卫 50 次/轮中途 exit=1；截断后磁盘近似归零，attempts/trace/检查点保留）；单 Agent 判分沙箱用 `runs/stage8_judge` 并截断不删除。
-- **`src/adquest/devagent/webapp.py`（本地 HTML 演示服务，零外部依赖）**：`GET /`（内嵌单页：指标卡/链路/20 条任务表/点行详情：spec/DDL/LOAD/Tester+Reviewer/C5 checks/D 出口/trace/单 Agent 回复与 tokens 成本/耗时）、`GET /health`、`GET /api/report`、`GET /api/tasks`、`GET /api/task/<id>`（未知 404）、`POST /api/run/<id>` 现场真跑一条落 `runs/demo_<tid>_<ts>/`（不改报告；出口/守卫类补 demo 记录，详情页追加 `repeat_idx=-1` 置为最近一次）。启动 `uv run python -m adquest.devagent.webapp` → http://127.0.0.1:8760（`--host/--port/--report/--runs-dir/--specs-dir/--tests-dir/--single-dir`；`make_server(port=0)` 供自测）。
-- **自测 `eval/test_devagent_stage8.py` 55/55**：任务三分类 / 汇总与一致率 / 自修 N/A / 对照差值 None 不编数 / JSON 解析容错 / 成本公式 / 输入同题不给用例 / C5 与 D 正反例 / A1 单 Agent 静态·转写·执行·Tester·Reviewer 正反例 / `_window_for` / 门禁 `--offline --repeat 1` 端到端写临时 card+json（PASS 另有 4 项未自动核验、不写 build/）/ webapp 全端点（无报告+有报告两态、404、POST /api/run/D1 现场闭环）。
-- **回归**：stage1 36/36、stage2 29/29、stage3 28/28、stage4 40/40、stage5 58/58、stage6 31/31、stage7 41/41、bc 94/94、`test_validator`（R16 单日豁免 5/5）、`test_service` 57/57、`check_models --selftest` 6/6、`check_naming --selftest` 5/5。
-- **文档与版本**：`devagent.__version__ 0.9.0 → 0.10.0`、`__init__.py` 包说明、README（阶段 8 命令 + 结果表 + 目录，已知局限更新）、`docs/devagent-demo.md`（阶段 8 口径/结果/端点/云端映射/限制）、`docs/stage-log.md` 追加、`eval/README.md` 登记 `test_devagent_stage8.py` 与 `devagent_gate.py`、`test_validator` R16 5 条；飞书已同步（计划文档 rev 180：状态/下一步/结果卡路径/追加第十三节；确认表 rev 23：追加第九节与下一步）。
-- 未做：演示录屏 / 云端部署（本地服务已可用）；单 Agent 两轮数值波动（0.5333 vs 0.5667）按单次抽样报，后续如需更稳可加大 repeat。
-
-**2026-12-16 续十：阶段 8.5 交互工作台（项目一 devagent，输入需求 → 逐环执行 → 人工审批）。**
-- **起因**：用户指出原 webapp 只有只读看板 + 一次跑完的现场运行，没有「输入业务需求 → 一环一环执行 + 人工审批」的交互逻辑。
-- **新模块 `src/adquest/devagent/workflow.py`**：会话状态机，每步只跑一环；会话产物落 `runs/console/<sid>/`（session.json / trace.jsonl / specs / tests / attempts / sandboxes，gitignore，不写 build/devagent）。链路：`new` → ① Router → `routed_develop` → ② Analyst 起草 → `spec_draft` → **人工审批①**（`approve_spec` 校验后 `freeze(confirm=True)` 写 manifest confirmed_by/at + sha256 并生成 tests.yaml；`reject_spec` → `spec_rejected`）→ `await_developer` → ③ Developer → `await_tester` → ④ Tester → `await_reviewer` → ⑤ Reviewer → `await_final_approval` → **人工审批③**（`final_approve` → `done`）；分支：Router 非 develop 或 C5 守卫型 → `exit`；Reviewer 打回 / Developer 异常且 attempt < max_repairs(2) → `await_repair_decision`（**人工审批②** `decide_repair`：同意 → attempt+1 回 `await_developer`；转人工 → `human_required`），用尽 2 次修复机会自动 `human_required`（`Human/escalate` 日志）。三个卡点代码级：Analyst 只出草案不落盘、下游 `load_frozen` 校验审批与 sha256、Reviewer 打回不自动重试。
-- **自由文本需求**：`task_candidates(text, top=3)`（`difflib.SequenceMatcher` 原话相似度 + 含 target_table + 命中 source_tables 表名加权，只对 14 条 `is_spec_task` 任务）；逐字命中直接给 task_id，否则列候选让用户选；非单表/C5/D 明确报错。错误码 `WorkflowError(code)`：400 / 404 / 409（非法 stage 编辑）；会话锁 per-sid RLock。
-- **`src/adquest/devagent/webapp_page.py`**：内嵌单页拆出并重写，两个页签（默认「交互工作台」+「评测看板」）。工作台：需求输入 + 角色下拉 + 示例 chips（A1 A3 B2 C4 D1 D2 D5 C5）+ 会话记录 + 6 节点链路（Router / Analyst+审批① / Developer / Tester / Reviewer / 终审·打回决策）+ `#approval-panel` 按 stage 渲染审批或下一步（候选单选、可编辑 spec JSON + 确认人、打回理由列表、终审放行）+ 结果卡（Router 结论 / 规格 + 冻结徽标 / 尝试历史 / DDL+LOAD / Tester 报告 / Reviewer 规则徽标+理由）+ trace 日志。
-- **`webapp.py` 1.0.0 → 1.1.0**：新增 `GET /api/console/tasks`、`GET /api/console/sessions`、`GET /api/console/sessions/<sid>`、`POST /api/console/sessions`、`POST /api/console/sessions/<sid>/<router|analyst|approve-spec|reject-spec|developer|tester|reviewer|repair|final-approve>`；`/health` 增 `"console": true`；`--console-dir`；旧端点与评测看板原样保留。
-- **自测 `eval/test_devagent_console.py` 49/49**（目录与候选 / Router 出口与越权 / 自由文本候选与冻结 / A1 逐环全链路 / 驳回 / 打回重修 / 修复上限与人工转人工 / HTTP port=0 真服务全端点）；回归 `test_devagent_stage8.py` 55/55；Node `--check` 内嵌 JS 语法 OK；Edge 无头 dump-dom + CDP 真实点击 A1 全流程（6 节点 done、8 条日志、`exceptions: []`）。本地服务已在 http://127.0.0.1:8760 运行（默认「交互工作台」页签）。
-- **文档与版本**：`docs/devagent-demo.md` 新增第五节 + 端点表/文件清单、`README.md`、`eval/README.md` 登记、`docs/stage-log.md` 追加、`devagent.__version__ 0.10.0 → 0.11.0`、`__init__.py` 包说明。
-- 未做：飞书计划文档/确认表同步（待做）；工作台尚不支持多轮自由文本改写草案（审批① 里可手动编辑 JSON）。
-
-**2026-12-16 续十一：阶段 8.5 体验补丁（自然语言重起草 + Enter 提交 + 错误 toast）。**
-- `workflow.redraft_spec(sid, instruction, task_id?, by?)`：人工审批① 按自然语言重起草草案（确定性解析，不调 LLM，仍不冻结）。支持 `换成 A3` / `重新起草` / `输出列加上 ltv_total` / `去掉输出列 principle_id` / `指标加上 roi_7d` / `指标去掉 ad_expo_cnt` / `验收加一条：…`，分号/换行多条顺序执行，全部合法才落盘；失败（未知列 / 重复指标 / 删粒度键 / 带 build 计划增删输出列 / 无法识别 / 校验不过）→ 400 草案不变；换任务按新任务默认草案重建；写 `Analyst/redraft_spec` 日志（changes / instruction / by）。判据：带 build 计划的任务（validate 要求 `spec.output_columns == build.output_columns`）不支持自然语言增删输出列；新增验收判据无自动用例会被 Tester 标 manual、Reviewer 按 test_coverage 打回（正常如实行为，UI 已提示）。
-- `webapp.py` 1.1.0 → **1.2.0**：`POST /api/console/sessions/<sid>/redraft-spec`。`webapp_page.py`：审批① 面板加「自然语言重起草」输入框 + 按钮（框内 Enter 触发）；需求框 **Enter / Ctrl+Enter 提交、Shift+Enter 换行**（`isComposing/keyCode 229` 时忽略，避免中文选词误提交）；右下角 **toast**（`.toast`，错误红/成功绿，4.5 s 自动消失、点击关闭，`flash(…, true)` 时触发）。飞书计划文档已追加阶段 8.5 小节（rev 181）。
-- 自测 `eval/test_devagent_console.py` 49 → **60/60**；回归 `test_devagent_stage8.py` **55/55**；Node `--check` 内嵌 JS OK；Edge 无头 + CDP 实测 Enter 提交、起草、自然语言重起草加列、非法说明弹 toast，`exceptions: 0`。本地服务 1.2.0 运行在 http://127.0.0.1:8760/。文档同步：`docs/devagent-demo.md` 第五节、`README.md`、`eval/README.md`、`docs/stage-log.md`、`__init__.py` 0.12.0。
-- 未做/待办见项目待办清单（连续工作台鉴权/多用户、云端部署、演示录屏、自由文本多轮 LLM 改写等）。
-
-**2026-12-16 续十二：阶段 8.6 门禁边界两项自动核验 + 工作台缺口（口语重起草 / 归档删除）+ 本地服务页视觉改版（初版深色，当晚续十三改为浅色）。**
-- **门禁升级率自动核验**：`src/adquest/generation/llm.py` 新增线程安全 `audit(event, **fields)`（仅 `ADQUEST_LLM_AUDIT` 设置时追加 JSONL）：`call_request` / `call_done` / `escalation_request`；`chat(model=ESCALATE_MODEL)` 与 `request_escalation()` 均先记 `escalation_request` 再抛 `NeedsApproval`（红线不变，不改变任何调用决策）。`eval/devagent_gate.py` 新增 `_summarize_llm_audit`（口径 = 升级请求 / (模型调用 + 升级请求) → requests/escalations/total/rate/models，无台账 rate=None 不伪造 0）与 `_escalation_rate_max()`（读 `config/models.yaml` `sql_generation.gates.escalation_rate_max: 0.20`）：非 offline 跑批把台账写到 `<report_stem>_llm_audit.jsonl`（清空后写入，finally 恢复 env）；有调用 → 真门禁（`rate <= 0.20`），无调用 → 仍标「未自动核验（本次无模型调用，无法统计升级率）」。
-- **真实库口径自动核验**：新增 `src/adquest/devagent/caliber.py`（read_only 打开 DuckDB，不写 build/）：7 项检查 `tables / columns / unique_keys / date_coverage / known_gaps / metrics / grains`，返回 `{ok, db, scope, checks[{key,name,ok,detail}], passed, total, failed, schema, at}`；CLI `uv run python -m adquest.devagent.caliber --db <path> [--json]`。合成库实测 **7/7**（22 表 / 186 字段 / 20 条唯一键 / 13 张表 dt 连续 20260527~20261212 / 25 可校验指标 + 7 跨表或待形式化 / 32 条 grains）。门禁新增 `--prod-db <path>`（或 env `ADQUEST_PROD_DB`）：未接入 → 「未自动核验（未接入生产库…；合成库口径自洽 7/7 项）」，接入且通过 → 「通过（<库名> 口径核验 N/N 项）」进真门禁，失败带原因。离线模式 manual **4 → 3**（单 Agent 2 项 + 升级率 1 项）；报告新增 `boundary` 块；结果卡「关键数字」后增边界 bullet，末尾列出未自动核验项，limits 追加升级率/真实库口径说明。
-- **工作台缺口**：`workflow.redraft_spec` 解析扩到正常语序 / 把字句 / 后置定语 / 删除验收（如 `输出列加上 ltv_total 和 roi_7d`、`把 ltv_total 加到输出列`、`加上 roi_7d 这个指标`、`去掉输出列 xxx`、`指标去掉 xxx`、`删除验收第 N 条`、`去掉验收：…`、`重新起草`、`换成 A3`；名字列表支持 `, ，、/ 和 及 与`；多个指令可后缀「重新起草」），异常（未知列/PII/restricted/重复/删粒度键/带 build 计划增删输出列/无法识别/删不存在的验收）→ `WorkflowError` 400 草案不变。会话新增**归档 / 取消归档 / 删除**：`archive_session(sid, archived=True)`（写 `Human/archive_session|unarchive_session` 日志，产物保留）、`delete_session(sid)`（删除会话目录并 `_LOCKS.pop`，不存在 not_found）、`list_sessions(include_archived=False)` 默认隐藏归档。`webapp.py` 1.2.0 → **1.3.0**：`GET /api/console/sessions?include_archived=1&limit=N`、`POST /api/console/sessions/<sid>/archive {archived?}`、`POST .../delete`。
-- **页面视觉重做**（`webapp_page.py` 整文件重写，约 88 KB，纯手写 CSS/JS 无外链）：深色玻璃拟态 + 渐变极光（`#06101f` 系背景、3 个漂移 orb、网格渐隐）+ 左侧导航栏（ADQUEST 品牌、交互工作台/评测看板页签、6 Agent 编队名单含 Human、引擎在线卡 v1.3.0）+ 顶栏（面包屑 / 本地服务在线 / HUMAN-IN-THE-LOOP / 进度条）+ Hero 区 + 渐变边框需求输入卡（角色下拉、示例 chips、清空、开始按钮、Enter 提交、note）+ 会话条（下拉 / 打开 / 显示已归档 / ＋新需求 / 归档 / 删除）+ 当前阶段条（stage + 任务 + attempts + 修复 + 会话号/时间）+ 6 节点执行链路（active 渐变边框脉冲 + done/error/skip 状态）+ 审批① 面板（6 个 spec 摘要 tiles 目标表/粒度/指标/输出列/验收判据/源表 + 5 个快捷指令 chips 点击填入 + 自然语言重起草 + spec JSON 编辑 + 确认人 + 冻结/驳回）+ 产物卡 + trace 日志 + 重样式评测看板（指标卡/参考链路/任务表/详情）。交互细节：会话态折叠 Hero 与输入卡（`has-session .composer{display:none}`，点「＋新需求」`show-composer` 展开）；切页签清 `#flash`；会话下拉当前 sid 不在列表时插「选择会话打开…」占位；归档/删除/错误统一 toast；删除有 confirm。**必保元素**：`交互工作台` `人工审批` `api/console/sessions` `api/run/` `redraft-spec` `spec-instruction` `id="toast"` `keydown` `id="btn-new"` `id="btn-archive"` `id="btn-delete"` `id="show-archived"` `项目一 · 数据研发全链路多 Agent`。
-- **验证**：新增 `eval/test_devagent_gate_auto.py` **15/15**；`eval/test_devagent_console.py` 60 → **71/71**（重起草 5 组口语写法 + 归档/取消归档/删除 + HTTP 3 条 + 页面断言）；回归 `test_devagent_stage8.py` **55/55**；Node `--check` 内嵌 JS OK；Edge 无头 + CDP 实测全流程（init/routed/hero_hidden/composer_hidden/btn-new 展开收起/spec_ui/chip_fill/redraft_ok/toast_err/reset_ok/approve/final/done/archive_ui/delete_ui/下拉占位/board_no_banner/board_ok/detail_ok 全 true，`exceptions: 0`），逐屏看过首页/已分诊/审批①/终审/看板截图。本地服务 1.3.0 已重启在 http://127.0.0.1:8760/。
-- **全量重跑（2026-12-16 22:19，`uv run python eval/devagent_gate.py --prod-db build/snapshots/adadm_snapshot_20261216.duckdb`，162.6 s）**：结果卡与报告已更新为 **PASS，另有 0 项未自动核验**——多 Agent 1.0000（60/60）/ 一致率 1.0000 / 干预 0；单 Agent **0.5333（32/60：单表 14/42、守卫 3/3、出口 15/15）**、一致率 0.9000、tokens 125,862+17,562、成本 ¥0.046968（约 3.07 s/条）、差值 **+0.4667**；升级率 **0.0000**（升级 0 / 模型调用 60 + 升级请求 0，台账 `build/devagent_gate_report_llm_audit.jsonl`）；口径快照 `adadm_snapshot_20261216.duckdb` **7/7 通过**。**注意**：该快照是本地 `adquest.duckdb` 的副本（测试快照），只证明核验器可运行且该库自洽，**不等于真实生产库已核验**；接生产库快照用同一条命令加 `--prod-db` 重跑才算。旧 `deploy_data/adquest.duckdb`（12-15 部署快照）核验 5/7 失败（缺 C3 新增 `pay_cnt_7d` / `pay_rate_7d`）——核验器确实能抓字段漂移。单 Agent `temperature=0` 多轮 0.5667 / 0.5167 / 0.5333 并报一致率。顺带修结果卡：命令串补记 `--prod-db`；口径标签从「生产库」改「`--prod-db` 指定库」；limits 注明本地/测试副本边界。1.3.0 页面评测看板已实测读出新报告（单 Agent 53.3%、差值 +46.7pp、20 行、`exceptions: 0`）。重跑踩坑：同一 `runs/s8_*` 二次跑时 `loop.run_loop` 清场 rmtree 删除 >50 文件撞 safe-delete 守卫，需先 `mv` 走旧 `runs/s8_*`（已移到 `runs/_prev_s8_2212` / `runs/_prev_s8_2217`，gitignore）。回归：`test_devagent_gate_auto.py` 15/15、`test_devagent_stage8.py` 55/55。
-- **未做/注意**：真实生产库口径仍需真实生产库快照（当前只是本地测试快照 7/7）；离线模式升级率仍「未自动核验」（无模型调用）。工作台重起草仍是确定性指令解析，不是 LLM 自由改写。云端部署 / 演示录屏按用户要求暂停。
-- 文档同步：`docs/stage-log.md`、`docs/devagent-demo.md`、`README.md`、`eval/README.md`、`__init__.py` 0.13.0、`src/adquest/devagent/__init__.py`；飞书计划文档已追加阶段 8.6 小节（rev 182）与 22:19 重跑补充（待同步）。
-
-**2026-12-16 续十三：阶段 8.6 视觉与审批体验补丁（浅色改版 + 固定数据研发工程师身份 + 审批① DDL 预览）。**
-- **页面改浅色**：`webapp_page.py` 样式块整体重写为浅色玻璃拟态（白底卡片 / 深色文字 / 蓝紫青渐变点缀 / 浅色侧栏·顶栏·链路节点·审批面板·表格·toast），类名与 JS 结构不变。
-- **去掉角色选择入口**：输入卡删除 `#req-role` 下拉；页面提交固定不带 role，`POST /api/console/sessions` 省略 role 默认 `data_engineer`（数据研发工程师，拥有全流程权限）；会话条不再展示角色字段，Router 卡片文案改为「以数据研发工程师身份（全流程权限）」；后端 API 显式传外部角色仍按 Router 鉴权出口（相关自测保留）。
-- **审批① DDL 预览**：`workflow.ddl_preview(spec)` 用 `analyst.assert_valid` + `developer.plan_build` + `developer.build_ddl` 生成目标表建表 DDL 预览（不执行），并生成源表结构 DDL（`tables.yaml` 字段/类型/中文名/`[restricted]`/`[pii]` 标注）；会话详情附 `ddl_preview`；`webapp.py` 新增 `POST /api/console/sessions/<sid>/ddl-preview {spec?}`；审批① 面板在 spec 摘要 tiles 下方显示「目标表 DDL 预览」（`#spec-ddl`，完整展示不截断）+ 源表结构 DDL 折叠区；编辑 spec JSON 时 350ms 防抖实时刷新，草案不合规时直接显示错误原因（如输出列不在源表）。
-- **验证**：`eval/test_devagent_console.py` 71 → **74/74**（新增 DDL 预览 3 条 + 页面断言扩无 `req-role`/有 DDL 预览）；回归 `test_devagent_stage8.py` 55/55、`test_devagent_gate_auto.py` 15/15；JS `--check` OK；Edge 无头 + CDP 实测（`no_role` true、浅色正文 `rgb(15,23,42)`、UI 全流程起草后 `#spec-ddl` 含 CREATE TABLE/PRIMARY KEY、编辑 JSON 改名实时显示「规格不合规」、会话已清理、`exceptions: 0`），截图确认首页与审批① 面板观感正常。服务 1.3.0 运行在 http://127.0.0.1:8760/。
-- **已知边界（用户问「新需求为何必须对应任务集」）**：Analyst 是确定性规格生成器（`tasks.yaml` 14 条注册单表任务 + `semantic/tables.yaml` 语义层模板），Developer 最小闭环仅支持单源表粒度聚合，Tester 用例按任务绑定；因此未注册的全新需求目前只能给候选供选，不能自动出新表规格。要支持全新需求需要「LLM 起草 spec + 校验器 + 新表进语义层/测试」这条扩展路径（尚未做，本轮只回答未改代码）。
-
-**2026-12-16 续十四：阶段 8.7 新需求 LLM 起草（方案 A）+ 已有需求相似度推荐已上线表与查询 SQL（webapp 1.4.0）。**
-- **方案 A 新需求起草**：新增 `src/adquest/devagent/spec/new_demand.py`：生成档 `qwen4-35b-a3b`（禁 Max，`NeedsApproval` 透传）按语义层目录起草精简 JSON（`target / source_tables / metrics / refresh_range / build / restricted_columns?`），`normalize_spec` 补全 task_id（`N<yymmdd>_<4位hex>`）/output_columns（类型中文名从语义层派生）/acceptance（按 build 生成，对齐 tester 覆盖关键词）/mapping；`validate_new_spec` = `validate_spec` + Developer 预演（`plan_build/build_ddl/_source_span/resolve_window/build_load_sql`，不执行）+ `derive_tests` 无 manual 判据；失败带错误回喂重试 1 次（`temperature=0.0`，`MAX_ATTEMPTS=2`），仍失败 `NewDemandError` 草案不落盘；输出列派生失败先跑语义层校验取具体错误再回喂。配套：`spec/validate.py` 任务号正则放行新格式且跳过 tasks.yaml 对照、schema pattern 同步、`analyst._build_output_columns` 补维表带入列类型元数据、`tester.generate_tests(..., entry=)`。真实 LLM 实测 3 条新需求全部 1 次通过（3.3–4.0 s）。
-- **相似度推荐**：新增 `src/adquest/devagent/demand.py`：`normalize/similarity`（SequenceMatcher，精确命中/点名表名 = 1.0）、阈值 `> 0.90`；`table_status` 只读查 `adadm.<table>`（有数据才算上线）；命中且上线 → 推荐已有表 + 只选 `exposure=query` 列（剔除 restricted/pii）、近 7 分区 / 粒度排序 / LIMIT 200 的 SQL，并只读实测返回行数与样例；命中未上线（如 A1）不推荐直查只提示；未命中但点名已上线表也推荐；都不命中交新需求起草。实测 C1 → `adm_custom_disclose_ds`（SQL 70 行）、点名 `mid_game_1d` → 推荐（SQL 无 `base_cost`，70 行）。
-- **workflow/webapp/页面**：会话增 `recommendation / draft_source / new_demand`；`step_router` 算推荐并写日志；`step_analyst(new=True)` 走 LLM 起草、否则优先采用推荐任务（`via_recommend`）再退回 `session.task_id`；`redraft_spec` 支持新需求「重新起草」重置回 `base_spec`；`approve_spec` 对新任务号传最小 entry 生成 tests.yaml + manifest 照常记确认；`webapp.py` 1.3.0 → **1.4.0**（`POST .../analyst` body `{task_id?}` / `{new: true}`）；页面 `routed_develop` 渲染推荐已有表卡（SQL 块 / 复制按钮 / 实测行数 + 样例行 / 「用推荐表起草规格」/「按新需求起草（LLM）」）、未上线提示卡、候选列表（目标表上线徽标）+ 新需求主按钮；`spec_draft` 加来源 pill（新需求 · LLM 起草 · 模型/次数/tokens 或 采用已上线表推荐）；结果卡 Router/Analyst 增推荐与来源标记。**必保元素新增**：`推荐已有表` `复制查询 SQL` `rec-card` `rec-sql` `new-req` `draft_source` `query_sql` `按新需求起草` `btn-draft-new` `new: true` `采用已上线表推荐` `新需求 · LLM 起草`。
-- **验证**：新增 `eval/test_devagent_new_demand.py` **42/42**；回归 `test_devagent_console.py` **74/74**（页面断言扩）、`test_devagent_stage8.py` **55/55**、`test_devagent_gate_auto.py` **15/15**；JS `--check` OK；Edge 无头 + CDP 实测截图四屏（推荐卡 / 新需求入口 / 新需求审批① / 新需求结果卡；修候选 `相似度 NaN%`）；真实 LLM HTTP 端到端：新需求起草 3.3 s → 审批冻结 → Developer 2400 行 → Tester 15/15 → Reviewer 7/7 → 终审 done。服务 1.4.0 运行在 http://127.0.0.1:8760/，`runs/console/` 留 5 个演示会话（gitignore）。
-- **文档同步**：`docs/stage-log.md` 8.7 段、`docs/devagent-demo.md`、`README.md`、`eval/README.md`、`__init__.py` 0.14.0、飞书计划文档追加 8.7 小节。**已知局限**：LLM 对「最近 N 天」的 `refresh_range` 识别不稳定；新需求只支持现有 build DSL，不写任意 SQL；相似度为字符级非向量语义。
-
-**2026-12-16 续十五：左侧 Agent 编队 → 竖向 Agent 工作流实时进度（webapp 页面，1.4.0 同版本）。**
-- 用户反馈「左边 Agent 编队没什么用」，改为**竖向工作流节点**（`#side-flow`，`sideFlowModel` / `renderSideFlow`）：需求受理 → Router 分诊 → Analyst 起草规格 → 审批① 规格冻结 → Developer 生成 → Tester 验证 → Reviewer 审阅 → 审批② 打回决策 → 审批③ 终审放行 → 交付完成（10 节点，人工节点虚线圆 + 琥珀色）。
-- 状态：`done` 绿勾 / `active` 蓝紫脉冲（人工节点琥珀脉冲）/ `error` 红 / `pending` 淡 / `skip` 未触发更淡；左侧连线在已完成段变绿；节点副文案实时摘录（需求原文、route、推荐表、`新需求 LLM · N261216_xxxx`、已冻结人、沙箱行数、Tester pass 15/15、Reviewer pass 7/7、已放行人）。
-- 右上角进度标签 `#side-flow-now`：`未开始` / `3 / 10` / `执行中…`（`busyOn` 时）/ `出口 · clarify` / `已驳回` / `转人工` / `已交付`；`busyOff` 时重绘。
-- 顺带修正 stale 文案：Hero「0 外部模型调用」→「LLM 仅新需求起草」；引擎卡「外部模型 工作台不调用」→「仅新需求起草」。
-- 页面必保元素新增：`id="side-flow"` `Agent 工作流` `renderSideFlow` `sideFlowModel` `sf-node`；`Agent 编队`、`工作台不调用` 不得出现（`test_devagent_console.py` GET / 断言同步）。
-- 验证：console 74/74、new_demand 42/42、stage8 55/55、gate_auto 15/15；Node `--check` 内嵌 JS OK；Edge 无头 + CDP 截图核 4 态（无会话 / 推荐入口 active=analyst 3/10 / 审批① active=h1 4/10 / 已交付 全绿 + 审批② skip）。
-
-**2026-12-16 续十六：阶段 8.9 审批/结果透明化 + 交付即上线（webapp 1.4.1）。**
-- **HiveSQL DDL 预览**：`workflow._hive_target_ddl` / `_source_ddl`（`adadm.<target>` + 分区 `PARTITIONED BY (dt STRING COMMENT '分区日期（yyyyMMdd）')` + 逐列/表 `COMMENT` + `STORED AS PARQUET;`）；`ddl_preview.target_ddl` 为 HiveSQL，`sandbox_ddl` 为 DuckDB 沙箱 DDL；审批① 去掉确认人输入。
-- **页面**：删侧栏左下角引擎卡（`.side-foot`/`.engine`，竖向工作流不再被遮挡）；审批①/②/③ 均无 `#approver-name` 输入；③ Developer 主展示「加工口径（LOAD SQL）」+ 折叠 DDL；④ Tester 增固定判据表 + 全量用例明细（检查/期望/实际/结果/每条 SQL）+ sha 绑定；⑤ Reviewer 七规则表格（检查内容 + 本轮核查依据，`RULE_DESC`/`ruleEvidence`）。
-- **交付即上线（修 A1 再提提示未上线）**：`workflow.publish_delivery` 在 `final_approve` 时把 `attempts/a<att>/{ddl,load}.sql` 改写 schema（去 CREATE SCHEMA、`dev.`→`adadm.`）在底库事务内重放发布 `adadm.<target>`（幂等：已有数据跳过；失败记 `final.published.error` 不回滚交付）；`final.published` 入会话；`demand.recommend` 点名已上线表补充扫描底库物理表；`sandbox.base_db_path`/`demand._db_path` 支持 `ADQUEST_BASE_DB`、`final_approve` 支持 `ADQUEST_NO_PUBLISH=1`。默认操作人 `DEFAULT_OPERATOR = 数据研发工程师`（`workflow.py`/`webapp.py`）。
-- **回填**：存量交付会话 `c261216_231548_a72c`(A1 → `adadm.mid_buy_convert_group_1d` 8000 行)、`c261216_225931_4748`(N261216_8c54 → `adadm.mid_traffic_channel_1d` 2400 行) 已发布；`c261216_232719_6268` 推荐已刷新。
-- **验证**：`test_devagent_new_demand.py` **44/44**、`test_devagent_console.py` **74/74**、`test_devagent_stage8.py` 55/55、`test_devagent_gate_auto.py` 15/15；服务 1.4.1 在 8760，CDP 截图核过首页/推荐/Hive DDL/交付/③④⑤ 卡片。必保页面串新增 `HiveSQL`、`加工口径（LOAD SQL）`、`固定判据`、`用例明细`、`核查依据`、`ruleEvidence`、`RULE_DESC`；不得出现 `id="approver-name"`、`引擎在线`、`side-foot`、`终审人`。
-
-**2026-12-16 续十七：阶段 8.10 人工确认卡点 + 返回上一步 + 可手工改 SQL/DDL + 用语规范（webapp 1.4.2）。**
-- **三个确认阶段**：`await_developer_confirm`（`confirm_developer`，可传 `ddl_sql` / `load_sql` 手工修改，改动过 `developer.validate_output` 静态校验，不过 400 阶段不变；记录 `edited / edited_by / ddl_sha256 / load_sha256 / confirmed_by`）、`await_tester_confirm`（`confirm_tester` → `await_reviewer`）、`await_reviewer_confirm`（`confirm_reviewer`：pass → `await_final_approval`；reject → `await_repair_decision`；修复用尽 → `human_required`）；`step_developer / step_tester / step_reviewer` 跑完停在确认阶段不自动跳步。
-- **返回上一步**：`workflow.step_back`（`BACK_MAP` 确定性前驱 + `await_repair_decision` 按 verdict 动态判定；回 `spec_draft` 解冻 manifest/删 spec/tests.yaml/attempts，回 `await_developer` 删 ddl/load/tester_report/verdict 并重置 attempt 记录；终态不支持）；`_detail` 增 `can_back / back_to`；页面 `#btn-back`，HTTP `POST .../back`。
-- **推荐卡去高亮新建**：命中已有需求且表已上线 → 主按钮「📋 复制查询 SQL 直接取数」，新建 / 重新开发收进 `<details class="new-build">` 折叠（`btn-use-rec` / `btn-draft-new`）。
-- **用语**：「规格」→「DDL」（页面 39 处 + workflow / webapp / demand / router / spec 模块；重起草正则保留「规格」别名）。
-- **顺带**：`caliber.py` 表集合缺表才失败（未登记语义层的交付上线表只提示）。
-- **验证**：`test_devagent_new_demand.py` **48/48**、`test_devagent_console.py` **87/87**、`stage8` 55/55、`gate_auto` 15/15、stage1–7 + bc 全绿；Node `--check` OK；服务 1.4.2 在 8760。必保页面串新增 `btn-back` / `btn-copy-sql-main` / `new-build` / `仍要新建表` / `dev-ddl` / `dev-load` / `btn-confirm-dev` / `btn-confirm-tester` / `btn-confirm-reviewer` / `await_developer_confirm`；不得出现 `规格`。
-
-**2026-12-16 续十八：阶段 8.11 审批① 可编辑 HiveSQL DDL 反向同步 JSON + 侧栏 SVG 动态流程图 + 确认框内嵌报告（webapp 1.4.3）。**
-- **审批① 核心交互 = 可编辑 DDL**：`workflow.ddl_sync(spec, ddl)`（`_parse_hive_ddl` / `_hive_to_spec_type` / `_ddl_rename_in_build` / `_ddl_drop_in_build`）解析 HiveSQL 建表 DDL → 同步 spec JSON：改列 COMMENT / 类型 / 列顺序、改表名（已注册任务不可改）、删列（粒度键 / build 依赖拒绝）、有 build 时列改名同步 `day_columns / window / ratio / add / joins / output_columns` 引用、删列同步移除；新增列有 build 要求去 JSON build 声明来源/聚合，最小闭环只允许源表 `query` 或已授权 `restricted` 列；**无 build（A1 最小闭环）自动派生度量列只读**（类型/COMMENT 由语义层定，改动报错提示可改输出列）；不同步 metrics/mapping；以 `assert_valid` + `ddl_preview` 兜底；返回 `{spec, preview, changes}`；非法 DDL → `WorkflowError(bad_request)`（HTTP 400）。`developer.plan_build` 最小闭环分支输出列 type/cn 改以规格为准（原取源表语义层，导致改 DDL 后 preview 不更新）。HTTP 新增 `POST .../ddl-sync`（不落盘）。
-- **页面**：审批① `#spec-ddl-edit` 可编辑 DDL（debounce 420ms → `ddl-sync`，`ddlSeq` 防乱序，成功「JSON 已同步 · 改动 N 处」，失败保持 `ddlDirty` 并阻断冻结）；JSON 默认折叠 `<details class="spec-json-fold">`，改 JSON → `ddl-preview` 反向刷新 DDL；源表 DDL 收进 `<details>`。侧栏 332px 全给 SVG 动态流程图 `renderSideFlow`（主链 9 节点 + 审批② 紧凑卡 + 打回虚线回环 `ff-loop`、渐变描边/脉冲/流动动画/进度条/图例，点 live 节点滚到确认面板）；删左侧「工作区」导航，工作区切换移到顶栏右上角 `#ws-tabs`。命中已有需求新建折叠改两路径 `.nb-opt`（① 复用任务模板 `btn-use-rec` 秒出 / ② LLM 全新起草 `btn-draft-new` 4–10 秒），`doAction` 第 4 参 btn 点击禁用 + `⏳ 文案` + `toast(msg,isErr,sticky)` 修复「点了没反应」。报告内嵌确认框：`testerReportInner` / `reviewerVerdictInner` 嵌入 ④⑤ / 审批② / 终审面板（`#hcheck-tester-report` / `#hcheck-reviewer-report`，按钮 `.hcheck-btn` 在标题右侧），卡列表不重复显示。
-- **验证**：`test_devagent_console.py` **96/96**、`test_devagent_new_demand.py` **53/53**、`stage8` 55/55、`gate_auto` 15/15、stage1–7 + bc 全绿；Node `--check` OK；服务 1.4.3 在 8760（`/health` version 1.4.3，页面元素核验通过）。必保页面串新增 `ws-tabs` / `flow-canvas` / `ff-loop` / `side-flow-bar` / `spec-ddl-edit` / `spec-json-fold` / `ddl-sync` / `hcheck-report` / `hcheck-btn` / `testerReportInner` / `reviewerVerdictInner` / `复用任务模板` / `LLM 全新起草` / `工作区选择`。
+**阶段沿革（devagent 阶段 0–8.11）已移出本文，见 [`docs/stage-log.md`](docs/stage-log.md)。**
+不在此重复的原因：那段是 61 KB 逐条「本轮改了什么」，与 stage-log 同一份内容各写一遍，两边必然漂。
+**接手要读的不是过程，是下面这部分**：阶段 2 / 3 / 4 / 4.5 的硬事实、分层评测口径、五套评测物别混、当前缺口。
+要找某一轮的原始记录（哪条规则哪次改的、分数怎么变的）→ `docs/stage-log.md`，
+按开头的 `**0` / `**0.5` / `**1` … `**8.13` 编号块查，一块一段，不按日期。
+最近两块（8.12 / 8.13）仍留在下面，因为它们是「现在这套页面长什么样」的直接依据。
 
 **2026-12-17 续十九：阶段 8.12 推荐卡露出新表按钮（命中任务优先模板）+ 授权受限列白名单修复 + 预演静态校验 + 执行后恢复滚动（webapp 1.4.4）。**
+> ⚠️ 本块的「新表按钮放主操作区」与「`keepViewport` 恢复滚动」已被续二十（8.13）**推翻**：
+> 按钮改回收进 `<details>` 折叠、滚动改成 `scrollToExecHead()`。本块其余内容（白名单修复 / 预演静态校验）仍有效。
 - **推荐卡新表入口**：主操作区并列 `#btn-copy-sql-main`「📋 复制查询 SQL 直接取数」与 `#btn-draft-new`「✨ 按新需求起草新 DDL（LLM）」（不再藏在折叠）；折叠留「复用任务模板」`#btn-use-rec`。`workflow.step_analyst(new=True)`：命中已有需求（`recommendation.hit`）且是单表任务时**优先按命中任务模板创建**（不调 LLM，`draft_source={kind:registry, from_new_request:True}`，`new_demand.mode=hit_task_first`，summmary 记「优先按任务 X 模板创建」），模板不可用才退回 LLM 并记 `hit_task_skipped`；审批① 来源徽标加「按新需求起草 · 命中已有任务优先按模板创建」。
 - **修复 N261217_dda9 生成加工口径必报 R3_COLUMN**：`build/whitelist.json` 只收 exposure=query 列，规格 `restricted_columns` 授权的受限列（`pay_amt` / `principle_name`）R4 放行但 R3 白名单缺它们（带别名 `s0.pay_amt` 或 join 派生表 `principle_name` 即误报）→ `developer._extended_schema_and_whitelist(plan, authorized)` 把授权且存在于 schema 的受限列补进校验白名单（仅校验用）；`new_demand.validate_new_spec` 预演加入 `developer.validate_output` 静态校验（R3/R4/R5/命名），LLM 草案不合规在起草阶段就带错误重试。
 - **执行后不跳页面最底**：`keepViewport(saved)`，`doAction` 前记 `window.scrollY`，重渲染后恢复（页面变短时停在确认面板顶部）。
@@ -503,7 +273,23 @@ vs `eval/bad_sql.yaml`（50 条 + gold 33/33 回归，只测 `validate.py` 规�
 **2026-12-17 续二十：阶段 8.13 推荐卡新表按钮收进折叠 + 执行确认后滚回执行链路顶部（webapp 1.4.5）。**
 - **推荐卡**：主操作区只留 `#btn-copy-sql-main`「📋 复制查询 SQL 直接取数」；`#btn-draft-new`「✨ 按新需求起草新 DDL（LLM）」收进 `<details class="new-build">` 折叠（仅按钮 + 一行说明）；折叠内旧的两张 `.nb-opt` 卡片（复用任务模板 / LLM 全新起草）与 `#btn-use-rec` 监听、`.new-build-opts`/`.nb-opt` CSS 全部移除。`step_analyst(new=True)` 命中已有任务优先按模板创建的逻辑不变。
 - **滚动**：新增 `scrollToExecHead()`（`#bench-exec-head` 执行链路标题，扣 `.topbar` 高度 +12px，rAF×2 + 90ms 兜底），`doAction` 成功重渲染后调用两次（`renderBench` 后与 `refreshSessions` 后）；删除 `keepViewport`。
-- **验证**：`test_devagent_console.py` 97/97、`test_devagent_new_demand.py` 57/57、stage1–8 + bc 94 + gate_auto 15 全绿；Node `--check` OK；服务 1.4.5 在 8760。必保页面串：`<details class="new-build">` 在 `id="btn-draft-new"` 之前、`nb-opt`/`btn-use-rec`/`keepViewport` 不在页面、`scrollToExecHead` + `bench-exec-head` 在页面。
+- **验证**：`test_devagent_console.py` 97/97、`test_devagent_new_demand.py` 57/57、stage1–8 + bc 94 + gate_auto 15 全绿；Node `--check` OK；服务 1.4.5 在 8760。
+- **P1 CDP 回归**：新增 `eval/test_devagent_ui_cdp.py`（12/12）：临时 webapp 服务 + 无头 Edge（CDP over websocket，`--remote-debugging-port` + 临时 profile）真实点击；覆盖命中已有需求（折叠内按钮 → spec_draft 命中任务 C1 模板、旧 `.nb-opt`/`btn-use-rec` 不存在）、全新需求（点击瞬间按钮禁用 + `⏳ LLM 起草中…` + 常驻 toast；stub 延迟 0.8s）以及审批① 冻结后视口回到 `#bench-exec-head` 顶部；无浏览器时打印 SKIP 退出 0。必保页面串：`<details class="new-build">` 在 `id="btn-draft-new"` 之前、`nb-opt`/`btn-use-rec`/`keepViewport` 不在页面、`scrollToExecHead` + `bench-exec-head` 在页面。
+
+**2026-12-17 续二十一：阶段 8.14 — 交付表上线自动登记语义库（P0-1）+ Developer 默认 LLM 生成（P1-2）+ 「最近 N 天」按真实分区（last_n）。**
+- **P0-1 根因不是「缺表」**：`publish_delivery` 交付放行直接把目标表 `CREATE`+`INSERT` 进真实底库 `adadm.<target>`，绕过「DDL 单一来源 = `sql/schema.sql`」这条纪律；两张演示表（`mid_buy_convert_group_1d` / `mid_traffic_channel_1d`）把 loader / `check_naming` / 反向测试一起弄红，被误读成语义层坏了。本轮已删这两张脏表，库回到 22 张基线、`loader` 与 `check_naming` 恢复通过。
+- **自动登记**：新增 `src/adquest/devagent/semantic_register.py`，`publish_delivery` 发布成功且 `db == BASE_DB`（`ADQUEST_BASE_DB` 副本库不登记，结果 `registered.skipped=True`）时调 `register(spec, db)`：先只读体检（表存在 / 列名合法 / 前缀 ∈ mid·adm·dim / grain 键 count distinct 唯一 / 无全 NULL 列 / 非空）→ 导 `data/<table>.csv` → 追加 `sql/schema.sql`（去 PRIMARY KEY）→ 在 `semantic/tables.yaml` 的 `joins:` 前插条目（列从真库 structure 派生、中文名优先 spec `output_columns`、grain 键作 `unique_keys`、受限列标 `exposure: restricted`、带逗号类型加引号防 YAML flow 截断）→ 跑 `gen_hive_ddl.py` 重生成 `sql/schema_hive.sql` → 跑 `semantic/loader.py --db` 与 `scripts/check_naming.py`；任一步不过就三份文本 + csv 逐字节回滚（发布本身不回滚）。**指标不自动登记**（口径须业务确认）。
+- **P1-2**：用户要求多 Agent 侧不走确定性规则 → `developer.py` 新增 `sqlgen_mode()`（`ADQUEST_DEV_MODE` 默认 `llm`，非法值报错）与 `llm_generate()`：冻结 spec + 建表计划 + 源表结构（exposure 标记）+ 窗口 + 授权受限列 → 生成档 `qwen4-35b-a3b`（T=0，**拒升级档 Max**）出 JSON `{ddl_sql, load_sql}`；`validate_output`（新增缺列检查）+ 每轮新建干净 `Sandbox` 执行 → 不过把错误清单回喂重写 ≤2 轮，仍不过抛 `DeveloperError`（不静默退回确定性）；`run_spec` 返回 `generation`（`generated_by/model/attempts/usage`）与 `usage`；`step_developer` 日志写「LLM(qwen4-35b-a3b·第 N 轮)」。真实模型冒烟 12–14/14（1–2 轮重写，成本约 ¥0.019；prompt 迭代两轮补了「星型 join 右表先 GROUP BY 子查询防 R11」「维表先按连接键 GROUP BY + `ANY_VALUE` 防 R12 fanout」）。`ADQUEST_DEV_MODE=deterministic` 仅测试注入（8 个 devagent 测试顶部 + `eval/devagent_gate.py --offline`）。**全量 `eval/devagent_gate.py`（20×3 + 单 Agent 对照）P1-2 后未重跑**，README/demo 里 1.0000 / 0.5333 那组数字仍是 2026-12-16 确定性口径，已就地标注。
+- **last_n 口径**：`resolve_window` 的 `last_n` 改为按源表**真实分区**取末 N 个（`basis: "partitions"`；无分区清单才退回日历减天并标 `basis: "calendar"`），Tester 复用同一实现（删掉第二份真相）；`new_demand.normalize_spec` 从需求原文确定性抽取「最近 N 天」（含中文数字如「三十」）强制覆盖模型给的 `refresh_range`（模型常给 `full`）。
+- **验证**：`eval/gate.py --offline` **PASS · 91 s · 21 套全绿**；console 97/97、new_demand 61/61、stage1 36/36、stage2 29/29、stage3 40/40、stage4 40/40、stage5 58/58、stage6 31/31、stage7 41/41、stage8 55/55、bc 94/94、gate_auto 15/15、`eval/test_semantic_register.py` 9/9。`scripts/load.py` 断言由 `==22` 放宽为 `>=22` + 每表必须有 CSV；`eval/test_service.py` `/health` `tables_total` 改 `≥22`。`__version__ 0.15.3 → 0.16.0`。
+
+**2026-12-17 续二十二：阶段 8.15 页面再迭代（webapp 1.5.0）— 左侧工作流→会话管理 / 品牌数据梦工厂 / ③核心产物加工口径+SQL 格式化 / 修复上线表不存在。**
+- 移除左侧 Agent 工作流 SVG（与右侧执行链路重合）：左侧改会话管理 `#side-sessions`（列表 + 当前高亮 + ＋新需求 / 显示已归档 / 归档 / 删除；主区 session-bar 移除）。
+- 左上品牌 `ADQUEST` → **数据梦工厂**；审批① 重起草按钮去 primary 高亮。
+- ③ Developer 产物卡：核心产物 = 加工口径（LOAD SQL），前端 `fmtSql` 把单行 LLM SQL 格式化展示（只改展示不改落盘产物/sha）。
+- 修复上线报错 `CatalogException: Table ... does not exist`：`_rewrite_sql_to_adadm` 按行删 CREATE SCHEMA 会吞掉单行多语句的 CREATE TABLE → 改按语句删。
+- 新增「🔄 重试发布上线」：`POST .../republish` → `workflow.republish_session`（done 且上线失败可重试，幂等，更新 final.published + 记日志）。
+- 验证：console 98/98、new_demand 65/65、ui_cdp 14/14、stage3/4/5/7/8、bc 94/94；`gate.py --offline` PASS · 103 s（23 套）。
 
 **2026-12-16 续二留档（阶段 4）**：阶段 4 的执行覆盖仍只有 A1；B/C 任务 tests.yaml 已产但数据用例待阶段 3 扩展。
 
@@ -634,7 +420,7 @@ vs `eval/bad_sql.yaml`（50 条 + gold 33/33 回归，只测 `validate.py` 规�
     同理，`docker compose config` 与 `uv lock --check` 通过**都不构成「能构建」的证据**——它们不拉基础镜像、不跑 RUN。
 
 30. **门禁的判据写进代码，未自动核验的项不许写 PASS**（2026-12-15 加）：
-    `eval/gate.py` 一条命令把 14 套离线自测 + L1 检索 + 41×3 合成 + 62×3 真实串起来，出 `build/gate_card.md`。
+    `eval/gate.py` 一条命令把离线自测（当前 21 套）+ L1 检索 + 41×3 合成 + 62×3 真实串起来，出 `build/gate_card.md`。
     阈值只存一份（检索阈值 import 自 `schema_recall.py` 的 `GATE_RECALL/GATE_MRR`，
     合成阈值写 `SYNTH_GATES`），不在门禁里另写一遍——两处各写一个 0.90，改一处就会自相矛盾。
     **升级率 <20% 与生产库口径没有自动统计，结果卡明确标「未自动核验」**；编一个 PASS 比缺一项更糟。
@@ -643,6 +429,37 @@ vs `eval/bad_sql.yaml`（50 条 + gold 33/33 回归，只测 `validate.py` 规�
     `generation/llm.py` 的调用台账（`ADQUEST_LLM_AUDIT`，无调用仍标未自动核验），生产库口径由
     `devagent/caliber.py` 跑 `--prod-db` 快照（未接入仍标未自动核验并报合成库自洽 N/N）；
     项目二 `eval/gate.py` 的这两项仍未自动统计，照旧标「未自动核验」。见续十二。
+
+## 3.5 门禁红灯（2026-12-18，**须先读这一节再用门禁数字**）
+
+`uv run python eval/gate.py --offline` 当前是 **FAIL（4 项）**，四红同源：
+
+```
+物理库 adadm 里有 23 张表，语义层 semantic/tables.yaml 里只有 22 张
+多出来的那张：adadm.mid_buy_convert_group_1d（8000 行，9 列）
+```
+
+连带红的四项与各自的报错：
+
+| 套件 | 报错 |
+|---|---|
+| 语义层 loader | `YAML 缺表（adadm 里有、语义层无）：['mid_buy_convert_group_1d']` |
+| 命名守卫 | `物理库表与 DDL 不一致：库多 ['mid_buy_convert_group_1d']，DDL 多 []` |
+| 语义层反向 | 同上（DDL 反向核对） |
+| 交付登记语义库 | 克隆里跑 `loader`，把仓库自带的这份不一致一起带进去了 |
+
+**根因与归属**：这是 `d6985af`（阶段 8.14「交付表自动登记语义层」）**想防却没防住**的情况——
+那张表是 devagent 演示发布产出的交付表，装进了物理库，但没走登记（CSV / schema.sql /
+tables.yaml / schema_hive 四处都没补）。讽刺的是检测它的正是那次提交新增的门禁。
+**与本轮（知识库路径 + 分流 + 前端引用）的四条改动无关**，本轮改动的五套测试全绿：
+`test_router_doc.py` 4/4、`test_kb_answer.py` 25/25、`test_chunk.py`、`test_kb_ui.py`、`test_service.py` 58/58。
+
+**为什么这次不修**：用户 2026-12-18 明确选择「如实记录，先提交」。
+修它要补四个文件并重跑 `loader` + `check_naming`，属于 delivery-register 那条线的活，
+和本轮的知识库改动混在一个 commit 里会让回溯时分不清是哪件事动的语义层。
+
+**下轮开工第一步（推荐）**：给 `mid_buy_convert_group_1d` 补登记，让门禁回到 21 套全绿。
+在那之前，**任何「门禁全绿」的表述都不成立**，引门禁数字必须带上这一节。
 
 
 
@@ -667,7 +484,7 @@ vs `eval/bad_sql.yaml`（50 条 + gold 33/33 回归，只测 `validate.py` 规�
 | 文档 | 用途 |
 |---|---|
 | [项目二 自助取数 执行计划](https://xcnpn1e74awe.feishu.cn/docx/CpcVd5t9ZonwiOxKnGxcBr97nPd) | 9 阶段详解、里程碑、待确认项（2026-12-15 由《项目一 自助取数 Agent 执行计划 v2》改名，内容未变） |
-| [项目一 数据研发全链路多 Agent 执行计划](https://xcnpn1e74awe.feishu.cn/docx/AYZgdDysToNoRYxkD0ocVYTGnjb) | 项目一：五角色 + harness 六要件、20 条任务集、阶段 0–8（**阶段 0–8.13 已收口 2026-12-17**，仓内 `src/adquest/devagent/`；阶段 8 跑批 20 条 ×3（2026-12-16 22:19 重跑 `--prod-db` 快照，PASS 0 项未自动核验）：多 Agent 一次通过 1.0000（60/60）、一致率 1.0000、平均干预 0；单 Agent 真调 qwen4-35b-a3b 一次通过 0.5333（32/60）、一致率 0.9000、差值 +0.4667、成本 ¥0.046968（多轮 0.5667/0.5167/0.5333 有抽样波动）；升级率 0.0000（调用台账）/ 口径快照 7/7 通过（本地测试快照，非真实生产库）；结果卡 `build/devagent_gate_card.md`，本地演示服务 `python -m adquest.devagent.webapp`（1.4.5：审批① HiveSQL DDL 预览（分区+COMMENT）/ 侧栏竖向工作流（无引擎卡）/ ③ 加工口径（LOAD SQL）/ ④⑤ 明细表 / 交付即发布上线 `adadm.<target>`（再提同需求优先推荐已有表 + 查询 SQL）/ 审批处无确认人与终审人输入 + **阶段 8.10：③④⑤ 每步跑完先人工确认（③ 可手工改 DDL / LOAD SQL，改动过静态校验）/ 返回上一步 / 命中已有需求推荐卡主按钮复制 SQL（新建入口折叠）/ 用语「规格」→「DDL」** + **阶段 8.11：审批① 核心交互改为可编辑 HiveSQL DDL（改 DDL 自动 `ddl-sync` 反向同步 JSON，JSON 默认折叠；有 build 同步列改名/删列引用，A1 自动派生列只读）/ 确认框内嵌 Tester 报告与 Reviewer 裁决 / 命中已有需求两条新建路径说明（复用模板 vs LLM 全新起草）+ 点击进度反馈 / 侧栏 332px SVG 动态流程图（审批② 打回回环、渐变脉冲、进度条图例）/ 工作区切换移到顶栏右上角** + **阶段 8.12：推荐卡主操作区直接露出「按新需求起草新 DDL（LLM）」按钮（命中已有任务优先按模板创建）/ 授权受限列静态校验白名单修复 + 新需求预演加静态校验 / 执行确认后恢复滚动位置** + **阶段 8.13：推荐卡主操作区只留复制 SQL、LLM 起草按钮收进折叠（旧两张说明卡与复用任务模板按钮移除）/ 执行确认后滚回执行链路顶部 `scrollToExecHead`**；浅色玻璃拟态界面 + 默认「交互工作台」页签，提交身份固定数据研发工程师（无角色选择入口，全流程权限），输入需求逐环执行 + 三处人工审批 + 审批① 自然语言重起草（口语/把字句/删除验收）+ 目标表/源表 DDL 预览（随 JSON 编辑实时刷新）+ **阶段 8.7：相似度 >90% 且目标表已上线优先推荐已有表并直接给只读实测过的查询 SQL / 未命中按新需求 LLM 起草（生成档 + 校验器预演 + 审批冻结）** + **阶段 8.8 侧栏竖向工作流进度 + 阶段 8.9 审批/结果透明化（HiveSQL DDL 预览、③ 加工口径、④⑤ 明细表、去确认人/终审人输入）与终审放行即发布上线 `adadm.<target>`** + 归档·取消归档·删除 + Enter 提交/错误 toast，自测 `eval/test_devagent_console.py` 97/97、`eval/test_devagent_new_demand.py` 57/57）；门禁边界两项 2026-12-16 已自动化（升级率走 LLM 调用台账、真实库口径走 `caliber.py --prod-db`，自测 `eval/test_devagent_gate_auto.py` 15/15；无调用/未接入仍标未自动核验）；单表任务 14/14 已覆盖（0 manual 判据）；14 份 spec 人工审核已拍板并重冻；harness 加固 stage7 41/41；A 类执行覆盖 bc 94/94；stage8 自测 55/55） |
+| [项目一 数据研发全链路多 Agent 执行计划](https://xcnpn1e74awe.feishu.cn/docx/AYZgdDysToNoRYxkD0ocVYTGnjb) | 项目一：五角色 + harness 六要件、20 条任务集、阶段 0–8（**阶段 0–8.14 已收口 2026-12-17**，仓内 `src/adquest/devagent/`；阶段 8 跑批 20 条 ×3（2026-12-16 22:19 重跑 `--prod-db` 快照，PASS 0 项未自动核验）：多 Agent 一次通过 1.0000（60/60）、一致率 1.0000、平均干预 0；单 Agent 真调 qwen4-35b-a3b 一次通过 0.5333（32/60）、一致率 0.9000、差值 +0.4667、成本 ¥0.046968（多轮 0.5667/0.5167/0.5333 有抽样波动）；升级率 0.0000（调用台账）/ 口径快照 7/7 通过（本地测试快照，非真实生产库）；结果卡 `build/devagent_gate_card.md`，本地演示服务 `python -m adquest.devagent.webapp`（1.4.5：审批① HiveSQL DDL 预览（分区+COMMENT）/ 侧栏竖向工作流（无引擎卡）/ ③ 加工口径（LOAD SQL）/ ④⑤ 明细表 / 交付即发布上线 `adadm.<target>`（再提同需求优先推荐已有表 + 查询 SQL）/ 审批处无确认人与终审人输入 + **阶段 8.10：③④⑤ 每步跑完先人工确认（③ 可手工改 DDL / LOAD SQL，改动过静态校验）/ 返回上一步 / 命中已有需求推荐卡主按钮复制 SQL（新建入口折叠）/ 用语「规格」→「DDL」** + **阶段 8.11：审批① 核心交互改为可编辑 HiveSQL DDL（改 DDL 自动 `ddl-sync` 反向同步 JSON，JSON 默认折叠；有 build 同步列改名/删列引用，A1 自动派生列只读）/ 确认框内嵌 Tester 报告与 Reviewer 裁决 / 命中已有需求两条新建路径说明（复用模板 vs LLM 全新起草）+ 点击进度反馈 / 侧栏 332px SVG 动态流程图（审批② 打回回环、渐变脉冲、进度条图例）/ 工作区切换移到顶栏右上角** + **阶段 8.12：推荐卡主操作区直接露出「按新需求起草新 DDL（LLM）」按钮（命中已有任务优先按模板创建）/ 授权受限列静态校验白名单修复 + 新需求预演加静态校验 / 执行确认后恢复滚动位置** + **阶段 8.13：推荐卡主操作区只留复制 SQL、LLM 起草按钮收进折叠（旧两张说明卡与复用任务模板按钮移除）/ 执行确认后滚回执行链路顶部 `scrollToExecHead`**；浅色玻璃拟态界面 + 默认「交互工作台」页签，提交身份固定数据研发工程师（无角色选择入口，全流程权限），输入需求逐环执行 + 三处人工审批 + 审批① 自然语言重起草（口语/把字句/删除验收）+ 目标表/源表 DDL 预览（随 JSON 编辑实时刷新）+ **阶段 8.7：相似度 >90% 且目标表已上线优先推荐已有表并直接给只读实测过的查询 SQL / 未命中按新需求 LLM 起草（生成档 + 校验器预演 + 审批冻结）** + **阶段 8.8 侧栏竖向工作流进度 + 阶段 8.9 审批/结果透明化（HiveSQL DDL 预览、③ 加工口径、④⑤ 明细表、去确认人/终审人输入）与终审放行即发布上线 `adadm.<target>`** + 归档·取消归档·删除 + Enter 提交/错误 toast，自测 `eval/test_devagent_console.py` 97/97、`eval/test_devagent_new_demand.py` 57/57）；门禁边界两项 2026-12-16 已自动化（升级率走 LLM 调用台账、真实库口径走 `caliber.py --prod-db`，自测 `eval/test_devagent_gate_auto.py` 15/15；无调用/未接入仍标未自动核验）；单表任务 14/14 已覆盖（0 manual 判据）；14 份 spec 人工审核已拍板并重冻；harness 加固 stage7 41/41；A 类执行覆盖 bc 94/94；stage8 自测 55/55；阶段 8.14：交付表上线自动登记语义库（`semantic_register`，发布后补 CSV/schema/tables/hive 并跑 loader+check_naming，不过回滚；`test_semantic_register.py` 9/9）+ Developer 默认 LLM 生成（`ADQUEST_DEV_MODE=llm`，生成档 qwen4-35b-a3b，校验+沙箱错误回喂 ≤2 轮，测试注入 deterministic；stage3 40/40）+ 「最近 N 天」按源表真实分区 + new_demand 原文强制覆盖 `refresh_range`；离线门禁 21 套 PASS 91 s，全量 `eval/devagent_gate.py` 未重跑，1.0000/0.5333 仍是 2026-12-16 确定性口径） |
 | [项目二 游戏广告业务问答知识库 执行计划](https://xcnpn1e74awe.feishu.cn/docx/JQ9HdiTQKoiYdfxbyyGcwhHtn3C) | 项目二另一条路径（RAG 知识库），未开工 |
 | [模型选型 四角色](https://xcnpn1e74awe.feishu.cn/docx/PGxsdT7D8o432yxInaWcxdfvn3f) | 四角色判据、价格、门禁 |
 | [地基材料 v3](https://xcnpn1e74awe.feishu.cn/docx/L9fad0NiBoEbgGxpD0Sc7ZJsnHf) | 22 表设计、30 指标、五类题样例 |

@@ -46,8 +46,29 @@
   .head{display:flex;align-items:center;gap:10px;margin-bottom:10px;flex-wrap:wrap}
   .badge{font-size:12px;font-weight:700;padding:3px 9px;border-radius:6px;letter-spacing:.4px}
   .b-sql{background:var(--ok-soft);color:var(--ok)}
+  .b-doc{background:#f0f9ff;color:#026aa2}
   .b-clarify{background:var(--brand-soft);color:var(--brand)}
   .b-refuse,.b-error,.b-invalid{background:var(--bad-soft);color:var(--bad)}
+  /* 知识库答案正文：行距比取数的表格松，因为它是给人读的长句，不是扫一眼的数 */
+  .kbtext{font-size:14.5px;line-height:1.85;margin:10px 0 4px;color:var(--ink)}
+  .kbtext sup.cite{display:inline-block;min-width:15px;text-align:center;font-size:10.5px;
+    font-weight:700;color:var(--brand);background:var(--brand-soft);border-radius:4px;
+    padding:0 3px;margin:0 1px;cursor:pointer;vertical-align:super;line-height:1.35;
+    font-variant-numeric:tabular-nums}
+  .kbtext sup.cite:hover{background:var(--brand);color:#fff}
+  .kbtext sup.cite.dead{background:#f2f4f7;color:#98a2b3;cursor:default}
+  .citelist{margin:6px 0 0;padding-left:20px;font-size:13px;color:var(--muted)}
+  .citelist li{margin-bottom:8px}
+  .citelist code{font-family:var(--mono);font-size:12px;background:#f9fafb;padding:1px 4px;border-radius:4px}
+  /* 引文侧栏：从右侧滑入，遮罩可点关闭。不用弹窗（dialog）是因为它要能和答案卡并排看 */
+  .citemask{position:fixed;inset:0;background:rgba(16,24,40,.28);z-index:40}
+  .citepanel{position:fixed;top:0;right:0;bottom:0;width:min(520px,92vw);background:var(--card);
+    border-left:1px solid var(--line);box-shadow:-8px 0 24px rgba(16,24,40,.10);
+    z-index:41;padding:18px 20px;overflow:auto}
+  .citehead{display:flex;align-items:center;gap:10px;margin-bottom:10px;font-size:14px}
+  .citehead b{font-size:15px;font-weight:600}
+  .citetext{font-size:14px;line-height:1.9;margin:10px 0;
+    border-left:3px solid var(--brand-soft);padding-left:12px}
   .q{font-weight:600}
   .meta{color:var(--muted);font-size:12.5px;margin-left:auto;font-variant-numeric:tabular-nums}
   .note{border-left:3px solid var(--line);padding:6px 0 6px 10px;color:var(--muted);font-size:13.5px;margin:10px 0}
@@ -134,6 +155,9 @@
 
   <div id="out"></div>
 </div>
+
+<div class="citemask hide" id="citeMask"></div>
+<div class="citepanel hide" id="citePanel"></div>
 
 <script>
 const $ = (s) => document.querySelector(s);
@@ -285,9 +309,15 @@ function formatSql(sql){
 /* ---------- 渲染 ---------- */
 function renderAnswer(a){
   const out = $("#out");
+  // doc 出口没有 `decision`（那是取数链路自己的字段），所以先按 route 定徽标，
+  // 再回落到 decision。**不要给 doc 硬塞一个 decision="doc"**——
+  // 那会让「这条路上它自己怎么判的」这个信息永远消失。
+  const isDoc = a.route === "doc";
   const d = a.decision;
-  const badge = {sql:["b-sql","答"],clarify:["b-clarify","反问"],refuse:["b-refuse","拒答"],
-                 invalid:["b-invalid","拦下"],error:["b-error","出错"]}[d] || ["b-invalid", d];
+  const badge = isDoc
+    ? (a.exit === "refuse" ? ["b-refuse","拒答"] : ["b-doc","文档"])
+    : ({sql:["b-sql","答"],clarify:["b-clarify","反问"],refuse:["b-refuse","拒答"],
+        invalid:["b-invalid","拦下"],error:["b-error","出错"]}[d] || ["b-invalid", d]);
   let h = `<div class="card"><div class="head">
       <span class="badge ${badge[0]}">${badge[1]}</span>
       <span class="q">${esc(a.question)}</span>
@@ -340,6 +370,32 @@ function renderAnswer(a){
     });
   }
 
+  // 知识库出口（route=doc）：一段带 [n] 的说明文。与 sql 分支并列、互斥。
+  // 判据用 route 而不是 decision：decision 是取数链路的既有取值，doc 这条路没有它。
+  if(a.route === "doc" && a.exit !== "refuse"){
+    h += `<p class="note">来自业务文档库（不是查库取数）：共引用 ${(a.citations||[]).length} 处原文，点上标数字看原句。</p>`;
+    h += `<div class="kbtext">${citeText(a.text||"", a.citations||[])}</div>`;
+    if(a.reason) h += `<p class="note">${esc(a.reason)}</p>`;
+    const cs = a.citations || [];
+    if(cs.length){
+      h += `<details><summary>引用来源（${cs.length} 条）</summary><ol class="citelist">` +
+        cs.map(c => `<li><b>${esc(c.title)}</b> · ${esc(c.anchor)}
+          <span class="meta" style="margin-left:0">cos ${c.cos.toFixed(3)}</span>
+          <div class="note" style="margin:4px 0">${
+            esc((c.text||"").slice(0,80))}${(c.text||"").length > 80 ? "…" : ""}</div></li>`).join("") +
+        `</ol></details>`;
+    }
+    (a.uncited_sentences||[]).forEach(x =>
+      h += `<p class="note warn">这句没有出处：${esc(x)}</p>`);
+  }
+
+  // 知识库拒答：与取数拒答共用样式，但要说清「是没查到，不是不许问」——
+  // 这两种拒答对业务方的下一步动作完全不同。
+  if(a.route === "doc" && a.exit === "refuse"){
+    h += `<p class="note bad">${esc(a.reason)}</p>`;
+    h += `<p class="note">业务库里没有能支撑这个问题的原文，所以不给答案。可以换个问法，或直接问数（「昨天花了多少」这类）。</p>`;
+  }
+
   if(d === "refuse" || d === "invalid" || d === "error"){
     h += `<p class="note bad">${esc(a.reason)}</p>`;
     if((a.violations||[]).length) h += (a.violations||[]).map(v=>`<p class="note bad">${esc(v)}</p>`).join("");
@@ -372,9 +428,99 @@ function renderAnswer(a){
     if(state.busy) return;
     $("#q").value = el.dataset.q; ask(el.dataset.q);
   });
+  // 引用上标点击：委派在 document 上，因为答案卡是每次 innerHTML 重建的，
+  // 逐次绑监听会漏掉「重建后新增的那批」——这类漏绑的表现是「点了没反应」，
+  // 且只在第二次提问后出现，最难查。
+  out.querySelectorAll("sup.cite[data-chunk]").forEach(el => {
+    el.onclick = (ev) => { ev.stopPropagation(); openCite(el.dataset.chunk, ev); };
+  });
   const cp = $("#copyCard");
   if(cp) cp.onclick = () => navigator.clipboard.writeText(a.card || "").then(()=>{
     cp.textContent = "已复制"; setTimeout(()=>cp.textContent="复制答案卡", 1200); });
+}
+
+/* ---------- 知识库答案：把 [n] 变成可点的小上标 ---------- */
+/* 为什么不在后端就把 [n] 换成 <sup>：
+   后端返回的是**纯文本**（结论/依据/注意三段），复制、导出、喂给别的工具都用得上。
+   在渲染时转成可点是纯展示层的事，一旦写进文本里，任何非 HTML 的消费方都得自己剥标签。 */
+function citeText(text, cites){
+  const byN = {};
+  (cites||[]).forEach(c => { byN[c.n] = c; });
+  // 先把整段转义，再对转义后的文本替换 [n]：顺序反了会把 < > 也吃掉，
+  // 而模型偶尔会在正文里写「消耗 < 0 的异常」这种比较符。
+  // **每个 `<sup ...>` 必须写在一行内**：模板字符串里的换行会被末尾的
+  // `.replace(/\n/g,"<br>")` 一并替换成 `<br>`，插进 title/cite 属性中间会把标签结构打断
+  // （实测表现：属性里出现 `<br>`，上标渲染成一团乱码）。
+  return esc(text).replace(/\[(\d{1,2})\]/g, (m, n) => {
+    const c = byN[+n];
+    // 编号对不上（理论上被引用闸拦了，这里兜底）：不上色、不可点，
+    // 但**不能悄悄删掉**——读者需要看到「这里本来有个引用」。
+    if(!c) return `<sup class="cite dead" title="编号 ${n} 没有对应原文">${n}</sup>`;
+    const tip = esc(c.title) + " · " + esc(c.anchor);
+    return `<sup class="cite" data-chunk="${esc(c.chunk_id)}" data-n="${n}" title="${tip}">${n}</sup>`;
+  }).replace(/\n/g, "<br>");
+}
+
+/* ---------- 引文侧栏：点 [n] 拉原文 ---------- */
+/* 三件事必须做对，否则「能点开」比「不能点」更糟：
+   1. **再查一次权限**：chunk_id 来自上一次回答，用户可能已经换角色，链接也可能被转发。
+      服务端 `/api/kb/doc` 会 403，前端要如实说出「无权查看」，不能吞掉当成加载失败。
+   2. **404 说清是「块没了」**：语料重建后 chunk_id 会变（切块指纹变了），
+      旧回答里的编号点开就是 404。这不是 bug，是要告诉用户「刷新后重新问一次」。
+   3. **展示原文而不是引用摘要**：`citations[].text` 只有 400 字（生成时截断），
+      点开的目的是看全句上下文，所以必须走接口取完整正文。 */
+function openCite(chunkId, ev){
+  if(!chunkId) return;
+  const mask = $("#citeMask"), panel = $("#citePanel");
+  if(!mask || !panel) return;
+  mask.classList.remove("hide");
+  panel.classList.remove("hide");
+  panel.innerHTML = `<div class="citehead"><b>原文</b>
+    <button class="ghost" id="citeClose" style="margin-left:auto;padding:3px 10px;font-size:12px">关闭</button></div>
+    <p class="note">读取中…</p>`;
+  $("#citeClose").onclick = closeCite;
+  const roles = (new URLSearchParams(location.search).get("roles") || "投放");
+  fetch(`/api/kb/doc?chunk_id=${encodeURIComponent(chunkId)}&roles=${encodeURIComponent(roles)}`)
+    .then(async r => {
+      if(r.status === 403){
+        panel.innerHTML = `<div class="citehead"><b>无权查看</b>
+          <button class="ghost" id="citeClose" style="margin-left:auto;padding:3px 10px;font-size:12px">关闭</button></div>
+          <p class="note bad">这块内容不在你当前的权限域内。引用能点开不等于内容该给你看，这是权限闸在起作用。</p>`;
+      }else if(r.status === 404){
+        panel.innerHTML = `<div class="citehead"><b>原文已失效</b>
+          <button class="ghost" id="citeClose" style="margin-left:auto;padding:3px 10px;font-size:12px">关闭</button></div>
+          <p class="note warn">找不到这个块（语料重建后编号会变）。重新问一次就能拿到新的引用。</p>`;
+      }else if(!r.ok){
+        panel.innerHTML = `<div class="citehead"><b>读取失败</b>
+          <button class="ghost" id="citeClose" style="margin-left:auto;padding:3px 10px;font-size:12px">关闭</button></div>
+          <p class="note bad">服务返回 ${r.status}。</p>`;
+      }else{
+        const d = await r.json();
+        const m = d.meta || {};
+        const ver = [m.version && `版本 ${m.version}`,
+                     m.effective_from && `生效 ${m.effective_from}`,
+                     m.effective_to && `失效 ${m.effective_to}`,
+                     m.authority && `权威度 ${m.authority}`].filter(Boolean).join(" · ");
+        panel.innerHTML = `<div class="citehead"><b>${esc(d.title)}</b>
+          <button class="ghost" id="citeClose" style="margin-left:auto;padding:3px 10px;font-size:12px">关闭</button></div>
+          <p class="note" style="margin-top:0">${esc(d.anchor)}<br>${esc(ver)}</p>
+          <div class="citetext">${esc(d.text).replace(/\n/g, "<br>")}</div>
+          <p class="note">来源：<code>${esc(d.source_path)}</code></p>`;
+      }
+      $("#citeClose").onclick = closeCite;
+    })
+    .catch(e => {
+      panel.innerHTML = `<div class="citehead"><b>读取失败</b>
+        <button class="ghost" id="citeClose" style="margin-left:auto;padding:3px 10px;font-size:12px">关闭</button></div>
+        <p class="note bad">${esc(e.message)}</p>`;
+      $("#citeClose").onclick = closeCite;
+    });
+}
+
+function closeCite(){
+  const mask = $("#citeMask"), panel = $("#citePanel");
+  if(mask) mask.classList.add("hide");
+  if(panel) panel.classList.add("hide");
 }
 
 /* 替代问法是给人读的一句话，但可以直接问（「换成『最近 7 天』看趋势」这种带引号的取引号内） */
@@ -442,6 +588,10 @@ $("#go").onclick = () => ask($("#q").value);
 $("#q").addEventListener("keydown", (e) => {
   if((e.metaKey || e.ctrlKey) && e.key === "Enter") ask($("#q").value);
 });
+// 侧栏关闭：点遮罩 / 按 ESC。两个都给，是因为「点外面关掉」在触屏上不灵，
+// 而 ESC 在手机上没有——少一个就有一类用户关不掉面板。
+$("#citeMask").onclick = closeCite;
+document.addEventListener("keydown", (e) => { if(e.key === "Escape") closeCite(); });
 /* ---------- 启动：公开实例，直接拉数据（无访问码）---------- */
 health(); examples();
 </script>

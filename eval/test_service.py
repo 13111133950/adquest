@@ -157,8 +157,14 @@ def main() -> int:
     kinds = [k for k, _ in evs]
     chk("C SSE 是 text/event-stream", r.headers.get("content-type", "").startswith("text/event-stream"),
         r.headers.get("content-type", ""))
+    # 2026-12-18 起首事件多了一个 `route`（分流判定）：页面要先知道这次走哪条路，
+    # 否则在 doc/caliber 出口上会一直等只属于取数路的步骤事件，看起来像卡住。
+    # 它排在最前、且**只有它**是新增的——后面六个步骤事件的顺序仍逐个锁死，
+    # 不因为多了一个前缀就把整段放宽成「包含即可」。
+    chk("C 首事件是分流判定",
+        kinds[:1] == ["route"] and evs[0][1].get("route") == "sql", str(kinds[:2]))
     chk("C 事件按真实步骤走",
-        kinds[:6] == ["window", "select", "generate", "reply", "validate", "execute"], str(kinds))
+        kinds[1:7] == ["window", "select", "generate", "reply", "validate", "execute"], str(kinds))
     chk("C 末尾是 answer", kinds[-1] == "answer", str(kinds))
     chk("C answer 带完整结果", evs[-1][1].get("decision") == "sql" and evs[-1][1].get("rows"),
         str(evs[-1][1])[:60])

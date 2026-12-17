@@ -47,6 +47,11 @@
 | 项目一 阶段 8.6 | 门禁边界自动核验自测（升级率台账 + 真实库口径） | `eval/test_devagent_gate_auto.py` + `src/adquest/devagent/caliber.py` | **15**（台账统计 60/0、45+15=0.25、缺失→None；`llm.request_escalation` / `chat(Max)` 必 NeedsApproval 且写 escalation_request；边界判据 5 分支：0/60 通过、25% 失败、无调用未自动核验、--prod-db 通过带库名、--prod-db 失败带原因；caliber 合成库 7/7 键序、缺文件、复制库插重复行唯一键失败、删表失败；门禁 `--offline --prod-db` 集成 rc=0 + report.boundary + manual=3 + 结果卡边界口径） | 手写；临时目录 + 真 DuckDB 副本；不调模型；gate 集成段跑一批 `--offline --repeat 1` | ✅（2026-12-16） |
 
 | 项目一 阶段 8.7–8.13 | 新需求 LLM 起草（方案 A）+ 交付放行发布上线 + 带 build 的 DDL 反向同步 + 命中任务优先模板自测 | `eval/test_devagent_new_demand.py` | **57**（新阶段 8.13：页面 1.4.5 断言（按钮在折叠内、旧说明卡移除、`scrollToExecHead`）；阶段 8.12：join 派生表 + 授权受限列（pay_amt / principle_name）预演静态校验通过（R3 白名单补齐授权列）/ 受限列未授权预演即拦 / 命中已有需求 `new=True` 优先按命中任务 A1 模板创建（不调 LLM，`from_new_request=True`、`mode=hit_task_first`）/ 命中任务模板不可用回退 LLM 并记 `hit_task_skipped`；阶段 8.11：带 build 的 `ddl_sync` 改列 COMMENT / 列改名同步 `day_columns`·`output_columns` 引用 / 删列同步移除 / 乱加列 400 提示在 build 声明；页面 1.4.3 元素；相似度口径 normalize/similarity/阈值；推荐：C1 原文命中且目标表已上线 → 推荐已有表 + 查询 SQL 实测 70 行含 WHERE/ORDER/LIMIT，A2 命中但目标表未上线不推荐直查，点名 `mid_game_1d` 推荐且 SQL 剔除 restricted `base_cost`，自由文本不命中；table_status 不存在/非法/0 行不算上线（临时库）；临时库造出 A1 目标表后同一需求改为推荐；新需求 normalize+validate：单源 / 维表两跳 / 维表带列+比率 三例 0 错误，编造表·列·指标·PII·restricted 未授权·缺 build·缺粒度键·非法 task_id 全拒；`draft_new_spec` mock：一次通过 / 失败带错误回喂重试通过 / 两次失败抛错带 log / 禁升级档 Max 不调模型 / NeedsApproval 透传 / 调用失败 / 空需求；workflow 新需求端到端（Router 未命中 → new=true 起草 → draft_source llm_new + base_spec 留档 → 重起草追加验收 / 重新起草重置 → 审批冻结写 manifest + 新任务号 tests.yaml → Developer 2400 行 → Tester 15/15 → Reviewer 7/7 → 终审 done；起草失败不落盘；带 build 新需求禁自然语言增删输出列；C1 推荐默认采用 via_recommend；新需求 HiveSQL DDL 断言；**交付放行发布上线**：副本库 + `ADQUEST_BASE_DB` 跑通全链 → `final_approve` 后 `adadm.mid_traffic_channel_1d` 有数据、`final.published` 记 rows、日志「目标表上线」、点名该表推荐命中 online_table 且 query_ok，重复发布幂等 `already_online`）；HTTP `POST analyst {new:true}` / ddl-preview / approve-spec / 409 / 页面断言（推荐卡、复制 SQL、新需求入口、来源标记、无引擎卡/无确认人） | 手写；真 DuckDB + 临时库；模型调用用 mock chat_fn / mock `draft_new_spec`，不联网 | ✅（2026-12-16） |
+| 项目一 阶段 8.13 P1 | 真实浏览器（CDP）UI 回归：新需求入口按钮点击后的 DOM / 加载反馈 / 滚动位置 | `eval/test_devagent_ui_cdp.py` | **12**（headless Edge/Chrome + CDP websocket：推荐卡主操作区仅复制 SQL / LLM 按钮在默认折叠 details 内 / 旧 `.nb-opt`·`btn-use-rec` 不存在 / 点折叠按钮 → spec_draft 且命中任务 C1 按模板创建 / 新需求页按钮直接露出 / 点击瞬间按钮禁用 + `⏳ LLM 起草中…` + 常驻 toast / 起草完成 `llm_new` + DDL 编辑器出现 + 加载态清除 / 审批① 冻结后同样回到执行链路顶部；无浏览器时 SKIP 退出 0） | 手写；临时 webapp 服务 + stub `draft_new_spec`（延迟 0.8s 模拟耗时），不调外部模型 | ✅（2026-12-17） |
+| 项目一 阶段 8.14 | Developer 默认 LLM 生成（P1-2）+ 窗口 last_n 按真实分区（在 `test_devagent_stage3.py` 40/40）+ 交付表自动登记语义库自测（P0-1） | `eval/test_semantic_register.py` / `eval/test_devagent_stage3.py` | **9** / **40**（登记：临时克隆仓库真跑 loader+check_naming——补 csv/schema/tables/hive 五步 verified、YAML 条目 grain/唯一键/受限列 exposure/中文名、幂等不重复、全 NULL 列 / grain 不唯一 / 非法前缀拒绝且不碰文件、Hive 派生失败逐字节回滚、publish 接线只在真实底库触发；stage3 新增：未设模式默认 `llm`、非法模式报错、注入假模型首轮通过、校验错误回喂第 2 轮过、2 轮不过抛错不退回确定性、拒升级档 Max、评审打回理由进 prompt、`run_spec` 默认模式注入假模型沙箱执行行数对齐） | 手写；`ADQUEST_DEV_MODE=deterministic` 注入 / 临时目录克隆仓库 + 假 `chat_fn`，不联网 | ✅（2026-12-17） |
+| 项目二 知识库 阶段 0 | 语料 front matter 六标签自检 | `scripts/check_corpus.py` | **10 篇**（十必填字段齐全 / `kind` 在 policy·flow·faq 内 / `authority` 在四级分层内 / `acl` 为列表且域已知 / `version` 形如 vX.Y / 日期格式 / `effective_to` 不早于 `effective_from` / `doc_id` 唯一且等于文件名 / 正文至少一个二级标题）；`--stats` 打语料统计表。首次运行即抓到 `faq-access-001` 的 `authority` 写成非分级值「数据治理组」，按分层改文件未放宽断言 | 手写；只读 `corpus/`，不调模型 | ✅（2026-12-17，已挂门禁第 18 套「语料标签」） |
+
+
 
 | 8 评测门禁 | 一键门禁与结果卡 | `eval/gate.py` | 14 套离线自测 + L1 检索（阈值 import 自 `schema_recall.py`，只此一份）+ 41×3 合成 + 62×3 真实；哪项未自动核验也照写 | `uv run python eval/gate.py --offline`（33 s）/ `uv run python eval/gate.py`（全套）；出 `build/gate_card.md` + `build/gate_report.json` | 🟢 升级率与生产库口径明确标「未自动核验」，不写假 PASS |
 
@@ -108,3 +113,39 @@ type = single 80 / multi 30 / ambiguous 1；gold_mode = all 99 / any 12。
 **L3 的分数必须带采样口径**（2026-12-14 起）：`--repeat 3` 取多数，并报稳定率。
 原因见 [`docs/pitfalls.md`](../docs/pitfalls.md) 第 3 条——`temperature=0` 不保证可复现，
 单次跑分是抽样不是结论。
+
+## 知识库（RAG）路径的评测（2026-12-17，阶段 1–3）
+
+这条路径有四个脚本，分两类。**进离线门禁的只有后两个**——
+门禁必须 30 秒内跑完且不依赖外部服务，否则「跑个守卫」会先要求有网络和密钥。
+
+| 脚本 | 判什么 | 进门禁 |
+|---|---|---|
+| `kb_recall.py` | 四档检索的 Recall@5 / MRR / 拒答阈值可分性（83 题，含 3 条 conflict） | 否（要向量服务） |
+| `kb_generate.py` | 生成引用命中 / 假引用率 / 拒答正确率（75 题，调模型） | 否（要密钥、慢） |
+| `test_chunk.py` | 切块反向可查 / FAQ 不合并 / 六标签齐全 / chunk_id 稳定 | **是** |
+| `test_kb_answer.py` | 切句 / 引用可核 / 假引用必拦 / 阈值闸 / 权限闸（含反向）/ 版本冲突三段（2026-12-18 新增 4 条） | **是** |
+| `test_kb_ui.py` | 引用上标渲染 / 侧栏字段完整 / 403 与 404 分别提示（需 node + linkedom，缺则 SKIP） | **是** |
+| `test_router_doc.py` | 分流四值封闭 / 零抢单 / 知识库题 doc 判中 ≥40 / 口径优先于 doc | **是** |
+
+三条规矩：
+
+1. **引用命中比「有没有挂编号」重要。** `[n]` 挂满了但挂错文件比不挂更危险——
+   它看起来更可信。`kb_generate.py` 同时报 `cite_hit`（引文含 gold）与
+   `fake_cite_rate`（出过假编号的占比，应为 0）。
+2. **拒答阈值只能用余弦标定，不能用 RRF 排序分。** RRF 分只在 `1/61~2/61` 的窄带，
+   只表达「两路排名都靠前」，不表达「真的相关」。实测拿它标定会得到
+   「无答案 0.0328 > 有答案 0.0299」的必然重叠。见 `docs/stage-kb-1-3.md` §2.4。
+3. **口径题不进检索评测。** 语料里一条公式都没有（`gen_caliber.py` 断言守着），
+   口径题按设计走 `build/caliber.json`。把它们算进 Recall 会制造一个假缺口，
+   而且余弦不低（5 条里 3 条过阈值），反而会诱使人去调阈值。
+4. **失败必须可数，不能只打一行日志。** `KBIndex.rerank_fail` 累计精排失败次数，
+   `kb_recall.py` 在非 0 时把该档标为「数字无效」并要求重跑。
+   起因是实测踩到：rerank 服务连抛 7 次 400，`_rerank` 按设计静默回退，
+   `hybrid+rr` 的 0.9485/0.9216 其实是「部分题精排、部分没精排」的混合物，
+   报表上看起来仍是一档干净数字，那轮差点被写成「rerank 收益变小了」。
+5. **跨函数传字段要有断言，不能靠注释。** `render_prompt()` 注释写着「版本必须给」，
+   但它读的 `c["version"]` 是 `build_context()` 造的，而那个函数一直没下发版本字段——
+   版本行空了两个月没人发现。`test_kb_answer.py` 第 9 组按「召回到 → 传进 ctx →
+   拼进提示词」三段各设一条断言，任何一段断了都会立刻红。
+   照这个思路，凡是「A 依赖 B 产出的字段」的地方都该有一条跨两个函数的断言。

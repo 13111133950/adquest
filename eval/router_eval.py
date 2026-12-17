@@ -167,8 +167,26 @@ def main() -> int:
     # 前者必定接近满分（与规则同写），后者是历史证据而非待修清单，
     # 拿任何一个当门禁，都会逼着以后的人去「修」不该修的东西。
     real_acc = results["真实问法（real_queries 的 sql/clarify）"]["agg"]["acc"]
+
+    # 加 doc 分支后的额外硬约束：**取数与口径题一条都不许被判成 doc**。
+    # 这不是准确率，是「新增出口不许抢既有出口的活」。doc 与 sql 共用业务词
+    # （消耗 / 结算 / 政策 / 媒体），加词表时最容易在这里悄悄犯错，
+    # 而犯错的表现是「用户问昨天的数，拿到一篇流程文档」——不报错，只是答错。
+    # 所以单列成一条断言：任一条被判 doc 就算门禁失败，哪怕整体准确率仍是 1.000。
+    leaked = []
+    for name, entries, _ in suites:
+        for e in entries:
+            if str(e.get("expect")) in ("sql", "caliber") and str(e.get("got")) == "doc":
+                leaked.append(f"{name}/{e['id']}: {e['q'][:24]}")
+    if leaked:
+        print(f"doc 抢单：{len(leaked)} 条取数/口径题被判成 doc —— FAIL")
+        for s in leaked[:10]:
+            print(f"    ✗ {s}")
+    else:
+        print("doc 抢单：0 条取数/口径题被判成 doc —— PASS")
+
     print(f"门禁（真实问法）：{real_acc:.3f}" + (" PASS" if real_acc >= 0.85 else " FAIL（< 0.85）"))
-    return 0 if real_acc >= 0.85 else 1
+    return 0 if (real_acc >= 0.85 and not leaked) else 1
 
 
 if __name__ == "__main__":

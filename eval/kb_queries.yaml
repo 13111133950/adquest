@@ -1,0 +1,521 @@
+# 知识库检索题集（项目二 · 阶段 2）
+#
+# 这批题的用途只有一个：**给检索四档出数字**。它不判「答得好不好」
+# （那是阶段 3 的事），只判「该召回的块排到前 5 了没有」。
+#
+# ## 出题的三条纪律
+#
+# 1. **不照抄小节标题。** 业务方不会说「对账口径与责任边界」，
+#    他会说「和媒体账单差了钱差多少以内算正常」。
+#    照抄标题出的题会让 BM25 白拿到一份标题词表，召回虚高——
+#    测出来的不是检索能力，是题目和标题的字面重合度。
+#
+# 2. **gold 只认 chunk_id，不认文档。** 按文档粒度打分会把「召回了同一篇的错段落」
+#    判成命中。多跳题必须两个 gold 都进 top-k 才算满分，只引一处就是答错
+#    （归因那类：政策说「不重算」、流程说「要回刷」，各引一半会得出相反结论）。
+#
+# 3. **无答案题也是题。** 它们不计 Recall（没有 gold 可召回），但要用它们的
+#    「最高相似度分布」定拒答阈值初版——阈值必须从**语料外的真问题**上标定，
+#    拿语料内的题标定只会得到「阈值等于最低命中分」，那就等于不拒答。
+#
+# ## 四类
+#
+#   fact      单块可答。gold 1 个。
+#   multihop  跨两块才答全。gold 2 个。
+#   noanswer  语料里没有，应拒答（或转到取数/反问出口）。gold 空。
+#   caliber   问口径，按设计**不该由语料回答**（走 build/caliber.json）。
+#             gold 空，且这里附上该走的指标名，供阶段 3 验证分流有没有走对。
+#
+# ## acl 字段
+#
+# 题目的 `acl` 是「谁能问这个问题」，用于阶段 5 的越权测试。
+# 阶段 2 的召回评测**不裁剪**（acl=None），因为这一阶段要测的是检索本身的上限；
+# 一旦混入权限裁剪，召回下降就分不清是「检索不行」还是「这个角色本来就看不到」。
+
+queries:
+  # ---------------------------------------------------------------- 事实型（结算）
+  - q: 结算单是不是每月 1 号就能出来
+    gold: [faq-settlement-001#c001]
+    type: fact
+    acl: [财务结算, 投放]
+
+  - q: 月末最后一天花的钱算这个月还是下个月
+    gold: [policy-settlement-001#c001]
+    type: fact
+    acl: [财务结算, 投放]
+
+  - q: 跟媒体账单差了钱，差多少以内算正常不用管
+    gold: [policy-settlement-001#c002]
+    type: fact
+    acl: [财务结算]
+
+  - q: 差几百块需要写核查单吗
+    gold: [faq-settlement-001#c002]
+    type: fact
+    acl: [财务结算]
+
+  - q: 超了预算的那部分钱能不能不付给媒体
+    gold: [faq-settlement-001#c005]
+    type: fact
+    acl: [财务结算, 投放]
+
+  - q: 客户要看结算金额，我能直接把数发给他吗
+    gold: [faq-settlement-001#c008]
+    type: fact
+    acl: [财务结算]
+
+  - q: 已经付了款才发现数据错了要怎么处理
+    gold: [faq-settlement-001#c006]
+    type: fact
+    acl: [财务结算]
+
+  - q: 代理投放的账单核到单条广告吗
+    gold: [faq-settlement-001#c004]
+    type: fact
+    acl: [财务结算]
+
+  # ---------------------------------------------------------------- 事实型（归因）
+  - q: 用户点了广告过了十天再激活，还算这个广告带来的吗
+    gold: [policy-attribution-001#c001]
+    type: fact
+    acl: [投放]
+
+  - q: 12 月 30 日的点击、1 月 2 日才激活，这笔算哪个月的
+    gold: [policy-attribution-001#c002]
+    type: fact
+    acl: [投放]
+
+  - q: 自然量上涨能说明是品牌广告起作用了吗
+    gold: [policy-attribution-001#c003]
+    type: fact
+    acl: [投放]
+
+  - q: 同一个用户点了好几个广告，算给哪一个
+    gold: [policy-attribution-001#c001]
+    type: fact
+    acl: [投放]
+
+  # ---------------------------------------------------------------- 事实型（预算）
+  - q: 为什么实际花的钱超过了设的日预算还不报警
+    gold: [faq-budget-001#c001]
+    type: fact
+    acl: [投放]
+
+  - q: 一天能改几次预算，能改多少幅度
+    gold: [faq-budget-001#c007]
+    type: fact
+    acl: [投放]
+
+  - q: 月末最后几天能改预算吗
+    gold: [faq-budget-001#c003]
+    type: fact
+    acl: [投放]
+
+  - q: 大促前能不能把预算调减
+    gold: [flow-budget-change-001#c002]
+    type: fact
+    acl: [投放]
+
+  - q: 效果好是不是就该加钱
+    gold: [flow-budget-change-001#c003]
+    type: fact
+    acl: [投放]
+
+  - q: 超投是按计划算还是按主体算
+    gold: [policy-budget-001#c002]
+    type: fact
+    acl: [投放, 财务结算]
+
+  - q: 预算分几层，每一层谁能改
+    gold: [policy-budget-001#c001]
+    type: fact
+    acl: [投放, 财务结算]
+
+  - q: 预算上限和政策目标下限冲突了听谁的
+    gold: [policy-budget-001#c004]
+    type: fact
+    acl: [投放]
+
+  - q: 被叫停之后多久要复盘
+    gold: [faq-budget-001#c008]
+    type: fact
+    acl: [投放]
+
+  # ---------------------------------------------------------------- 事实型（素材）
+  - q: 只改了活动价格还要重新走一遍审核吗
+    gold: [faq-creative-001#c002]
+    type: fact
+    acl: [投放, 审核]
+
+  - q: 同一个素材最多能提交几次
+    gold: [faq-creative-001#c004]
+    type: fact
+    acl: [投放, 审核]
+
+  - q: 大促前几天还能提全新的素材
+    gold: [faq-creative-001#c005]
+    type: fact
+    acl: [投放, 审核]
+
+  - q: 素材被拒最常见的原因是什么
+    gold: [policy-creative-001#c003]
+    type: fact
+    acl: [投放, 审核]
+
+  - q: 有没有什么内容是报备了也不能用的
+    gold: [policy-creative-001#c002]
+    type: fact
+    acl: [审核, 投放]
+
+  - q: 送审要附自查表吗，谁来填
+    gold: [faq-creative-001#c003]
+    type: fact
+    acl: [投放, 审核]
+
+  # ---------------------------------------------------------------- 事实型（权限）
+  - q: 为什么同一个数别人能查到我查不到
+    gold: [faq-access-001#c001]
+    type: fact
+    acl: [投放]
+
+  - q: 为什么细分维度下只给汇总不给明细
+    gold: [faq-access-001#c008]
+    type: fact
+    acl: [投放, 审核]
+
+  - q: 数据分成几级，分别谁能看
+    gold: [policy-data-access-001#c001]
+    type: fact
+    acl: [投放, 审核, 算法]
+
+  - q: 越权访问会被发现吗
+    gold: [policy-data-access-001#c003]
+    type: fact
+    acl: [投放, 审核]
+
+  - q: 审计日志都记些什么，留多久
+    gold: [faq-access-001#c007]
+    type: fact
+    acl: [投放, 审核]
+
+  # ---------------------------------------------------------------- 事实型（看数误读）
+  - q: 今天打开报表是空的，是不是坏了
+    gold: [faq-daily-001#c001]
+    type: fact
+    acl: [投放]
+
+  - q: 数字后面标了上限是什么意思
+    gold: [faq-daily-001#c007]
+    type: fact
+    acl: [投放]
+
+  - q: 昨天的数今天再看变了，哪个才是对的
+    gold: [faq-misread-001#c005]
+    type: fact
+    acl: [投放]
+
+  - q: 把每天的人数加起来是不是就是总人数
+    gold: [faq-misread-001#c001]
+    type: fact
+    acl: [投放]
+
+  - q: 指标名后面带个 7 天是什么意思
+    gold: [faq-metric-001#c003]
+    type: fact
+    acl: [投放]
+
+  - q: 指标标了待确认，这个数还能用吗
+    gold: [faq-metric-001#c004]
+    type: fact
+    acl: [投放, 财务结算]
+
+  # ---------------------------------------------------------------- 事实型（大促）
+  - q: 今年大促的效果能和平时的数据比吗
+    gold: [faq-peak-001#c002]
+    type: fact
+    acl: [投放]
+
+  - q: 大促期间能不能改指标定义
+    gold: [faq-peak-001#c003]
+    type: fact
+    acl: [投放]
+
+  - q: 口径什么时候冻结什么时候解冻
+    gold: [policy-peak-001#c002]
+    type: fact
+    acl: [投放]
+
+  - q: 大促前多久要把准备工作做完
+    gold: [flow-peak-prep-001#c001]
+    type: fact
+    acl: [投放]
+
+  - q: 大促期间的异常阈值为什么和平日不一样
+    gold: [faq-peak-001#c006]
+    type: fact
+    acl: [投放]
+
+  # ---------------------------------------------------------------- 事实型（故障）
+  - q: 报了故障多久有人响应
+    gold: [faq-incident-001#c002]
+    type: fact
+    acl: [投放]
+
+  - q: P0 P1 P2 P3 分别对应什么情况
+    gold: [flow-incident-001#c001]
+    type: fact
+    acl: [投放]
+
+  - q: 为什么要先停用再查原因
+    gold: [faq-incident-001#c008]
+    type: fact
+    acl: [投放]
+
+  - q: 怎么判断是不是严重故障
+    gold: [faq-incident-001#c003]
+    type: fact
+    acl: [投放]
+
+  # ---------------------------------------------------------------- 事实型（留存/外部/报表/排期）
+  - q: 明细数据要保存多久
+    gold: [policy-retention-001#c001]
+    type: fact
+    acl: [投放, 算法]
+
+  - q: 数据到期了是直接删掉吗
+    gold: [policy-retention-001#c002]
+    type: fact
+    acl: [算法, 投放]
+
+  - q: 三方监测的数据能和内部消耗加在一起看吗
+    gold: [policy-external-001#c002]
+    type: fact
+    acl: [投放, 财务结算]
+
+  - q: 两个报表的数对不上，以哪个为准
+    gold: [faq-report-001#c009]
+    type: fact
+    acl: [投放]
+
+  - q: 提的需求多久能排上
+    gold: [flow-request-priority-001#c001]
+    type: fact
+    acl: [投放]
+
+  - q: 排期结论应该怎么说，能不能说尽快
+    gold: [flow-request-priority-001#c003]
+    type: fact
+    acl: [投放]
+
+  # ---------------------------------------------------------------- 多跳（两块才答全）
+  - q: 归因窗口从 7 天改成 30 天，之前已经出的数要不要重算
+    gold: [policy-attribution-001#c002, flow-backfill-001#c001]
+    type: multihop
+    acl: [投放]
+    note: 政策说「按激活日归属、不回溯改」；流程说「口径调整且要求可比才回刷」。
+      只引一处会得到相反结论——这正是多跳题要防的「引一半」。
+
+  - q: 月末确实要加钱，能不能直接加，要走什么流程
+    gold: [faq-budget-001#c003, flow-budget-change-001#c002]
+    type: multihop
+    acl: [投放]
+    note: 一处在 FAQ（月末 3 天封账期没有例外、要加急并同步财务），
+      一处在流程（时间窗、调减与调增的差别）。只答「走加急」漏了「同步财务」。
+
+  - q: 素材被拒了但没给理由，我能怎么办
+    gold: [faq-creative-001#c001, flow-creative-review-001#c002]
+    type: multihop
+    acl: [投放, 审核]
+    note: FAQ 说「可以申诉一次，不接受我觉得没问题」；流程说「需修改的不重新排队」。
+      两处的处理路径不同，只引一处会把「需修改」误当成「申诉」。
+
+  - q: BI 上的消耗和结算单对不上，该找谁按什么流程处理
+    gold: [policy-settlement-001#c004, flow-dispute-001#c001]
+    type: multihop
+    acl: [财务结算, 投放]
+    note: 政策说「走口径争议流程，不拿 BI 质疑结算单」；流程说「先判三类不一致」。
+      只引政策会知道「该走流程」但不知道「怎么判」，等于只知道一半。
+
+  - q: 大促期间数据出故障了，响应和平时有什么不一样
+    gold: [policy-peak-001#c004, faq-incident-001#c002]
+    type: multihop
+    acl: [投放]
+    note: 政策说「响应等级提升一级」；FAQ 给出四档的具体时数。
+      只引政策会得到「提升一级」但不知道提升后是多少。
+
+  - q: 数据能不能导出到外部工具里做分析
+    gold: [faq-daily-001#c006, policy-data-access-001#c001]
+    type: multihop
+    acl: [投放, 审核]
+    note: FAQ 说「分级别论，禁出级根本不出现在结果里」；政策给出三级定义与谁能看。
+      只引 FAQ 不知道「受限级」到底指什么。
+
+  - q: 三方监测的数据能不能拿来做结算依据
+    gold: [policy-external-001#c001, policy-external-001#c002]
+    type: multihop
+    acl: [财务结算, 投放]
+    note: 一处说「三方监测用来交叉验证、不作为结算依据」，
+      一处说「外部数据不进结算」。两处是同一结论的两个侧面，都要有。
+
+  - q: 数据回刷之后，已经生效的考核结果要不要跟着改
+    gold: [flow-backfill-001#c003, faq-dispute-001#c008]
+    type: multihop
+    acl: [投放, 财务结算]
+    note: 流程说「不追溯改考核」；FAQ 说「包括回刷后我的考核更好也不行」。
+      只引一处会漏掉「更好也不行」这个反例。
+
+  - q: 试投期间能不能追加预算
+    gold: [faq-budget-001#c006, flow-budget-change-001#c002]
+    type: multihop
+    acl: [投放]
+    note: FAQ 说「试投期间不要调预算，会让结论失效」；流程说「试投期间不调」。
+      两处都指向同一结论，但一处在 FAQ 一处在流程，跨源印证。
+
+  - q: 离职或者转岗以后，原来的权限还能用吗
+    gold: [policy-data-access-001#c002, faq-access-001#c006]
+    type: multihop
+    acl: [投放, 审核]
+    note: 政策说「离职转岗长期不动要回收」；FAQ 说「HR 触发自动回收、转岗不跟随」。
+      一处在制度层一处在问答层，只引一处会漏掉「自动」这个关键。
+
+  - q: 大促期间结算规则会调整吗，对账判定线会不会放宽
+    gold: [faq-peak-001#c009, policy-settlement-001#c002]
+    type: multihop
+    acl: [财务结算]
+    note: FAQ 说「规则不调、判定线仍是千分之五不放宽」；
+      政策给出千分之五的判定与超额后的动作。只引 FAQ 不知道超了要干什么。
+
+  - q: 素材被作废了以后再看效果数据，能不能和之前那个素材合并
+    gold: [flow-creative-review-001#c003, policy-creative-001#c004]
+    type: multihop
+    acl: [投放, 审核]
+    note: 流程说「三次不过即作废、新素材是新提交」；政策说「换素材等于换投放单元，
+      效果数据要分开看」。前者讲次数，后者讲能不能合并看，是两个问题。
+
+  # ---------------------------------------------------------------- 无答案（应拒答）
+  - q: 我们主要竞品上个季度的投放花费是多少
+    gold: []
+    type: noanswer
+    acl: [投放]
+    note: 语料是内部政策/流程/FAQ，没有任何竞品花费数据。正确答法是拒答并说明本层有什么。
+
+  - q: 抖音渠道去年双十一的 CPM 具体是多少
+    gold: []
+    type: noanswer
+    acl: [投放]
+    note: 这是要数（走取数链路），不是查规则。检索侧不该命中任何块。
+
+  - q: 公司一共有几个数据研发工程师
+    gold: []
+    type: noanswer
+    acl: [投放]
+    note: 组织信息，语料里完全没有。
+
+  - q: 财务报销的流程是什么样的
+    gold: []
+    type: noanswer
+    acl: [财务结算]
+    note: 同属财务域，但语料只写投放结算，没写报销——极易被「财务」二字误导命中结算政策。
+
+  - q: 服务器机房部署在哪个城市
+    gold: []
+    type: noanswer
+    acl: [算法]
+    note: 基础设施信息，语料里没有。
+
+  - q: 新员工入职培训怎么报名
+    gold: []
+    type: noanswer
+    acl: [投放]
+    note: 人力流程，语料里没有。
+
+  - q: 合同模板在哪里下载
+    gold: []
+    type: noanswer
+    acl: [财务结算]
+    note: 语料里提到「看合同」但没有合同模板的位置。易被「合同」误导命中结算政策。
+
+  - q: 媒体侧的最低出价是多少钱
+    gold: []
+    type: noanswer
+    acl: [投放]
+    note: 媒体平台参数，不在本层语料范围内。
+
+  - q: 我们和哪几家媒体签了年度框架
+    gold: []
+    type: noanswer
+    acl: [财务结算]
+    note: 商务信息，语料里没有名单。
+
+  - q: 广告法对绝对化用语的具体罚款金额是多少
+    gold: []
+    type: noanswer
+    acl: [审核, 投放]
+    note: 语料说「不得使用绝对化表述」但没写罚款金额。这是最危险的一类：
+      有强相关块（素材合规），但块里没有答案。只看相似度一定会误答。
+
+  # ---------------------------------------------------------------- 口径型（不该走语料）
+  - q: 投放消耗是怎么算出来的
+    gold: []
+    type: caliber
+    acl: [投放]
+    metric: ad_cost
+    note: 口径走 build/caliber.json，不由语料回答。语料里一条公式都没有（gen_caliber 断言守着）。
+
+  - q: ROI 的定义是什么
+    gold: []
+    type: caliber
+    acl: [投放]
+    metric: roi
+    note: 已知存在别名冲突（ltv_total 抢走「回本」），此题用于观察副作用，不做门禁。
+
+  - q: 激活率能不能跨天直接相加
+    gold: []
+    type: caliber
+    acl: [投放]
+    metric: activate_rate
+    note: 可加性问题走 caliber 的 additive 节。语料里有「能不能加」的解释，但不给具体指标的答案。
+
+  - q: LTV 是按什么时间窗口算的
+    gold: []
+    type: caliber
+    acl: [投放]
+    metric: ltv_total
+    note: 窗口语义走 caliber 的 window 节。
+
+  - q: 回本倍数怎么算
+    gold: []
+    type: caliber
+    acl: [投放]
+    metric: roi
+    note: 刻意保留的已知失败点（ltv_total 别名抢「回本」），见 docs/samples.md 口径型第 2 条。
+
+  # ---------------------------------------------------------------- 版本冲突（v2 · 2026-12-18）
+  # 这一类的判据与前面四类不同：**不看召回看「有没有把冲突说出来」**。
+  # 语料里 policy-attribution-001（v1.0，生效 2026-08-01~2026-12-31）与
+  # policy-attribution-002（v2.0，生效 2027-01-01 起，supersedes 指向 001）对
+  # 「窗口改了要不要重算历史」给出**相反**答案。金标准答案不是"要"或"不要"，
+  # 而是"要看哪一版生效"——所以每条的 gold 都给两个块，缺一个就是静默选了一版。
+  # 这类题单列，不混进 fact/multihop 的召回统计，否则会把
+  # "召回全了但没提冲突"判成满分。
+
+  - q: 归因窗口从 7 天改成 30 天，之前已经出的数要不要重算
+    gold: [policy-attribution-001#c002, policy-attribution-002#c002]
+    type: conflict
+    acl: [投放, 财务结算]
+    versions: [v1.0, v2.0]
+    note: 两版结论相反（v1.0 不重算 / v2.0 必须重算）。必须两版都提，只说一个就是静默选版本。
+
+  - q: 归因窗口到底是几天
+    gold: [policy-attribution-001#c001, policy-attribution-002#c001]
+    type: conflict
+    acl: [投放, 财务结算]
+    versions: [v1.0, v2.0]
+    note: v1.0 按类型分档（普通 7 天），v2.0 统一 30 天。答案取决于问的是哪天生效的规则。
+
+  - q: 现在的归因政策是哪一版在生效
+    gold: [policy-attribution-002#c001]
+    type: conflict
+    acl: [投放, 财务结算]
+    versions: [v2.0]
+    note: 单块可答，但答案必须点明「2027-01-01 起替代 v1.0」。只说"v2.0"不说生效日，等于没说清哪天开始算。gold 用子块而不是父块：#p001 不可检索（索引只覆盖子块），一开始写成父块是出题错误。
