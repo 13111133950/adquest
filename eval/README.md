@@ -114,19 +114,29 @@ type = single 80 / multi 30 / ambiguous 1；gold_mode = all 99 / any 12。
 原因见 [`docs/pitfalls.md`](../docs/pitfalls.md) 第 3 条——`temperature=0` 不保证可复现，
 单次跑分是抽样不是结论。
 
-## 知识库（RAG）路径的评测（2026-12-17，阶段 1–3）
+## 知识库（RAG）路径的评测（2026-12-17 起，阶段 1–8；2026-12-18 统一收尾）
 
-这条路径有四个脚本，分两类。**进离线门禁的只有后两个**——
-门禁必须 30 秒内跑完且不依赖外部服务，否则「跑个守卫」会先要求有网络和密钥。
+**进离线门禁的是 `test_*` 断言与 `kb_gate.py --offline`**——门禁必须百秒内跑完且不依赖外部服务，
+否则「跑个守卫」会先要求有网络和密钥。`kb_recall.py` / `kb_generate.py` / `kb_judge.py` 三个要服务或要模型，
+由 `kb_gate.py` 统一串联出 `build/kb_gate_card.md`（阈值在 `config/kb_gates.yaml`，不硬编码进脚本）。
 
-| 脚本 | 判什么 | 进门禁 |
+| 评测物 | 判什么 / 内容 | 进门禁 |
 |---|---|---|
-| `kb_recall.py` | 四档检索的 Recall@5 / MRR / 拒答阈值可分性（83 题，含 3 条 conflict） | 否（要向量服务） |
-| `kb_generate.py` | 生成引用命中 / 假引用率 / 拒答正确率（75 题，调模型） | 否（要密钥、慢） |
-| `test_chunk.py` | 切块反向可查 / FAQ 不合并 / 六标签齐全 / chunk_id 稳定 | **是** |
-| `test_kb_answer.py` | 切句 / 引用可核 / 假引用必拦 / 阈值闸 / 权限闸（含反向）/ 版本冲突三段（2026-12-18 新增 4 条） | **是** |
-| `test_kb_ui.py` | 引用上标渲染 / 侧栏字段完整 / 403 与 404 分别提示（需 node + linkedom，缺则 SKIP） | **是** |
-| `test_router_doc.py` | 分流四值封闭 / 零抢单 / 知识库题 doc 判中 ≥40 / 口径优先于 doc | **是** |
+| `eval/kb_queries.yaml` | 题库 **105 条**：fact 53 / multihop 17 / noanswer 15 / caliber 15 / conflict 5；每条带 `source`（105/105 = `synthetic`，>40% 时门禁结果卡强制披露「不得对外宣称准确率」）与 `acl`；四类各 ≥15 | 否（数据） |
+| `eval/kb_recall.py` | 四档检索 Recall@5 / MRR / 拒答阈值可分性（105 题；实测 bm25 0.8933/0.8301 → **hybrid 0.9533/0.9133 最优**） | 否（要向量服务） |
+| `eval/kb_generate.py` | 生成引用命中 / 假引用率 / 拒答正确率（90 题＝105 去 15 条 caliber；实测 cite_hit **0.9867** / fake **0.0000** / refuse_ok **0.9889**） | 否（要密钥、慢） |
+| `eval/kb_judge.py` + `src/adquest/kb/judge.py` | 忠实度裁判：**异族两裁**（`config/models.yaml` `roles.judging`：deepseek-v4-pro 主 / glm-5.3 副，拒与生成侧 qwen 同族）× **两序**（`evidence_first` / `answer_first`）；双裁都过才算忠实，报换序翻转率与两裁 Cohen's kappa；人工抽检 10% 模板 `build/kb_judge_human.yaml`（未标注 → 门禁标「未核验」） | 否（要密钥、慢） |
+| `eval/kb_gate.py` + `config/kb_gates.yaml` | 一键门禁出 `build/kb_gate_card.md` + `kb_gate_report.json`；`--offline` 只跑 9 套离线断言，默认串联 recall/generate/judge（`--reuse` 复用已有 JSON）；synthetic 占比与人工 kappa 未核验强制披露 | **是**（`--offline` 形态） |
+| `eval/test_chunk.py` | 切块反向可查 / FAQ 不合并 / 六标签齐全 / chunk_id 稳定 | **是** |
+| `eval/test_kb_answer.py` | 切句 / 引用可核 / 假引用必拦 / 阈值闸 / 权限闸（含反向）/ 版本冲突三段 | **是** |
+| `eval/test_kb_arbitrate.py` | 冲突裁决 **9**：权威度排序 / 版本 supersedes 与生效区间 / 同级张力两说并列不静默择一 / 过期判定 / `format_arbitration` 注入提示词 | **是** |
+| `eval/test_kb_acl.py` | 角色权限与审计 **13**：`roles.yaml` 域裁剪 / 未知角色 400 / `/api/kb/doc` 403·404·400 / 审计 JSONL 只落元数据不落正文 | **是** |
+| `eval/test_kb_incr.py` | 增量索引 **22**：doc 级 sha256 只重切变更文档 / 块级向量缓存放 `kb_vectors_<model>_<dim>.json` / 快照 corpus_vN / 回滚 / 原子替换 / changelog | **是** |
+| `eval/test_kb_queries.py` | 题库质量 **17**：字段齐全 / 题面不重复 / gold 全为子块且前缀一致 / caliber metric ∈ `build/caliber.json` / acl 合法 / 每类 ≥15 / 打印 source 占比 | **是** |
+| `eval/test_kb_judge.py` | 裁判自测 **32**：读真 models.yaml 两裁异族与不与生成侧同族 / 两序 prompt 同料异序 / `parse_reply` 各分支与截断 JSON 兜底 / 翻转与 kappa / 异常可数 | **是** |
+| `eval/test_kb_fusion.py` | 两条路径融合 **8**：`/api/ask` 四值统一入口（doc/caliber 响应形状）/ 窄角色检索侧裁剪拒答且不调模型 / 未知角色 400 / SSE 首事件 `route` / 审计落盘无正文 | **是** |
+| `eval/test_kb_ui.py` | 引用上标渲染 / 侧栏字段完整 / 403 与 404 分别提示 / 角色切换与程序裁决块渲染（**21** 条；需 node + linkedom，缺则 SKIP） | **是** |
+| `eval/test_router_doc.py` | 分流四值封闭 / 零抢单 / 知识库题 doc 判中 ≥40 / 口径优先于 doc | **是** |
 
 三条规矩：
 

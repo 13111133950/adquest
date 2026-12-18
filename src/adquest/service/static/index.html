@@ -47,8 +47,24 @@
   .badge{font-size:12px;font-weight:700;padding:3px 9px;border-radius:6px;letter-spacing:.4px}
   .b-sql{background:var(--ok-soft);color:var(--ok)}
   .b-doc{background:#f0f9ff;color:#026aa2}
+  .b-caliber{background:#f0f9ff;color:#026aa2}
   .b-clarify{background:var(--brand-soft);color:var(--brand)}
   .b-refuse,.b-error,.b-invalid{background:var(--bad-soft);color:var(--bad)}
+  /* 角色切换（阶段 5 / 融合）：同一入口按角色裁剪可见域，页面必须让人知道自己在哪个角色 */
+  .rolebar{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:10px;
+    font-size:12.5px;color:var(--muted)}
+  .rolebar select{font:inherit;font-size:13px;padding:4px 8px;border:1px solid var(--line);
+    border-radius:8px;background:#fff;color:var(--ink)}
+  .rolebar .acl{color:var(--muted)}
+  /* 程序裁决块（阶段 4）：版本/冲突提示必须显式摆出来，不能藏在正文里 */
+  .arb{border:1px solid #fec84b;background:var(--warn-soft);border-radius:10px;
+    padding:10px 12px;margin:10px 0;font-size:13px;line-height:1.7}
+  .arb .arbhead{font-weight:700;color:var(--warn);margin-bottom:4px}
+  .arb .arbgroup{padding:6px 0;border-top:1px dashed #fec84b}
+  .arb .arbdoc{font-size:12.5px;color:#664900}
+  .arb .tag{display:inline-block;font-size:11px;border:1px solid currentColor;
+    border-radius:4px;padding:0 4px;margin-left:5px;vertical-align:1px}
+  .arb .stale{color:var(--warn)}
   /* 知识库答案正文：行距比取数的表格松，因为它是给人读的长句，不是扫一眼的数 */
   .kbtext{font-size:14.5px;line-height:1.85;margin:10px 0 4px;color:var(--ink)}
   .kbtext sup.cite{display:inline-block;min-width:15px;text-align:center;font-size:10.5px;
@@ -137,13 +153,18 @@
     <h1>游戏广告百晓生 <small>用一句话问游戏广告的数</small></h1>
     <div class="pills" id="pills"></div>
   </header>
-  <p class="sub">用一句话问数。答不了会说为什么，问不清会先反问一句并给默认口径——不会给你一个看着精确的假数。</p>
+  <p class="sub">一条入口，问数、问口径、问制度都可以。答不了会说为什么，问不清会先反问一句并给默认口径——不会给你一个看着精确的假数。</p>
 
   <div class="card hide" id="schemaCard"></div>
 
   <div class="card">
+    <div class="rolebar">
+      <span>当前角色</span>
+      <select id="roleSel" aria-label="角色"></select>
+      <span id="roleAcl" class="acl"></span>
+    </div>
     <div class="askrow">
-      <textarea id="q" placeholder="例如：最近7天消耗是多少（Ctrl/⌘ + Enter 发送）"></textarea>
+      <textarea id="q" placeholder="例如：最近7天消耗是多少 / 归因窗口改了历史数要不要重算（Ctrl/⌘ + Enter 发送）"></textarea>
       <button id="go">问</button>
     </div>
     <div class="chips" id="chips"></div>
@@ -161,8 +182,9 @@
 
 <script>
 const $ = (s) => document.querySelector(s);
-const state = { busy: false, t0: 0, stepsHTML: "" };
+const state = { busy: false, t0: 0, stepsHTML: "", role: "投放", roles: [] };
 const STEP_LABEL = {
+  route: "分流判定",
   window: "解析时间窗口",
   select: "检索候选表与指标",
   compare: "算对比区间",
@@ -195,6 +217,32 @@ async function health(){
   }
   const sp = $("#schemaPill");
   if(sp) sp.onclick = schemaPanel;
+}
+
+/* ---------- 角色切换（阶段 5 / 融合）：角色 → 可见权限域，前端只负责选与传 ---------- */
+async function loadRoles(){
+  try{
+    const r = await fetch("/api/roles"); const d = await r.json();
+    const list = Array.isArray(d.roles) ? d.roles : [];
+    if(!list.length) return;
+    state.roles = list;
+    const sel = $("#roleSel");
+    if(!sel) return;
+    const qrole = new URLSearchParams(location.search).get("role");
+    const cur = (qrole && list.some(x => x.name === qrole)) ? qrole
+      : (d.default_role || list[0].name);
+    state.role = cur;
+    sel.innerHTML = list.map(x =>
+      `<option value="${esc(x.name)}"${x.name === cur ? " selected" : ""}>${esc(x.name)}</option>`).join("");
+    const showAcl = () => {
+      const it = list.find(x => x.name === state.role) || {};
+      const acl = (it.acl || []).join("、") || "-";
+      const el = $("#roleAcl");
+      if(el) el.textContent = `可见权限域：${acl}${it.desc ? " · " + it.desc : ""}`;
+    };
+    showAcl();
+    sel.onchange = () => { state.role = sel.value; showAcl(); };
+  }catch(e){}
 }
 
 /* ---------- 语义层明细：点顶部的「语义层 20 表」展开 ---------- */
@@ -266,6 +314,10 @@ function progAdd(kind, data){
   const li = document.createElement("li");
   const ms = Math.round(performance.now() - state.t0);
   let text = STEP_LABEL[kind] || kind;
+  if(kind === "route" && data.route){
+    const nm = {sql: "取数链路", doc: "知识库链路", caliber: "口径链路", clarify: "反问出口"}[data.route] || data.route;
+    text = `分流判定 → ${nm}${data.why ? "（" + data.why + "）" : ""}`;
+  }
   if(kind === "window" && data.start) text += ` ${data.start}–${data.end}（${data.days} 天）`;
   if(kind === "select" && data.candidates) text += ` ${data.candidates.length} 张表/指标`;
   if(kind === "gate" && data.name) text = `闸门拦截：${data.name === "stale_today" ? "数据还没到" : data.name}`;
@@ -313,16 +365,23 @@ function renderAnswer(a){
   // 再回落到 decision。**不要给 doc 硬塞一个 decision="doc"**——
   // 那会让「这条路上它自己怎么判的」这个信息永远消失。
   const isDoc = a.route === "doc";
+  const isCaliber = a.route === "caliber";
   const d = a.decision;
-  const badge = isDoc
-    ? (a.exit === "refuse" ? ["b-refuse","拒答"] : ["b-doc","文档"])
-    : ({sql:["b-sql","答"],clarify:["b-clarify","反问"],refuse:["b-refuse","拒答"],
-        invalid:["b-invalid","拦下"],error:["b-error","出错"]}[d] || ["b-invalid", d]);
+  let badge;
+  if(isDoc){
+    badge = a.exit === "refuse" ? ["b-refuse","拒答"] : ["b-doc","文档"];
+  }else if(isCaliber){
+    badge = a.exit === "clarify" ? ["b-clarify","口径·反问"]
+      : (a.exit === "refuse" ? ["b-refuse","拒答"] : ["b-caliber","口径"]);
+  }else{
+    badge = ({sql:["b-sql","答"],clarify:["b-clarify","反问"],refuse:["b-refuse","拒答"],
+        invalid:["b-invalid","拦下"],error:["b-error","出错"]}[d] || ["b-invalid", a.route || d || "结果"]);
+  }
   let h = `<div class="card"><div class="head">
       <span class="badge ${badge[0]}">${badge[1]}</span>
       <span class="q">${esc(a.question)}</span>
       <span class="meta${state.stepsHTML ? " trace" : ""}"${state.stepsHTML ? ' id="traceToggle" title="点击展开执行用时明细"' : ""}>${
-        a.latency_ms} ms · ${esc(a.usage)}${state.stepsHTML ? ` <span id="traceCaret">▸ 明细</span>` : ""}</span>
+        a.latency_ms != null ? a.latency_ms + " ms · " : ""}${esc(a.usage || "")}${state.stepsHTML ? ` <span id="traceCaret">▸ 明细</span>` : ""}</span>
     </div>`;
 
   if(d === "sql"){
@@ -370,10 +429,20 @@ function renderAnswer(a){
     });
   }
 
+  // 口径出口（route=caliber）：文本来自 build/caliber.json（语义层派生，零手写）。
+  // 与 doc / sql 并列、互斥；没有表格也没有引用，是一段口径说明或一句反问。
+  if(isCaliber){
+    h += `<p class="note">口径出口：读语义层派生的口径卡（不是查文档，也不是写 SQL）${
+      a.metric ? ` · 指标 <code>${esc(a.metric)}</code>` : ""}${a.kind ? ` · ${esc(a.kind)}` : ""}</p>`;
+    h += `<div class="kbtext">${esc(a.text || "").replace(/\n/g, "<br>")}</div>`;
+    if(a.reason) h += `<p class="note">${esc(a.reason)}</p>`;
+  }
+
   // 知识库出口（route=doc）：一段带 [n] 的说明文。与 sql 分支并列、互斥。
   // 判据用 route 而不是 decision：decision 是取数链路的既有取值，doc 这条路没有它。
   if(a.route === "doc" && a.exit !== "refuse"){
     h += `<p class="note">来自业务文档库（不是查库取数）：共引用 ${(a.citations||[]).length} 处原文，点上标数字看原句。</p>`;
+    h += renderArbitration(a);
     h += `<div class="kbtext">${citeText(a.text||"", a.citations||[])}</div>`;
     if(a.reason) h += `<p class="note">${esc(a.reason)}</p>`;
     const cs = a.citations || [];
@@ -410,8 +479,10 @@ function renderAnswer(a){
       <span class="q" style="font-size:13px">执行用时明细</span></div>
       <ol class="steps" style="margin:0">${state.stepsHTML}</ol></div>`;
   }
-  h += `<div class="foot"><span>${esc(a.usage)}</span>
-    <span>SQL 与校验结果都在响应里（可复现）</span>
+  const roleLine = a.role
+    ? `<span>角色 ${esc(a.role)} · 可见域 ${esc((a.acl_domains || []).join("、") || "-")}</span>` : "";
+  h += `<div class="foot"><span>${esc(a.usage || "")}</span>${roleLine}
+    <span>${isDoc ? "引用可点开核对原文" : (isCaliber ? "口径来自语义层派生卡" : "SQL 与校验结果都在响应里（可复现）")}</span>
     <button class="ghost" id="copyCard" style="margin-left:auto;padding:4px 10px;font-size:12px">复制答案卡</button>
   </div></div>`;
   out.innerHTML = h;
@@ -437,6 +508,33 @@ function renderAnswer(a){
   const cp = $("#copyCard");
   if(cp) cp.onclick = () => navigator.clipboard.writeText(a.card || "").then(()=>{
     cp.textContent = "已复制"; setTimeout(()=>cp.textContent="复制答案卡", 1200); });
+}
+
+/* ---------- 程序裁决块：版本/冲突/时效由确定性代码判定，页面必须显式展示 ---------- */
+function renderArbitration(a){
+  const arb = a.arbitration || {};
+  const groups = a.conflicts || arb.groups || [];
+  const stale = arb.stale || [];
+  if(!groups.length && !stale.length) return "";
+  let h = `<div class="arb"><div class="arbhead">程序裁决（确定性规则，生成前判定）</div>`;
+  groups.forEach(g => {
+    const pref = g.preferred
+      ? `<span class="tag">优先 ${esc(g.preferred)}</span>`
+      : `<span class="tag">两说并列，不得静默选一个</span>`;
+    h += `<div class="arbgroup"><b>${esc(g.name || g.topic || "")}</b>${pref}<span class="tag">${esc(g.kind || "")}</span>`;
+    (g.docs || []).forEach(d => {
+      const sup = (d.supersedes && d.supersedes.length) ? ` · 替代 ${esc(d.supersedes.join(", "))}` : "";
+      h += `<div class="arbdoc">· ${esc(d.doc_id)} ${esc(d.version || "")} · ${esc(d.authority || "")}` +
+           ` · ${esc(d.effective_from || "—")}~${esc(d.effective_to || "长期")}` +
+           ` · ${esc(d.status_cn || d.status || "")}${sup}</div>`;
+    });
+    if(g.note) h += `<div class="arbdoc" style="margin-top:4px">${esc(g.note)}</div></div>`;
+  });
+  stale.forEach(s => {
+    h += `<div class="arbgroup stale"><b>时效提醒</b> · ${esc(s.note || "")}</div>`;
+  });
+  h += `<div class="arbdoc" style="margin-top:4px">以上结论已写进生成提示词；回答必须提到对应版本与生效区间。</div></div>`;
+  return h;
 }
 
 /* ---------- 知识库答案：把 [n] 变成可点的小上标 ---------- */
@@ -479,8 +577,8 @@ function openCite(chunkId, ev){
     <button class="ghost" id="citeClose" style="margin-left:auto;padding:3px 10px;font-size:12px">关闭</button></div>
     <p class="note">读取中…</p>`;
   $("#citeClose").onclick = closeCite;
-  const roles = (new URLSearchParams(location.search).get("roles") || "投放");
-  fetch(`/api/kb/doc?chunk_id=${encodeURIComponent(chunkId)}&roles=${encodeURIComponent(roles)}`)
+  const role = state.role || "投放";
+  fetch(`/api/kb/doc?chunk_id=${encodeURIComponent(chunkId)}&role=${encodeURIComponent(role)}`)
     .then(async r => {
       if(r.status === 403){
         panel.innerHTML = `<div class="citehead"><b>无权查看</b>
@@ -540,7 +638,7 @@ async function ask(question){
   try{
     const resp = await fetch("/api/ask/stream", {
       method:"POST", headers:{"Content-Type":"application/json"},
-      body: JSON.stringify({question})
+      body: JSON.stringify({question, role: state.role || undefined})
     });
     if(!resp.ok && resp.status !== 200){
       const t = await resp.text();
@@ -581,7 +679,9 @@ async function ask(question){
 
 $("#go").onclick = () => ask($("#q").value);
 // 深链：/?q=最近7天消耗是多少 —— 便于把一条问法直接发给别人，也便于截图核对
-(() => {
+// 角色先加载完再发问，否则首问会带着默认角色出去（与 URL 里的 role 不一致）。
+(async () => {
+  await loadRoles();
   const q = new URLSearchParams(location.search).get("q");
   if(q){ $("#q").value = q; ask(q); }
 })();

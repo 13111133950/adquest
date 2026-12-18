@@ -48,6 +48,7 @@ from pydantic import BaseModel, Field
 
 from . import guard
 from ..generation import llm, pipeline, timewin
+from ..kb import access
 from ..retrieval import build_units, corpus_text, load_schema
 from ..retrieval.embedding import (
     EMBED_BACKEND, OLLAMA_BASE, active_embed_model, api_key, effective_backend,
@@ -97,7 +98,12 @@ _STARTED = time.time()
 
 
 class AskIn(BaseModel):
-    question: str = Field(min_length=1, max_length=200)
+    question: str = Field(min_length=1, max_length=500)
+    # 角色（阶段 5 / 融合）：投放 / 财务结算 / 审核 / 算法 / 运营；缺省=投放。
+    # 与 ACL 同一套配置，两路共用；未知角色 400，不静默退回默认。
+    role: str | None = None
+    # 显式权限域（仅当 role 为空时生效，供评测/内部调用；旧调用方兼容）
+    acl: list[str] | None = None
     # 回放用：「把今天当成 12 月 14 号」能复现「数据没到」那条闸。
     # 默认关——线上允许任意改时钟，等于把「今天有没有数据」这条结论交给调用方。
     today: str | None = None
@@ -320,19 +326,23 @@ def _ask_caliber(question: str) -> dict[str, Any]:
             "hits": [], "metric": a.metric, "kind": a.kind}
 
 
-def _ask_doc(question: str, acl: set[str] | None, k: int = 5) -> dict[str, Any]:
-    """知识库出口：检索 → 阈值闸 → 生成 → 引用闸。
+def _ask_doc(question: str, acl: set[str] | None, k: int = 5,
+             today: str | None = None) -> dict[str, Any]:
+    """知识库出口：检索 → 阈值闸 → 冲突裁决 → 生成 → 引用闸。
 
     与 `/api/kb/ask` 走同一套代码，只是这里没有 `stream`（分流入口同步返回）。
+    `today` 只用于版本/过期裁决（阶段 4）；不传则用系统当天。
     """
     from ..kb.answer import REFUSE_TEXT, render_prompt
 
     t0 = time.perf_counter()
     a = _kb()
-    r = a.ask(question, acl=acl, k=k)
+    r = a.ask(question, acl=acl, k=k, today=today)
     if r.exit == "refuse":
         out = r.to_dict()
         out.setdefault("citations", [])
+        out.setdefault("arbitration", {})
+        out.setdefault("conflicts", [])
         # 前端答案卡统一读 question / latency_ms 两个字段画头部。
         # 缺了它们不会报错，只会渲染成「空问句 + undefined ms」——
         # 那种缺陷不抛异常，只在页面上看得出来，所以在这里补齐。
@@ -341,49 +351,62 @@ def _ask_doc(question: str, acl: set[str] | None, k: int = 5) -> dict[str, Any]:
         return out
 
     ctx = a.build_context(r.hits)
-    text = llm.chat([{"role": "user", "content": render_prompt(ctx, question)}],
+    text = llm.chat([{"role": "user", "content": render_prompt(ctx, question,
+                                                              arbitration=r.arbitration)}],
                     max_tokens=900).text
     cites, unsupported, uncited = a.verify(text, ctx)
     ms = int((time.perf_counter() - t0) * 1000)
+    arb = r.arbitration or {}
     if unsupported:
         return {"exit": "refuse", "question": question, "latency_ms": ms,
                 "text": "回答里出现了无法核对的引用编号，已拒绝提供。\n" + REFUSE_TEXT,
                 "reason": f"引用闸拦下：编号 {unsupported} 不在本轮上下文内",
                 "citations": [], "unsupported": unsupported,
-                "uncited_sentences": [], "hits": r.to_dict()["hits"]}
+                "uncited_sentences": [], "hits": r.to_dict()["hits"],
+                "arbitration": arb, "conflicts": list(arb.get("groups") or [])}
     return {"exit": "answer", "question": question, "latency_ms": ms,
             "text": text,
             "reason": "" if not uncited else f"{len(uncited)} 句无引用",
             "citations": [c.__dict__ for c in cites], "unsupported": [],
-            "uncited_sentences": uncited, "hits": r.to_dict()["hits"]}
+            "uncited_sentences": uncited, "hits": r.to_dict()["hits"],
+            "arbitration": arb, "conflicts": list(arb.get("groups") or [])}
 
 
 def ask_routed(question: str, today: str | None = None,
-               acl: set[str] | None = None, k: int = 5) -> dict[str, Any]:
+               acl: set[str] | None = None, k: int = 5,
+               role: str | None = None) -> dict[str, Any]:
     """唯一入口：判 → 调 → 把三条路的结果归一成一个响应体。
 
-    响应体统一带 `exit` / `text` / `reason` / `citations`，**取数那一路补上它原有的字段**。
+    响应体统一带 `route / role / exit / text / reason / citations`，**取数那一路补上它原有的字段**。
     为什么要归一：前端只认一个 `exit` 决定渲染什么，不需要为每条路写一套。
+    融合后的权限/审计也在这里统一：同一角色 → 同一 acl（KB 检索裁剪），
+    所有出口都写同一条审计日志（谁/问什么/走哪条路/召回与引用了哪些文档）。
     """
+    role_name, role_acl = access.resolve_acl(role, list(acl) if acl is not None else None)
     route = _route_of(question)
-    base: dict[str, Any] = {"route": route.route, "route_why": route.why}
+    base: dict[str, Any] = {"route": route.route, "route_why": route.why,
+                            "role": role_name, "acl_domains": sorted(role_acl)}
 
     if route.is_doc:
-        return {**base, **_ask_doc(question, acl, k)}
-
-    if route.is_caliber:
-        return {**base, **_ask_caliber(question)}
-
-    # sql / clarify：走原链路，`payload()` 只做搬运
-    ans = _run(question, today)
-    body = payload(ans)
-    # decision 是取数链路的既有取值（sql / refuse / clarify），映射成统一出口名。
-    # **不覆盖 decision 本身**：它是那条路上的事实，改了就丢失「这条路自己怎么判的」。
-    body["exit"] = {"sql": "answer", "refuse": "refuse", "clarify": "clarify"}.get(
-        ans.decision, ans.decision)
-    body["text"] = ans.card()
-    body["citations"] = []
-    return {**base, **body}
+        out = {**base, **_ask_doc(question, set(role_acl), k, today=today)}
+    elif route.is_caliber:
+        out = {**base, **_ask_caliber(question)}
+    else:
+        # sql / clarify：走原链路，`payload()` 只做搬运
+        ans = _run(question, today)
+        body = payload(ans)
+        # decision 是取数链路的既有取值（sql / refuse / clarify），映射成统一出口名。
+        # **不覆盖 decision 本身**：它是那条路上的事实，改了就丢失「这条路自己怎么判的」。
+        body["exit"] = {"sql": "answer", "refuse": "refuse", "clarify": "clarify"}.get(
+            ans.decision, ans.decision)
+        body["text"] = ans.card()
+        body["citations"] = []
+        out = {**base, **body}
+    try:
+        access.audit_body(question, out, role_name, acl=role_acl)
+    except Exception as e:  # noqa: BLE001  审计失败不打断问答
+        print(f"  (审计异常：{type(e).__name__}: {e})")
+    return out
 
 
 def _guard_today(today: str | None) -> None:
@@ -463,6 +486,12 @@ def schema_detail() -> JSONResponse:
     })
 
 
+@app.get("/api/roles")
+def roles_api() -> JSONResponse:
+    """角色与权限域（阶段 5 / 融合）：页面角色切换器与审计都读这一份。"""
+    return JSONResponse(content=access.roles_payload())
+
+
 @app.post("/api/ask")
 def ask_api(req: AskIn) -> JSONResponse:
     """统一入口：先分流，再调对应出口。响应体带 `route` 说明走了哪条路。
@@ -474,7 +503,9 @@ def ask_api(req: AskIn) -> JSONResponse:
     _guard_today(req.today)
     t0 = time.perf_counter()
     try:
-        body = ask_routed(req.question.strip(), req.today)
+        body = ask_routed(req.question.strip(), req.today, acl=req.acl, role=req.role)
+    except ValueError as e:
+        return JSONResponse(status_code=400, content={"error": str(e), "code": 400})
     except SystemExit as e:
         # 缺 schema / 缺 key 是「部署没齐」，不是「这条问不出来」：503，且不许吐 traceback。
         return JSONResponse(status_code=503,
@@ -497,6 +528,11 @@ async def ask_stream(req: AskIn) -> StreamingResponse:
     换句话说这里不加 GET 变体——问句放进 URL 会被网关、日志、浏览器历史各留一份。
     """
     _guard_today(req.today)
+    try:
+        role_name, role_acl = access.resolve_acl(
+            req.role, list(req.acl) if req.acl is not None else None)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e)) from e
     q: queue.Queue[tuple[str, dict | None]] = queue.Queue()
 
     def worker() -> None:
@@ -507,17 +543,26 @@ async def ask_stream(req: AskIn) -> StreamingResponse:
             route = _route_of(req.question.strip())
             # 分流这件事本身要吐一个事件：页面得先知道「这次走的是哪条路」，
             # 否则前端在 doc 出口上会一直等 sql 才会有的步骤事件，看起来像卡住。
-            on_event("route", {"route": route.route, "why": route.why})
+            on_event("route", {"route": route.route, "why": route.why,
+                               "role": role_name})
             if route.is_doc or route.is_caliber:
                 # 这两条路没有可流式的中间步骤（检索是毫秒级、生成是一次调用），
                 # 所以直接给最终结果。**不伪造步骤事件**凑进度条。
-                on_event("answer", ask_routed(req.question.strip(), req.today))
+                on_event("answer", ask_routed(req.question.strip(), req.today,
+                                              acl=req.acl, role=req.role))
             else:
                 ans = _run(req.question.strip(), req.today, on_event=on_event)
                 body = payload(ans)
                 body["exit"] = {"sql": "answer", "refuse": "refuse", "clarify": "clarify"}.get(
                     ans.decision, ans.decision)
                 body["route"] = "sql"
+                body["role"] = role_name
+                body["acl_domains"] = sorted(role_acl)
+                body["citations"] = []
+                try:
+                    access.audit_body(req.question.strip(), body, role_name, acl=role_acl)
+                except Exception as e:  # noqa: BLE001
+                    print(f"  (审计异常：{type(e).__name__}: {e})")
                 on_event("answer", body)
         except SystemExit as e:
             q.put(("error", {"message": _setup_hint(str(e)), "code": 503}))
@@ -574,6 +619,7 @@ def _kb():
 
 class KBAskIn(BaseModel):
     question: str = Field(min_length=1, max_length=500)
+    role: str | None = None
     acl: list[str] | None = None
     k: int = Field(default=5, ge=1, le=10)
     stream: bool = False
@@ -606,55 +652,47 @@ def kb_health() -> dict[str, Any]:
 
 @app.post("/api/kb/ask")
 def kb_ask(req: KBAskIn) -> JSONResponse:
-    a = _kb()
+    """知识库显式入口（与 `/api/ask` 分流后的 doc 出口同一套代码）。
+
+    `role` 缺省=投放；显式 `acl` 仅在未传 role 时兼容旧调用方。
+    返回体与统一入口一致：exit / text / citations / hits / arbitration / conflicts / role。
+    """
     q = req.question.strip()
-    from ..kb.answer import render_prompt
-
-    r = a.ask(q, acl=set(req.acl) if req.acl is not None else None, k=req.k)
-    if r.exit == "refuse":
-        return JSONResponse(content=r.to_dict())
-
-    # 生成。与 `ask(llm=None)` 分开调用：`ask` 已经做完检索与三道闸，
-    # 这里只补生成这一步，避免把检索跑两遍。
-    ctx = a.build_context(r.hits)
-    text = llm.chat([{"role": "user", "content": render_prompt(ctx, q)}],
-                    max_tokens=900).text
-    cites, unsupported, uncited = a.verify(text, ctx)
-    from ..kb.answer import REFUSE_TEXT
-
-    if unsupported:
-        out = {
-            "exit": "refuse",
-            "text": "回答里出现了无法核对的引用编号，已拒绝提供。\n" + REFUSE_TEXT,
-            "reason": f"引用闸拦下：编号 {unsupported} 不在本轮上下文内",
-            "citations": [], "unsupported": unsupported, "uncited_sentences": [],
-            "hits": r.to_dict()["hits"],
-        }
-        return JSONResponse(content=out)
-
-    return JSONResponse(content={
-        "exit": "answer",
-        "text": text,
-        "reason": "" if not uncited else f"{len(uncited)} 句无引用",
-        "citations": [c.__dict__ for c in cites],
-        "unsupported": [], "uncited_sentences": uncited,
-        "hits": r.to_dict()["hits"],
-    })
+    try:
+        role_name, role_acl = access.resolve_acl(req.role, req.acl)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e)) from e
+    out = _ask_doc(q, set(role_acl), req.k)
+    out["route"] = "doc"
+    out["role"] = role_name
+    out["acl_domains"] = sorted(role_acl)
+    try:
+        access.audit_body(q, out, role_name, route="doc", acl=role_acl)
+    except Exception as e:  # noqa: BLE001
+        print(f"  (审计异常：{type(e).__name__}: {e})")
+    return JSONResponse(content=out)
 
 
 @app.get("/api/kb/doc")
-def kb_doc(chunk_id: str, roles: str = "投放") -> JSONResponse:
+def kb_doc(chunk_id: str, roles: str = "投放", role: str = "") -> JSONResponse:
     """取某块的原文，供前端点引用后展开。
 
     **权限在这里也要再查一遍**：前端拿到的 chunk_id 来自上一次回答，
     但用户可能换了角色或链接被转发。引用能点开不等于内容该给他看。
     这里不复用检索侧的裁剪逻辑，是因为那条路径的前提（候选池）在这里不存在。
+    `role` 传角色名（新前端）；`roles` 逗号分隔权限域（旧调用方兼容）。
     """
     idx = _kb().index
     c = idx.by_id.get(chunk_id)
     if not c:
         raise HTTPException(status_code=404, detail="chunk 不存在")
-    want = {x for x in roles.split(",") if x}
+    if role.strip():
+        try:
+            want = set(access.acl_for(role.strip()))
+        except ValueError as e:
+            raise HTTPException(status_code=400, detail=str(e)) from e
+    else:
+        want = {x for x in roles.split(",") if x}
     if not (set(c.get("acl") or []) & want):
         raise HTTPException(status_code=403, detail="无权访问该块")
     return JSONResponse(content={

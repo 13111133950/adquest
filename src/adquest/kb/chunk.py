@@ -128,10 +128,11 @@ class Chunk:
         return f"{head}\n{self.text}"
 
 
-def corpus_files() -> list[Path]:
-    if not CORPUS.exists():
+def corpus_files(root: Path | None = None) -> list[Path]:
+    base = root or CORPUS
+    if not base.exists():
         return []
-    return sorted(p for p in CORPUS.rglob("*.md")
+    return sorted(p for p in base.rglob("*.md")
                   if p.name.lower() != "readme.md" and not p.name.startswith("_"))
 
 
@@ -243,16 +244,21 @@ def make_chunk_id(doc_id: str, level: str, idx: int) -> str:
     return f"{doc_id}#{'c' if level == 'child' else 'p'}{idx:03d}"
 
 
-def build(corpus: Path | None = None) -> tuple[list[Chunk], list[str]]:
+def build(corpus: Path | None = None, only: set[str] | None = None) -> tuple[list[Chunk], list[str]]:
     corpus = corpus or CORPUS
     chunks: list[Chunk] = []
     warns: list[str] = []
 
-    for p in corpus_files():
+    for p in corpus_files(corpus):
         fm, body = split_front_matter(p)
         doc_id = str(fm.get("doc_id") or p.stem)
+        if only is not None and doc_id not in only:
+            continue
         title = str(fm.get("title") or "")
-        rel = p.relative_to(ROOT).as_posix()
+        try:
+            rel = p.relative_to(ROOT).as_posix()
+        except ValueError:
+            rel = p.as_posix()
 
         common = dict(
             doc_id=doc_id,
@@ -325,7 +331,7 @@ def check(chunks: list[Chunk], corpus: Path | None = None) -> list[str]:
     by_id = {c.chunk_id: c for c in chunks}
 
     bodies: dict[str, str] = {}
-    for p in corpus_files():
+    for p in corpus_files(corpus):
         fm, body = split_front_matter(p)
         bodies[str(fm.get("doc_id") or p.stem)] = body
 

@@ -1,0 +1,28 @@
+# 知识库路径门禁阈值（项目二 知识库路径 · 阶段 7）
+#
+# 这里只放**知识库特有**的阈值；检索与裁判的通用阈值读 config/models.yaml，
+# 不在两份配置里各写一遍：
+#   · Recall@5 ≥ 0.90 / MRR ≥ 0.70        → models.yaml roles.embedding.gates
+#   · 裁判换序翻转率 ≤ 0.05 / kappa ≥ 0.60 → models.yaml roles.judging.gates
+#
+# 注意：cite_hit / refuse_accuracy / faithfulness 三项目前是**首版阈值**，
+# 依据是计划「可信」目标（M2）与取数路径拒答线（0.90），尚未经业务方确认；
+# 结果卡里如实标注「首版阈值」。
+
+version: 1
+
+gates:
+  cite_hit_min: 0.90            # 有 gold 的题里，引用块命中 gold 的比例
+  fake_cite_rate_max: 0.0       # 回答出现无法核对编号的比例（引用闸拦下后应为 0）
+  refuse_accuracy_min: 0.90     # 无答案题拒答 + 有答案题不拒答
+  faithfulness_min: 0.90        # 异族双裁 × 换序双判「忠实」的比例
+
+disclosure:
+  synthetic_share_max_external: 0.40   # 超过此占比不得对外宣称准确率（计划阶段 7 风险 1）
+  class_min_per_type: 15               # 四类题每类下限
+  human_sample_rate: 0.10              # 人工抽检比例（计划阶段 7 核心动作 3）
+
+notes:
+  - 首版阈值未业务确认；改动前先重跑 eval/kb_gate.py 看各项实测与误伤
+  - 人工抽检 kappa 目前**未执行**（需业务方/人工标注）；门禁卡显式标「未核验」，
+    不得用「裁判间一致 kappa」冒充「人工抽检 kappa」

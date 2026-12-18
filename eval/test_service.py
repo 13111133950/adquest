@@ -101,11 +101,13 @@ def main() -> int:
     b = h.json()
     chk("A /health 200", h.status_code == 200, str(h.status_code))
     chk("A /health 报真快照日", b.get("data_as_of") == AS_OF, f"{b.get('data_as_of')} != {AS_OF}")
-    # 对外只报**能查的** 20 张：22 张物理表里 2 张整表不暴露（个人标签 / 算法特征）
-    chk("A /health 表数 20（可查）", b.get("tables") == 20, str(b.get("tables")))
+    # 对外只报**能查的** 21 张：23 张语义表里 2 张整表不暴露（个人标签 / 算法特征）。
+    # 2026-12-18 起 devagent 交付表 mid_buy_convert_group_1d 自动登记进语义层，
+    # 可查表由 20 增到 21——断言随真实语义层走，不把旧数字钉死。
+    chk("A /health 表数 21（可查）", b.get("tables") == 21, str(b.get("tables")))
     # 基线 22 张；devagent 交付表上线后会自动登记进语义层、物理库只增 → 断言 ≥ 22
-    chk("A /health 另报物理表总数 ≥22（含交付自动登记表）",
-        (b.get("tables_total") or 0) >= 22, str(b.get("tables_total")))
+    chk("A /health 另报物理表总数 ≥23（含交付自动登记表）",
+        (b.get("tables_total") or 0) >= 23, str(b.get("tables_total")))
     chk("A /health 指标数 32（2026-12-16 新增 pay_rate_7d）", b.get("metrics") == 32, str(b.get("metrics")))
     chk("A /health 说清检索模式", b.get("retrieval", {}).get("mode") in ("hybrid", "bm25-only"),
         str(b.get("retrieval")))

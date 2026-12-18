@@ -51,8 +51,16 @@ const DOC = {
           effective_to: "", authority: "业务文档" },
 };
 let mode = "ok";
+const calls = [];
 global.fetch = async (u) => {
-  u = String(u);
+  u = String(u); calls.push(u);
+  if (u.startsWith("/api/roles")) return { ok: true, status: 200, json: async () => ({
+    default_role: "投放",
+    roles: [
+      { name: "投放", desc: "业务投放（默认角色）", acl: ["投放"] },
+      { name: "财务结算", desc: "财务结算", acl: ["财务结算"] },
+    ],
+  }) };
   if (u.startsWith("/api/kb/doc")) {
     if (mode === "403") return { ok: false, status: 403, json: async () => ({}) };
     if (mode === "404") return { ok: false, status: 404, json: async () => ({}) };
@@ -63,7 +71,7 @@ global.fetch = async (u) => {
 
 const fn = new Function("document", "window", "location", "performance", "fetch",
                         "navigator", "URLSearchParams",
-  js + "\n;return {renderAnswer, closeCite};");
+  js + "\n;return {renderAnswer, closeCite, loadRoles, state};");
 const api = fn(document, window, location, performance, global.fetch,
                { clipboard: { writeText: async () => {} } }, URLSearchParams);
 
@@ -121,6 +129,54 @@ say("#citePanel 存在", !!document.querySelector("#citePanel"));
   }
   api.closeCite();
   say("closeCite 能收起", document.querySelector("#citePanel").classList.contains("hide"));
+
+  // 5. 角色切换（阶段 5 / 融合）：选择器有选项、当前角色进引文请求
+  await api.loadRoles();
+  const sel = document.querySelector("#roleSel");
+  say("角色选择器有选项", !!sel && sel.querySelectorAll("option").length === 2);
+  say("默认角色=投放", api.state.role === "投放");
+  // linkedom 不实现 select.value 的 setter，改选 option.selected（真实浏览器同样有效）
+  sel.querySelectorAll("option")[1].selected = true;
+  sel.onchange();
+  say("切角色后可见域提示更新",
+    (document.querySelector("#roleAcl").textContent || "").includes("财务结算"));
+  calls.length = 0;
+  api.renderAnswer(ANSWER);
+  document.querySelector("#out").querySelectorAll("sup.cite[data-chunk]")[0]
+    .dispatchEvent(new window.Event("click"));
+  await new Promise(r => setTimeout(r, 60));
+  const docUrl = calls.find(x => x.startsWith("/api/kb/doc")) || "";
+  say("引文请求带当前角色（不是写死投放）",
+    decodeURIComponent(docUrl).includes("role=财务结算"), docUrl);
+  api.closeCite();
+
+  // 6. 程序裁决块（阶段 4）：冲突/版本信息必须显式渲染，不能只在 JSON 里
+  const ARB = {
+    topic: "attribution-window", name: "归因窗口与跨期处理", kind: "version",
+    preferred: "policy-attribution-002",
+    note: "版本冲突：两版都在上下文中，当前现行版为 policy-attribution-002 v2.0（现行）",
+    docs: [
+      { doc_id: "policy-attribution-001", version: "v1.0", authority: "财务发版",
+        effective_from: "2026-01-01", effective_to: "2026-12-31",
+        status_cn: "已失效", supersedes: [] },
+      { doc_id: "policy-attribution-002", version: "v2.0", authority: "财务发版",
+        effective_from: "2027-01-01", effective_to: "",
+        status_cn: "未生效", supersedes: ["policy-attribution-001"] },
+    ],
+  };
+  const ARB_ANSWER = Object.assign({}, ANSWER, {
+    role: "投放", acl_domains: ["投放"],
+    arbitration: { groups: [ARB], stale: [], today: "2026-12-17" },
+    conflicts: [ARB],
+  });
+  api.renderAnswer(ARB_ANSWER);
+  const html = document.querySelector("#out").innerHTML;
+  say("程序裁决块已渲染", html.includes("程序裁决") && html.includes("归因窗口与跨期处理"));
+  say("裁决显示优先版本与替代关系",
+    html.includes("优先 policy-attribution-002") && html.includes("替代 policy-attribution-001"));
+  say("裁决说明与角色可见域都展示",
+    html.includes("两版都在上下文中") && html.includes("角色 投放") && html.includes("可见域 投放"));
+
   process.stdout.write(JSON.stringify(out));
 })();
 """

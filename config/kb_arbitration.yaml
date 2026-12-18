@@ -1,0 +1,32 @@
+# 知识库口径/政策冲突裁决配置（阶段 4）
+# ---------------------------------------------------------------
+# 裁决规则必须**确定性**、可审查：不靠模型判断谁权威，只按这里的登记查。
+# 1) authority_order：权威度从高到低；跨层冲突时层级高者优先。
+# 2) topics：同一议题的冲突组，只有组内 >=2 篇被召回时才触发。
+#    kind：
+#      version    同一政策的先后版本（supersedes 关系 + 生效区间）
+#      same_level 同级来源内容相左 → 必须两说并列，不许静默选一个
+#      cross_level 不同层级 → 按 authority_order 裁决，同时说明另一层说法
+# 3) 过期判定：effective_to < today 即失效；effective_from > today 即未生效。
+#    这两个判据不依赖 topics 登记，任何块都会算。
+version: 1
+
+authority_order:
+  - 财务发版
+  - 数据治理委员会
+  - 数据研发组
+  - 业务文档
+
+topics:
+  - id: attribution-window
+    name: 归因窗口与跨期处理
+    kind: version
+    docs: [policy-attribution-001, policy-attribution-002]
+  - id: budget-goal
+    name: 预算上限与政策目标
+    kind: same_level
+    docs: [policy-budget-001, flow-budget-change-001]
+  - id: attribution-backfill
+    name: 归因变更与历史回刷
+    kind: cross_level
+    docs: [policy-attribution-001, flow-backfill-001]

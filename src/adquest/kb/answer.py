@@ -41,6 +41,7 @@ import re
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from .arbitrate import arbitrate, format_arbitration
 from .search import Hit, KBIndex
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -84,6 +85,8 @@ class Answer:
     reason: str = ""
     unsupported: list[int] = field(default_factory=list)   # 引用了不存在编号的 [n]
     uncited_sentences: list[str] = field(default_factory=list)
+    # 阶段 4：确定性冲突裁决（版本/权威度/同级/过期）。空字典表示本轮无裁决事项。
+    arbitration: dict = field(default_factory=dict)
 
     def to_dict(self) -> dict:
         return {
@@ -93,6 +96,8 @@ class Answer:
             "citations": [c.__dict__ for c in self.citations],
             "unsupported": self.unsupported,
             "uncited_sentences": self.uncited_sentences,
+            "arbitration": self.arbitration,
+            "conflicts": list((self.arbitration or {}).get("groups") or []),
             "hits": [
                 {"chunk_id": h.chunk_id, "anchor": h.chunk["anchor"],
                  "score": round(h.score, 6), "cos": round(h.cos, 4),
@@ -208,6 +213,16 @@ class KBAnswerer:
     def __init__(self, index: KBIndex | None = None, threshold: float = THRESHOLD):
         self.index = index or KBIndex.load()
         self.threshold = threshold
+        self._docs: dict[str, dict] | None = None
+
+    def doc_registry(self) -> dict[str, dict]:
+        """doc_id → 任一块（文档级元数据都在每块上重复下发）。给过期提醒查替代者用。"""
+        if self._docs is None:
+            reg: dict[str, dict] = {}
+            for c in self.index.by_id.values():
+                reg.setdefault(str(c.get("doc_id") or ""), c)
+            self._docs = reg
+        return self._docs
 
     # ------------------------------------------------------------------ 检索 + 闸 ①②
     def retrieve(self, query: str, acl: set[str] | frozenset[str] | None = None,
@@ -338,6 +353,7 @@ class KBAnswerer:
         llm=None,
         route: str | None = None,
         route_reason: str = "",
+        today: str | None = None,
     ) -> Answer:
         """完整一条问答。
 
@@ -356,20 +372,25 @@ class KBAnswerer:
         if why:
             return Answer(exit="refuse", text=REFUSE_TEXT, reason=why, hits=hits)
 
+        # 阶段 4：先做确定性裁决，再把结论写进提示词。**必须在生成之前**——
+        # 生成后再检查只能发现「没说两版」，却改不了已经写出去的结论。
+        arb = arbitrate(hits, today, docs=self.doc_registry())
         ctx = self.build_context(hits)
         if not ctx:
             return Answer(exit="refuse", text=REFUSE_TEXT,
-                          reason="上下文为空（块长超过预算或无父块）", hits=hits)
+                          reason="上下文为空（块长超过预算或无父块）", hits=hits,
+                          arbitration=arb)
 
         if llm is None:
             # 只做检索 + 空引用校验，供评测使用
             return Answer(exit="answer", text="", hits=hits,
-                          reason=f"仅检索（未生成）· {len(ctx)} 块")
+                          reason=f"仅检索（未生成）· {len(ctx)} 块", arbitration=arb)
 
-        raw = (llm(render_prompt(ctx, question)) or "").strip()
+        raw = (llm(render_prompt(ctx, question, arbitration=arb)) or "").strip()
         if not raw:
             return Answer(exit="refuse", text=REFUSE_TEXT,
-                          reason="模型返回空（预算被推理吃光或调用失败）", hits=hits)
+                          reason="模型返回空（预算被推理吃光或调用失败）", hits=hits,
+                          arbitration=arb)
 
         cites, unsupported, uncited = self.verify(raw, ctx)
 
@@ -382,12 +403,13 @@ class KBAnswerer:
                 exit="refuse",
                 text="回答里出现了无法核对的引用编号，已拒绝提供。\n" + REFUSE_TEXT,
                 reason=f"引用闸拦下：编号 {unsupported} 不在本轮上下文内",
-                hits=hits, citations=cites, unsupported=unsupported,
+                hits=hits, citations=cites, unsupported=unsupported, arbitration=arb,
             )
 
         return Answer(exit="answer", text=raw, hits=hits, citations=cites,
                       uncited_sentences=uncited,
-                      reason="" if not uncited else f"{len(uncited)} 句无引用")
+                      reason="" if not uncited else f"{len(uncited)} 句无引用",
+                      arbitration=arb)
 
 
 def _needs_citation(sentence: str) -> bool:
@@ -437,7 +459,8 @@ def _ver_line(c: dict) -> str:
     return (" · " + " ".join(bits)) if bits else ""
 
 
-def render_prompt(ctx: list[dict], question: str, name: str = "kb_answer") -> str:
+def render_prompt(ctx: list[dict], question: str, name: str = "kb_answer",
+                  arbitration: dict | None = None) -> str:
     """把上下文填进模板。
 
     每块前面带 `[n]`、标题路径与版本/生效时间。版本必须给——业务方看到
@@ -453,7 +476,9 @@ def render_prompt(ctx: list[dict], question: str, name: str = "kb_answer") -> st
         )
     body = "\n\n---\n\n".join(parts)
     tpl = load_prompt(name)
-    return tpl.replace("{context}", body).replace("{question}", question)
+    arb_text = format_arbitration(arbitration) or "（本轮无版本/冲突/时效裁决提示）"
+    return (tpl.replace("{context}", body).replace("{question}", question)
+               .replace("{arbitration}", arb_text))
 
 
 REFUSE_TEXT = (

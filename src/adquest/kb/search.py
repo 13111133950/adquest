@@ -124,23 +124,28 @@ class KBIndex:
             return []
         return self._vectors
 
-    def ensure_vectors(self, allow_fail: bool = True) -> bool:
+    def ensure_vectors(self, allow_fail: bool = True, embed_fn=None,
+                       build_dir: Path | None = None) -> bool:
         """算/读块向量。失败时**退化为只有 BM25**并把原因记在 `self.vector_error`。
 
-        退化必须说出来：混合检索与纯 BM25 的召回差是两位数百分比，
-        一次「找不到」若被当成语料里没有，后面的判断全错。
-        `allow_fail=True` 是给离线自测与无密钥环境用的真实通路——
-        在那里不该因为「没有向量服务」就跑不了守卫。
+        阶段 6 起改用按块文本哈希的独立缓存（`kb/vectors.py`）：
+        不再与 schema 检索共用 `vectors_<model>_<dim>.json` 互相覆盖，
+        也支持「只嵌入变更块」的增量构建。缓存路径仍按模型+维度分文件。
         """
-        from ..retrieval.hybrid import load_or_build_vectors
+        from .vectors import ChunkVectorStore
 
         self.vector_error = ""
         try:
-            self._vectors = load_or_build_vectors(self.texts, model=self.model)
+            store = ChunkVectorStore(model=self.model, build_dir=build_dir)
+            vecs, n = store.ensure(self.texts, embed_fn=embed_fn)
+            self._vectors = vecs
+            self.vector_stats = n
+            self.vector_store = store
             return True
         except (SystemExit, RuntimeError, OSError, ValueError) as e:
             self._vectors = []
             self.vector_error = f"{type(e).__name__}: {e}"
+            self.vector_stats = {"total": len(self.texts), "reused": 0, "embedded": 0}
             if not allow_fail:
                 raise
             return False

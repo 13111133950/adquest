@@ -1,0 +1,280 @@
+#!/usr/bin/env python
+# -*- coding: utf-8 -*-
+"""知识库路径一键门禁（项目二 · 阶段 7 / 融合收尾）。
+
+一条命令跑完「离线自测 → 检索基线 → 生成与引用 → 忠实度裁判 → 题集披露」，
+把判据、实测、未核验项写进同一张结果卡 `build/kb_gate_card.md`。
+
+## 分层的理由（与取数路径 `eval/gate.py` 同一套纪律）
+
+  离线自测   不调模型、不花钱，守「判据本身有没有被反例证伪」
+              （切块 / 引用闸 / 裁决 / 权限 / 增量 / 题集 / 裁判）
+  T1 检索    kb_recall.py：Recall@5 / MRR（阈值读 config/models.yaml）
+  T2 生成    kb_generate.py：引用命中、假引用率、拒答正确率（调模型）
+  T3 忠实度  kb_judge.py：异族裁判 × 换序双判（调模型）
+  披露       题源 synthetic 占比、人工抽检 kappa
+
+## 哪些只报不自动判
+
+  · 人工抽检 kappa：需要真人标注，脚本只生成模板；没标就是「未核验」，不算 PASS。
+  · synthetic 占比 >40%：按计划「不得对外宣称准确率」——这是披露限制，
+    不把工程门禁判 FAIL，但会在结果卡顶部单独写出来。
+
+用法：
+    uv run python eval/kb_gate.py                  # 全套（调模型，约几分钟）
+    uv run python eval/kb_gate.py --offline        # 只跑离线自测（几十秒）
+    uv run python eval/kb_gate.py --reuse          # 不重跑模型脚本，只重判已有 JSON
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import subprocess
+import sys
+import time
+from collections import Counter
+from pathlib import Path
+
+import yaml
+
+ROOT = Path(__file__).resolve().parents[1]
+BUILD = ROOT / "build"
+PY = sys.executable
+
+# 离线 KB 自测（全部不联网）：顺序即卡片的行顺序
+KB_OFFLINE = [
+    ("切块结构", "eval/test_chunk.py"),
+    ("答案出口/三道闸", "eval/test_kb_answer.py"),
+    ("冲突裁决", "eval/test_kb_arbitrate.py"),
+    ("权限/审计", "eval/test_kb_acl.py"),
+    ("增量索引", "eval/test_kb_incr.py"),
+    ("题集质量", "eval/test_kb_queries.py"),
+    ("忠实度裁判", "eval/test_kb_judge.py"),
+    ("引用上标(前端)", "eval/test_kb_ui.py"),
+    ("分流 doc 出口", "eval/test_router_doc.py"),
+]
+
+
+def _run(label: str, args: list[str], timeout: int = 1800) -> tuple[bool, str, float]:
+    t0 = time.time()
+    print(f"  · {label} ... ", end="", flush=True)
+    try:
+        p = subprocess.run([PY, *args], cwd=ROOT, capture_output=True, text=True,
+                           encoding="utf-8", errors="replace", timeout=timeout)
+    except subprocess.TimeoutExpired:
+        print(f"超时（{timeout}s）")
+        return False, "TIMEOUT", time.time() - t0
+    out = (p.stdout or "") + (p.stderr or "")
+    bad = ("FAIL" in out or "不符合预期" in out
+           or "Traceback (most recent call last)" in out or p.returncode != 0)
+    print(f"{'OK' if not bad else 'FAIL'} ({time.time() - t0:.0f}s)")
+    if bad:
+        print("    " + "\n    ".join(out.strip().splitlines()[-6:]))
+    return not bad, out, time.time() - t0
+
+
+def _load(path: Path) -> dict:
+    return json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
+
+
+def _cmp(a, op, b) -> bool:
+    return a >= b if op == ">=" else a <= b
+
+
+def _thresholds() -> dict:
+    kg = (yaml.safe_load((ROOT / "config" / "kb_gates.yaml").read_text(encoding="utf-8")) or {})
+    models = (yaml.safe_load((ROOT / "config" / "models.yaml").read_text(encoding="utf-8")) or {})
+    roles = models.get("roles") or {}
+    emb = ((roles.get("embedding") or {}).get("gates") or {})
+    jud = ((roles.get("judging") or {}).get("gates") or {})
+    g = kg.get("gates") or {}
+    return {
+        "recall": float(emb.get("schema_recall_at_5_min", 0.90)),
+        "mrr": float(emb.get("mrr_min", 0.70)),
+        "flip": float(jud.get("position_flip_rate_max", 0.05)),
+        "kappa": float(jud.get("cohen_kappa_min", 0.60)),
+        "cite_hit": float(g.get("cite_hit_min", 0.90)),
+        "fake_cite": float(g.get("fake_cite_rate_max", 0.0)),
+        "refuse": float(g.get("refuse_accuracy_min", 0.90)),
+        "faithful": float(g.get("faithfulness_min", 0.90)),
+        "synthetic_max": float((kg.get("disclosure") or {}).get(
+            "synthetic_share_max_external", 0.40)),
+    }
+
+
+def _query_stats() -> tuple[dict, float]:
+    qd = (yaml.safe_load((ROOT / "eval" / "kb_queries.yaml").read_text(encoding="utf-8")) or {})
+    qs = qd.get("queries") or []
+    src = Counter(q.get("source") for q in qs)
+    share = round(src.get("synthetic", 0) / len(qs), 4) if qs else 0.0
+    return {"types": dict(Counter(q.get("type") for q in qs)), "source": dict(src),
+            "n": len(qs)}, share
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser(description="知识库路径一键门禁")
+    ap.add_argument("--offline", action="store_true", help="只跑离线自测，不调模型")
+    ap.add_argument("--reuse", action="store_true",
+                    help="不重跑 kb_recall/kb_generate/kb_judge，只读已有 JSON 重判")
+    ap.add_argument("--card", default=str(BUILD / "kb_gate_card.md"))
+    ap.add_argument("--json", default=str(BUILD / "kb_gate_report.json"))
+    args = ap.parse_args()
+
+    BUILD.mkdir(exist_ok=True)
+    t0 = time.time()
+    th = _thresholds()
+    checks: list[tuple[str, str, str, bool]] = []
+    unverified: list[str] = []
+    disclosures: list[str] = []
+    fails = 0
+
+    print(f"=== 知识库门禁 · {time.strftime('%Y-%m-%d %H:%M')} · "
+          f"{'仅离线' if args.offline else ('复用已有 JSON' if args.reuse else '全套')} ===")
+
+    print("\n[1/4] 离线自测（判据本身）")
+    for label, script in KB_OFFLINE:
+        ok, _, _ = _run(label, [script])
+        checks.append(("离线", label, "PASS" if ok else "FAIL", ok))
+        fails += 0 if ok else 1
+
+    recall_stats: dict = {}
+    gen_stats: dict = {}
+    judge_stats: dict = {}
+    human: dict = {}
+    if not args.offline:
+        if args.reuse:
+            print("\n[2/4] T1 检索（复用 build/kb_recall.json）")
+            recall_doc = _load(BUILD / "kb_recall.json")
+            rec_ok = bool(recall_doc)
+        else:
+            print("\n[2/4] T1 检索（kb_recall.py）")
+            rec_ok, _, _ = _run("kb_recall 105 题 · hybrid",
+                                ["eval/kb_recall.py", "--json", str(BUILD / "kb_recall.json")])
+            recall_doc = _load(BUILD / "kb_recall.json")
+        best = recall_doc.get("best", "")
+        recall_stats = (recall_doc.get("results") or {}).get(best, {})
+        for label, key, gate in (("Recall@5", "recall5", th["recall"]),
+                                 ("MRR", "mrr", th["mrr"])):
+            val = recall_stats.get(key)
+            passed = rec_ok and isinstance(val, (int, float)) and _cmp(val, ">=", gate)
+            checks.append(("T1 检索", f"{label}（{best}）≥ {gate}",
+                           f"{val:.4f}" if isinstance(val, (int, float)) else "未跑", passed))
+            fails += 0 if passed else 1
+
+        if args.reuse:
+            print("\n[3/4] T2 生成 / T3 忠实度（复用已有 JSON）")
+            gdoc = _load(BUILD / "kb_generate.json")
+            jdoc = _load(BUILD / "kb_judge.json")
+            gen_ok = bool(gdoc)
+            judge_ok = bool(jdoc)
+        else:
+            print("\n[3/4] T2 生成与引用（kb_generate.py，真调模型）")
+            gen_ok, _, _ = _run("kb_generate 90 题", [
+                "eval/kb_generate.py", "--json", str(BUILD / "kb_generate.json")], timeout=3600)
+            gdoc = _load(BUILD / "kb_generate.json")
+            print("\n[4/4] T3 忠实度（kb_judge.py，异族双裁 × 换序双判）")
+            judge_ok, _, _ = _run("kb_judge 双裁×换序", [
+                "eval/kb_judge.py", "--out", str(BUILD / "kb_judge.json")], timeout=3600)
+            jdoc = _load(BUILD / "kb_judge.json")
+        gen_stats = gdoc.get("summary") or {}
+        judge_stats = jdoc.get("summary") or {}
+        human = jdoc.get("human") or {}
+
+        for label, key, op, gate in (
+            ("引用命中（引文含 gold）", "cite_hit", ">=", th["cite_hit"]),
+            ("假引用率（应为 0）", "fake_cite_rate", "<=", th["fake_cite"]),
+            ("拒答正确率", "refuse_ok", ">=", th["refuse"]),
+        ):
+            val = gen_stats.get(key)
+            passed = gen_ok and isinstance(val, (int, float)) and _cmp(val, op, gate)
+            checks.append(("T2 生成", f"{label} {op} {gate}",
+                           f"{val:.4f}" if isinstance(val, (int, float)) else "未跑", passed))
+            fails += 0 if passed else 1
+
+        for label, key, op, gate in (
+            ("忠实率", "faithful_rate", ">=", th["faithful"]),
+            ("裁判换序翻转率", "flip_rate", "<=", th["flip"]),
+            ("两裁一致 kappa", "kappa", ">=", th["kappa"]),
+        ):
+            val = judge_stats.get(key)
+            passed = judge_ok and isinstance(val, (int, float)) and _cmp(val, op, gate)
+            checks.append(("T3 忠实度", f"{label} {op} {gate}",
+                           f"{val:.4f}" if isinstance(val, (int, float)) else "未跑", passed))
+            fails += 0 if passed else 1
+
+        # 人工抽检 kappa：没有真人标注就是未核验（不算 PASS 也不算自动 FAIL）
+        hk = human.get("kappa")
+        hn = human.get("n_labeled", 0) or 0
+        if isinstance(hk, (int, float)):
+            passed = _cmp(hk, ">=", th["kappa"])
+            checks.append(("T3 人工", f"人工抽检 kappa ≥ {th['kappa']}（n={hn}）",
+                           f"{hk:.4f}", passed))
+            fails += 0 if passed else 1
+        else:
+            checks.append(("T3 人工", f"人工抽检 kappa ≥ {th['kappa']}",
+                           f"未核验（已标注 {hn} 条，模板 build/kb_judge_human.yaml）", False))
+            unverified.append("人工抽检 10% 的 kappa（需真人标注，当前 0 条）")
+
+    qstats, syn_share = _query_stats()
+    if syn_share > th["synthetic_max"]:
+        disclosures.append(
+            f"synthetic 占比 {syn_share:.1%}（{qstats['source'].get('synthetic', 0)}/{qstats['n']}）"
+            f" > {th['synthetic_max']:.0%}：按计划**不得对外宣称准确率**，只能报「合成题集内部基线」")
+    disclosures.append("人工抽检 kappa 未核验时，不得把「两裁一致 kappa」当成人工抽检结果")
+    disclosures.append("真实业务原话：知识库路径当前 0 条（缺口，需业务方提供 ≥10 条）")
+
+    n_unverified = len(unverified)
+    verdict = ("PASS" if fails == 0 else f"FAIL（{fails} 项）")
+    if n_unverified:
+        verdict += f"，另有 {n_unverified} 项未自动核验"
+
+    card = ["# 知识库门禁结果卡", "",
+            f"- 时间：{time.strftime('%Y-%m-%d %H:%M')}",
+            f"- 命令：`uv run python eval/kb_gate.py"
+            f"{' --offline' if args.offline else (' --reuse' if args.reuse else '')}`",
+            f"- 耗时：{time.time() - t0:.0f} s",
+            f"- 结论：**{verdict}**", ""]
+    judge_models = ", ".join(
+        f"{j.get('model')}({j.get('family')})"
+        for j in (judge_stats.get("judges") or [])
+    ) or "-"
+    if not args.offline:
+        card += [f"- 题集：{qstats['n']} 条 · 分类 {qstats['types']} · 题源 {qstats['source']}",
+                 f"- 生成：答 {gen_stats.get('answered', '-')} / 拒 {gen_stats.get('refused', '-')}"
+                 f" · 引用命中 {gen_stats.get('cite_hit', '-')} · 假引用率 {gen_stats.get('fake_cite_rate', '-')}"
+                 f" · 拒答正确率 {gen_stats.get('refuse_ok', '-')}",
+                 f"- 裁判：{judge_models}"
+                 f" · 忠实率 {judge_stats.get('faithful_rate', '-')}"
+                 f" · 翻转率 {judge_stats.get('flip_rate', '-')}"
+                 f" · 两裁 kappa {judge_stats.get('kappa', '-')}（n={judge_stats.get('kappa_n', '-')}）", ""]
+    else:
+        card += [f"- 题集：{qstats['n']} 条 · 分类 {qstats['types']} · 题源 {qstats['source']}", ""]
+    card += ["| 层 | 判据 | 实测 | 结果 |", "|-|-|-|-|"]
+    for layer, rule, val, passed in checks:
+        mark = "✅" if passed else ("⚠️" if "未核验" in val else "❌")
+        card.append(f"| {layer} | {rule} | {val} | {mark} |")
+    card += ["", "## 披露与限制", ""]
+    card += [f"- {d}" for d in disclosures]
+    if unverified:
+        card += ["", f"**未自动核验的 {n_unverified} 项不算 PASS**：" + "；".join(unverified)]
+    card += ["", "> 离线门禁已并入 `eval/gate.py --offline`（统一入口）；本卡是知识库路径的模型评测结果卡。"]
+
+    path = Path(args.card)
+    path.write_text("\n".join(card) + "\n", encoding="utf-8")
+    report = {
+        "at": time.strftime("%Y-%m-%d %H:%M"), "offline": args.offline, "reuse": args.reuse,
+        "elapsed_s": round(time.time() - t0, 1), "fails": fails,
+        "unverified": unverified, "disclosures": disclosures, "checks": checks,
+        "query": qstats, "synthetic_share": syn_share,
+        "stats": {"recall": recall_stats, "generate": gen_stats,
+                  "judge": judge_stats, "human": human},
+    }
+    Path(args.json).write_text(json.dumps(report, ensure_ascii=False, indent=2, default=str),
+                               encoding="utf-8")
+    print(f"\n结论：{verdict} · {time.time() - t0:.0f}s · 结果卡 {path.relative_to(ROOT).as_posix()}")
+    return 1 if fails else 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

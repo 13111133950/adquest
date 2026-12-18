@@ -14,13 +14,14 @@ uv run python scripts/gen_data.py
 uv run python scripts/load.py
 uv run python scripts/gen_hive_ddl.py
 uv run python scripts/check_dialect.py   # 应 7/7
-uv run python semantic/loader.py         # 应全绿（含 30/30 grains、20 条唯一键验真库、39 条 join 边、10 个滚动列、0 条 known_gaps）
+uv run python semantic/loader.py         # 应全绿（23 表 / 195 字段 / 32 指标；可查 21 表、白名单 173、受限 17、PII 5；32/32 grains、21 条唯一键、41 join 边→允许 37 拦 4、12 个滚动列、0 条 known_gaps）
 uv run python scripts/test_loader.py     # 应 16/16
 uv run python eval/test_refuse.py       # 应 21/21（单元 14 + 退化 2 + 管道 2 + 对账正反 3）
 uv run python eval/test_clarify.py      # 应 181/181（判定表 28 + 质量护栏 15 + 题库护栏 92 + 单选项 4 + 选项可点 39 + 管道 3）
 uv sync --extra service --group dev      # 阶段 7 的两个 web 依赖，只在跑服务/服务自测时需要
 uv run python eval/test_service.py       # 应 58/58（HTTP 形状 / SSE 顺序含 route 首事件 / 按钮可按 / 回放开关 / 观测隔离 / 缺件 503 / 语义层明细）
-uv run python eval/gate.py --offline     # 21 套离线自测（约 91 s）。**2026-12-18 有 4 项红，见第 3 节末尾**
+uv run python eval/gate.py --offline     # 29 套离线自测（约 70 s）应 PASS（含知识库阶段 4–8 与两条路径融合）
+uv run python eval/kb_gate.py --offline  # 知识库专用离线卡（9 套断言）；完整模型评测去掉 --offline → build/kb_gate_card.md
 uv run python eval/gate.py               # 全套门禁：再加 L1 检索 + 41×3 合成 + 62×3 真实，出 build/gate_card.md
 uv run python eval/test_validator.py    # 应 72/72（33 good + 39 bad）+ gold 33/33 + R19 5/5
 uv run python scripts/check_models.py    # 应 PASS
@@ -303,6 +304,16 @@ vs `eval/bad_sql.yaml`（50 条 + gold 33/33 回归，只测 `validate.py` 规�
 
 **2026-12-16 续二留档（阶段 4）**：阶段 4 的执行覆盖仍只有 A1；B/C 任务 tests.yaml 已产但数据用例待阶段 3 扩展。
 
+**2026-12-18 项目二 知识库路径 · 阶段 4–8 一次性收尾 + 与受控取数彻底融合（除作品化录屏，未提交）。**
+- **阶段 4 冲突裁决**：`config/kb_arbitration.yaml`（权威度四级 + 3 topics：版本 / 同级张力 / 跨层）+ `kb/arbitrate.py`；生成前确定性裁决，`{arbitration}` 注入 `kb_answer.md`，同级冲突两说并列；`test_kb_arbitrate` 9/9。
+- **阶段 5 权限/审计**：`config/roles.yaml`（5 角色→acl，默认投放）+ `kb/access.py`；未知角色 400；检索侧裁剪、`/api/kb/doc` 复查（403/404/400）；审计 JSONL 只落元数据不落正文；`test_kb_acl` 13/13。
+- **阶段 6 增量索引**：`kb/vectors.py`（块文本 sha256 向量缓存）+ `scripts/build_kb.py`（doc 级只重切变更 / `--full/--no-vectors/--rollback/--check`；快照 `kb_history/corpus_vN.json`、`kb_changelog.jsonl`）；v1 快照 + 179 块向量；`test_kb_incr` 22/22。
+- **阶段 7 评测**：题库 105（fact 53 / multihop 17 / noanswer 15 / caliber 15 / conflict 5；105/105 synthetic 必须披露）；检索 hybrid **0.9533 / 0.9133**；生成 90 题 **cite_hit 0.9867 / fake 0.0 / refuse_ok 0.9889**（答 74 拒 16）；忠实度裁判 `kb/judge.py` + `eval/kb_judge.py`（异族两裁 deepseek-v4-pro + glm-5.3 × 换序双判；glm 只收 thinking=true 且推理计入 max_tokens，8000/16000 仍会截断，**32768 才全可解析**），`test_kb_judge` 32/32；门禁 `config/kb_gates.yaml` + `eval/kb_gate.py`（`--offline` 9 套 / `--reuse`）实跑 **FAIL（3 项）+ 1 未核验**：忠实率 **0.7703**（<0.90）、翻转率 **0.0541**（>0.05）、两裁 kappa **0.0**（n=66，主裁 0 条 False → 方差 0 → kappa 恒 0；副裁 glm 判 False 9 条：回答「注意」段补了证据外推断——全称推广/自行调和/出处错配/与原文矛盾，conflict 类忠实率仅 1/5）；人工抽检 kappa 未核验（模板 `build/kb_judge_human.yaml`，0 条标注）。**未改阈值、未换裁判**。
+- **阶段 8 融合**：`service/app.py` `ask_routed()` 统一 `/api/ask` 与 `/api/ask/stream`（四值统一带 route/role/acl_domains；SSE 首事件 `route`）；新增 `/api/roles`；`/api/kb/ask`、`/api/kb/doc` 同角色鉴权+审计；`index.html` 角色切换条 + 程序裁决块 + 引用带 role；`test_kb_fusion` 8/8、`test_kb_ui` 21/21、`test_service` 58/58。
+- **门禁**：`eval/gate.py --offline` **PASS · 68 s · 29 套全绿**（新增 6 套）；`semantic/loader.py` 23 表 / 195 字段 / 32 指标全绿（HANDOFF §3.5 红灯已解除）。
+- **文档**：新建 `docs/stage-kb-4-8.md`；已同步 `eval/README.md`、`docs/stage-log.md`、`README.md`。
+- **缺口/下一步**：① T3 忠实度未过 → 改生成提示词压掉「注意」段证据外推断（要重跑 generate + judge，需拍板）；② 主裁 deepseek 恒 True → 换主裁或引入人工标注校准（需拍板）；③ 真实原话 0 条（需业务方 ≥10 条）；④ 人工抽检 kappa 未标注（0 条）；⑤ 阈值为首版未业务确认；⑥ 作品化录屏按用户要求未做。
+
 ## 3. 已锁定纪律（不回退）
 
 1. **库（项目名）`adadm`，表名不带项目前缀**：`mid_*_1d` / `adm_*_ds` / `dim_*_df`；SQL 一律全限定 `adadm.<表名>`。由 `check_naming.py` 守卫。
@@ -440,9 +451,16 @@ vs `eval/bad_sql.yaml`（50 条 + gold 33/33 回归，只测 `validate.py` 规�
     `devagent/caliber.py` 跑 `--prod-db` 快照（未接入仍标未自动核验并报合成库自洽 N/N）；
     项目二 `eval/gate.py` 的这两项仍未自动统计，照旧标「未自动核验」。见续十二。
 
-## 3.5 门禁红灯（2026-12-18，**须先读这一节再用门禁数字**）
+## 3.5 门禁红灯（已解除，2026-12-18 00:07 复跑）
 
-`uv run python eval/gate.py --offline` 当前是 **FAIL（4 项）**，四红同源：
+> 2026-12-18 更新：`mid_buy_convert_group_1d` 已走交付登记（CSV / schema.sql / tables.yaml /
+> schema_hive / loader + check_naming 全部对齐），语义层现为 **23 表 / 195 字段 / 32 指标**
+> （可查 21 表 / 182 字段；白名单 173 / 受限 17 / PII 5）。`eval/gate.py --offline`
+> 于 2026-12-18 00:07 复跑 **PASS · 68 s · 29 套离线全绿**（含新增知识库阶段 4–8 六套与融合套）。
+> `eval/test_service.py` 因交付表登记后 `/health tables` 由 20 → 21，断言已同步为 21 并通过 58/58。
+> 以下为当时（修复前）的原始记录，保留用于回溯。
+
+`uv run python eval/gate.py --offline` 曾为 **FAIL（4 项）**，四红同源：
 
 ```
 物理库 adadm 里有 23 张表，语义层 semantic/tables.yaml 里只有 22 张
@@ -464,12 +482,14 @@ tables.yaml / schema_hive 四处都没补）。讽刺的是检测它的正是那
 **与本轮（知识库路径 + 分流 + 前端引用）的四条改动无关**，本轮改动的五套测试全绿：
 `test_router_doc.py` 4/4、`test_kb_answer.py` 25/25、`test_chunk.py`、`test_kb_ui.py`、`test_service.py` 58/58。
 
-**为什么这次不修**：用户 2026-12-18 明确选择「如实记录，先提交」。
-修它要补四个文件并重跑 `loader` + `check_naming`，属于 delivery-register 那条线的活，
-和本轮的知识库改动混在一个 commit 里会让回溯时分不清是哪件事动的语义层。
+**为什么当时不修**：用户 2026-12-18 当时明确选择「如实记录，先提交」。
+修它要补四个文件并重跑 `loader` + `check_naming`，属于 delivery-register 那条线的活。
 
-**下轮开工第一步（推荐）**：给 `mid_buy_convert_group_1d` 补登记，让门禁回到 21 套全绿。
-在那之前，**任何「门禁全绿」的表述都不成立**，引门禁数字必须带上这一节。
+**后续处理（2026-12-18 本轮已解除）**：`mid_buy_convert_group_1d` 已完成登记——
+`schema.sql` / `data/mid_buy_convert_group_1d.csv` / `semantic/tables.yaml`（9 列、grain 键）
+/ `schema_hive.sql` 齐备，`semantic/loader.py` 全绿（23 表 / 195 字段 / 32 指标）、
+`scripts/check_naming.py` ✅、`eval/test_loader.py` 16/16；`eval/gate.py --offline`
+**PASS · 68 s · 29 套全绿**。本节保留为历史记录，不再作为门禁红灯。
 
 
 
