@@ -1,4 +1,7 @@
-data/
+# data/ 下的 CSV 由 scripts/gen_data.py 生成；唯一例外是交付表 mid_buy_convert_group_1d.csv
+# （8.17 通过工作台上线并登记语义层，gen_data 不生成），必须随库入库，新克隆才能 build 出 23 张表
+data/*
+!data/mid_buy_convert_group_1d.csv
 build/
 *.duckdb
 __pycache__/

@@ -1,0 +1,68 @@
+name: offline-gate
+
+# 离线门禁：不调生成/裁判模型、不花钱，守住 30 套判据 + 知识库 10 套判据。
+# 全部数据在 runner 上由固定种子现场生成（data/ 与 *.duckdb 不入库；唯一随库入库的是交付表 CSV）。
+# 需要仓库 Secret：SILICONFLOW_API_KEY（硅基流动免费 bge-m3 向量，查句向量用；
+#   取数 / 知识库检索的向量档依赖它，缺了向量相关自测会失败 —— 在 Settings → Secrets and variables → Actions 里配置）。
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: offline-gate-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  offline-gate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      SILICONFLOW_API_KEY: ${{ secrets.SILICONFLOW_API_KEY }}
+      ADQUEST_EMBED_BACKEND: siliconflow
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+          python-version: "3.12"
+
+      - name: Install dependencies (service extra + dev group)
+        run: uv sync --extra service --group dev
+
+      - name: Build sample warehouse (fixed-seed gen_data + load)
+        run: |
+          uv run python scripts/gen_data.py
+          uv run python scripts/load.py
+
+      - name: Build KB corpus chunks (build/corpus.json, deterministic)
+        run: uv run python -m adquest.kb.chunk
+
+      - name: Install front-end test dependency (linkedom; missing → test_kb_ui SKIP)
+        run: npm install --no-save linkedom
+        continue-on-error: true
+
+      - name: Offline gate (30 suites, no model calls)
+        run: uv run python eval/gate.py --offline
+
+      - name: Knowledge-base path offline gate (10 suites)
+        run: uv run python eval/kb_gate.py --offline
+
+      - name: Upload gate cards
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: gate-cards
+          path: |
+            build/gate_card.md
+            build/gate_report.json
+            build/kb_gate_card.md
+            build/kb_gate_report.json
+          if-no-files-found: ignore

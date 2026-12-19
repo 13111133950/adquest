@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import json
 import os
+import time
 import urllib.error
 import urllib.request
 from pathlib import Path
@@ -114,8 +115,23 @@ def _post(url: str, payload: dict, headers: dict | None = None, timeout: int = 6
         opener = urllib.request.build_opener(urllib.request.ProxyHandler({})).open
     else:
         opener = urllib.request.urlopen
-    with opener(req, timeout=timeout) as resp:
-        return json.loads(resp.read().decode("utf-8"))
+    # 免费档 RPM 限流 / 网关抖动返回 429/5xx 时退避重试 2 次；4xx 其它错误原样抛。
+    # 背景：离线门禁一次跑 ~200 次查句向量，CI 上曾撞到一次瞬时 HTTP 400/限流。
+    last: BaseException | None = None
+    for attempt in range(3):
+        try:
+            with opener(req, timeout=timeout) as resp:
+                return json.loads(resp.read().decode("utf-8"))
+        except urllib.error.HTTPError as e:
+            last = e
+            if e.code not in (429, 500, 502, 503, 504):
+                raise
+        except (urllib.error.URLError, TimeoutError, ConnectionError) as e:
+            last = e
+        if attempt < 2:
+            time.sleep(1.5 * (attempt + 1))
+    assert last is not None
+    raise last
 
 
 def cloud_embed(texts: list[str], model: str = CLOUD_EMBED_MODEL) -> list[list[float]]:
