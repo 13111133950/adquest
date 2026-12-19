@@ -1,0 +1,224 @@
+# 业务原话候选（2026-12-18 拟，30 条，待业务方勾选 10 条）
+#
+# 用法：
+#   1. 业务方从 30 条里选 10 条，确认这是真实会问出口的话（可改字）；
+#   2. 选中的 10 条写进 eval/kb_queries.yaml 时才能标 source: real；
+#   3. 未选中的保持在本文件，不得计入 real 占比（config/kb_gates.yaml synthetic_share_max_external: 0.40）。
+#
+# 字段：id / role（roles.yaml 五角色）/ q（原话，保留口语）/ type（fact|multihop|caliber|conflict|noanswer）
+#       / topic（对应知识库文档）/ note（可答要点或口径提示）
+
+# 2026-12-18 业务方选定 10 条：rv-02, rv-03, rv-09, rv-19, rv-20, rv-21, rv-22, rv-23, rv-26, rv-27
+# → 已写入 eval/kb_queries.yaml（source: real，带 rv 字段）；其余 20 条保持候选，未选中不计入 real。
+candidates:
+
+  - id: rv-01
+    role: 投放
+    q: 昨天新上的拉新计划激活成本比前天涨了一倍，是数据出问题了还是我计划跑歪了？
+    type: multihop
+    topic: [faq-incident-001, faq-dispute-001]
+    note: 先查产出状态/权限/口径再报故障；成本涨先排除口径与归因窗口是否一致
+
+  - id: rv-02
+    role: 投放
+    q: 日报里昨天的消耗怎么是空的？我这边等着看数提预算呢
+    type: fact
+    topic: [faq-daily-001]
+    note: 数据 T+1 就绪；节假日/大促顺延、上游延迟到次日下午
+
+  - id: rv-03
+    role: 投放
+    q: 日预算我设的 5000，结果跑出来 6200，这算超投吗？要不要报异常？
+    type: fact
+    topic: [policy-budget-001, faq-budget-001]
+    note: 日预算在多数媒体侧是目标值不是硬上限；超投判定看月度分配
+
+  - id: rv-04
+    role: 投放
+    q: 有个计划跑得还行，想加预算，看平均 ROI 够不够就行吗？
+    type: multihop
+    topic: [faq-metric-choice-001, faq-budget-001]
+    note: 加预算看边际效果不是平均效果；加太猛会触发学习期
+
+  - id: rv-05
+    role: 投放
+    q: 计划建完才发现归因窗口选错了，能直接改吗？
+    type: fact
+    topic: [flow-launch-001]
+    note: 归因窗口建单时就要定，上线后不能改
+
+  - id: rv-06
+    role: 投放
+    q: 素材我把价格从 39 改成 29，要重新走一遍送审吗？
+    type: fact
+    topic: [faq-creative-001]
+    note: 只改变可变字段走快速通道；改主体内容才算新素材
+
+  - id: rv-07
+    role: 投放
+    q: 大促那天的消耗数特别好看，我能直接把这个数写进给老板的复盘吗？
+    type: fact
+    topic: [faq-peak-001, policy-peak-001]
+    note: 大促当天数只做监控，不对外披露；确定性结论至少等 T+3
+
+  - id: rv-08
+    role: 投放
+    q: 同一个主体下两个计划之间腾一下日预算，这个要审批吗？
+    type: fact
+    topic: [flow-budget-change-001]
+    note: 月度分配内腾挪投放执行直接操作，不需要审批
+
+  - id: rv-09
+    role: 财务结算
+    q: 都 2 号了，这个月结算单怎么还没出来？
+    type: fact
+    topic: [faq-settlement-001, policy-settlement-001]
+    note: 结算单次月第 3 个工作日，不是 1 日
+
+  - id: rv-10
+    role: 财务结算
+    q: 媒体后台消耗和咱们数仓的消耗差了千分之八，要提差异核查单吗？
+    type: fact
+    topic: [faq-settlement-001, policy-settlement-001]
+    note: 千分之五以内正常波动，超过由财务发起差异核查单
+
+  - id: rv-11
+    role: 财务结算
+    q: 1 号看板上的本月消耗和后来结算单差了一截，是数据错了吗？
+    type: fact
+    topic: [faq-settlement-001, policy-settlement-001]
+    note: 1 日看到的是未封账口径，月末两天媒体消耗次月 2 日才回齐
+
+  - id: rv-12
+    role: 财务结算
+    q: 跨月解约的合同，最后一个月消耗怎么折算？
+    type: multihop
+    topic: [policy-settlement-001]
+    note: 按实际履约天数折算，基数用合同期内日均
+
+  - id: rv-13
+    role: 财务结算
+    q: 结算数据算错了而且已经付款了，这算哪一级故障？
+    type: fact
+    topic: [flow-incident-001, faq-incident-001]
+    note: P0 致命，15 分钟响应
+
+  - id: rv-14
+    role: 审核
+    q: 素材被拒了又没写理由，我现在怎么申诉？
+    type: fact
+    topic: [faq-creative-001]
+    note: 可申诉一次，要附补充说明或资质；对照合规政策自查
+
+  - id: rv-15
+    role: 审核
+    q: 送审必须附自查表吗？我们流程里一直没这步。
+    type: fact
+    topic: [flow-creative-review-001]
+    note: 必须附，五项逐条勾；无自查表进低优先级队列
+
+  - id: rv-16
+    role: 审核
+    q: 抽奖类素材要准备什么资质材料？
+    type: fact
+    topic: [policy-creative-001]
+    note: 涉及游戏内购、抽奖、返利须有对应资质文件且在有效期内
+
+  - id: rv-17
+    role: 审核
+    q: 素材文案里写「全网第一」能过审吗？
+    type: fact
+    topic: [policy-creative-001]
+    note: 绝对化表述（最好、第一、唯一）禁止
+
+  - id: rv-18
+    role: 审核
+    q: 我把素材主画面换了，为啥又要重新排队审？
+    type: fact
+    topic: [faq-creative-001]
+    note: 换画面/主文案/玩法展示算主体内容修改，算新素材重新排队
+
+  - id: rv-19
+    role: 算法
+    q: 复访率的分子分母到底怎么定义？和次日留存是一回事吗？
+    type: caliber
+    metric: [revisit_rate, retention_1d]
+    topic: [build/caliber.json]
+    note: 口径题，答口径卡（定义、分子分母、窗口），不是取数
+
+  - id: rv-20
+    role: 算法
+    q: 归因窗口到底是 7 天还是 30 天？我上个月问是 7 天，同事今天说是 30 天
+    type: conflict
+    topic: [policy-attribution-001, policy-attribution-002]
+    note: 两版按生效区间并存，2026-12-31 答 7 天、2027-01-01 起答 30 天
+
+  - id: rv-21
+    role: 算法
+    q: 归因窗口从 7 天改成 30 天之后，历史数据要不要重刷？
+    type: conflict
+    topic: [policy-attribution-002, flow-backfill-001]
+    note: 2027 修订版对窗口变更重刷的规定 vs v1.0，按裁决原样并列
+
+  - id: rv-22
+    role: 算法
+    q: 按天去重的人数，我想看近 7 天汇总，直接把 7 个数加起来行吗？
+    type: fact
+    topic: [faq-misread-001, faq-metric-001]
+    note: 去重人数不能跨天加；要用支持该窗口的口径
+
+  - id: rv-23
+    role: 算法
+    q: 含返点和不含返点这两个数，给老板汇报该用哪个？
+    type: caliber
+    topic: [faq-dispute-001, faq-metric-choice-001]
+    note: 不是二选一，看用来做什么：对外汇报用含返点，成本核算用不含
+
+  - id: rv-24
+    role: 算法
+    q: 我要申请一个新指标，怎么写容易过评审？
+    type: multihop
+    topic: [flow-new-metric-001]
+    note: 先写清回答什么业务问题/替代方案差在哪/用在什么场景，再查重对齐口径
+
+  - id: rv-25
+    role: 算法
+    q: 咱们指标库里有「投放质量指数」这个东西吗？
+    type: noanswer
+    topic: []
+    note: 库里无此指标，应拒答并说明本层有哪些资料
+
+  - id: rv-26
+    role: 运营
+    q: 同样的数，为啥同事能查到我查不到？是不是我没权限？
+    type: fact
+    topic: [faq-access-001]
+    note: 越权数据在检索阶段被排除，表现是「查不到」；可走跨域申请
+
+  - id: rv-27
+    role: 运营
+    q: 同一张表，有些字段能看见有些被裁掉了，为啥？
+    type: fact
+    topic: [faq-access-001, policy-data-access-001]
+    note: 按字段分级裁剪，不按表分级；被裁字段不出现在结果与引用
+
+  - id: rv-28
+    role: 运营
+    q: 跨业务域申请数据权限，申请单里要写哪些内容？
+    type: multihop
+    topic: [flow-access-request-001]
+    note: 五项（业务域/用途/期限/频次/不给会怎样）+ 审批链（域 Owner + 治理组，受限再加主体责任人）
+
+  - id: rv-29
+    role: 运营
+    q: 我想看带主体标识的受限级字段，要走什么流程？
+    type: multihop
+    topic: [policy-data-access-001, flow-access-request-001]
+    note: 受限级需主体责任人审批；跨主体查看走申请
+
+  - id: rv-30
+    role: 运营
+    q: 报表一直转圈打不开，是挂了还是我的问题？
+    type: fact
+    topic: [faq-report-001]
+    note: 先换浏览器/清缓存，再看是否固定维护时段；非维护时段持续不可用报故障

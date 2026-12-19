@@ -20,8 +20,8 @@ uv run python eval/test_refuse.py       # 应 21/21（单元 14 + 退化 2 + 管
 uv run python eval/test_clarify.py      # 应 181/181（判定表 28 + 质量护栏 15 + 题库护栏 92 + 单选项 4 + 选项可点 39 + 管道 3）
 uv sync --extra service --group dev      # 阶段 7 的两个 web 依赖，只在跑服务/服务自测时需要
 uv run python eval/test_service.py       # 应 58/58（HTTP 形状 / SSE 顺序含 route 首事件 / 按钮可按 / 回放开关 / 观测隔离 / 缺件 503 / 语义层明细）
-uv run python eval/gate.py --offline     # 29 套离线自测（约 70 s）应 PASS（含知识库阶段 4–8 与两条路径融合）
-uv run python eval/kb_gate.py --offline  # 知识库专用离线卡（9 套断言）；完整模型评测去掉 --offline → build/kb_gate_card.md
+uv run python eval/gate.py --offline     # 30 套离线自测（约 85 s）应 PASS（含知识库阶段 4–8 与两条路径融合）
+uv run python eval/kb_gate.py --offline  # 知识库专用离线卡（10 套断言）；完整模型评测去掉 --offline → build/kb_gate_card.md
 uv run python eval/gate.py               # 全套门禁：再加 L1 检索 + 41×3 合成 + 62×3 真实，出 build/gate_card.md
 uv run python eval/test_validator.py    # 应 72/72（33 good + 39 bad）+ gold 33/33 + R19 5/5
 uv run python scripts/check_models.py    # 应 PASS
@@ -304,15 +304,71 @@ vs `eval/bad_sql.yaml`（50 条 + gold 33/33 回归，只测 `validate.py` 规�
 
 **2026-12-16 续二留档（阶段 4）**：阶段 4 的执行覆盖仍只有 A1；B/C 任务 tests.yaml 已产但数据用例待阶段 3 扩展。
 
-**2026-12-18 项目二 知识库路径 · 阶段 4–8 一次性收尾 + 与受控取数彻底融合（除作品化录屏，未提交）。**
+**2026-12-18 项目二 知识库路径 · 阶段 4–8 一次性收尾 + 与受控取数彻底融合（除作品化录屏；首批已提交 `dac01c7`，续一改动未提交）。**
 - **阶段 4 冲突裁决**：`config/kb_arbitration.yaml`（权威度四级 + 3 topics：版本 / 同级张力 / 跨层）+ `kb/arbitrate.py`；生成前确定性裁决，`{arbitration}` 注入 `kb_answer.md`，同级冲突两说并列；`test_kb_arbitrate` 9/9。
 - **阶段 5 权限/审计**：`config/roles.yaml`（5 角色→acl，默认投放）+ `kb/access.py`；未知角色 400；检索侧裁剪、`/api/kb/doc` 复查（403/404/400）；审计 JSONL 只落元数据不落正文；`test_kb_acl` 13/13。
 - **阶段 6 增量索引**：`kb/vectors.py`（块文本 sha256 向量缓存）+ `scripts/build_kb.py`（doc 级只重切变更 / `--full/--no-vectors/--rollback/--check`；快照 `kb_history/corpus_vN.json`、`kb_changelog.jsonl`）；v1 快照 + 179 块向量；`test_kb_incr` 22/22。
-- **阶段 7 评测**：题库 105（fact 53 / multihop 17 / noanswer 15 / caliber 15 / conflict 5；105/105 synthetic 必须披露）；检索 hybrid **0.9533 / 0.9133**；生成 90 题 **cite_hit 0.9867 / fake 0.0 / refuse_ok 0.9889**（答 74 拒 16）；忠实度裁判 `kb/judge.py` + `eval/kb_judge.py`（异族两裁 deepseek-v4-pro + glm-5.3 × 换序双判；glm 只收 thinking=true 且推理计入 max_tokens，8000/16000 仍会截断，**32768 才全可解析**），`test_kb_judge` 32/32；门禁 `config/kb_gates.yaml` + `eval/kb_gate.py`（`--offline` 9 套 / `--reuse`）实跑 **FAIL（3 项）+ 1 未核验**：忠实率 **0.7703**（<0.90）、翻转率 **0.0541**（>0.05）、两裁 kappa **0.0**（n=66，主裁 0 条 False → 方差 0 → kappa 恒 0；副裁 glm 判 False 9 条：回答「注意」段补了证据外推断——全称推广/自行调和/出处错配/与原文矛盾，conflict 类忠实率仅 1/5）；人工抽检 kappa 未核验（模板 `build/kb_judge_human.yaml`，0 条标注）。**未改阈值、未换裁判**。
-- **阶段 8 融合**：`service/app.py` `ask_routed()` 统一 `/api/ask` 与 `/api/ask/stream`（四值统一带 route/role/acl_domains；SSE 首事件 `route`）；新增 `/api/roles`；`/api/kb/ask`、`/api/kb/doc` 同角色鉴权+审计；`index.html` 角色切换条 + 程序裁决块 + 引用带 role；`test_kb_fusion` 8/8、`test_kb_ui` 21/21、`test_service` 58/58。
-- **门禁**：`eval/gate.py --offline` **PASS · 68 s · 29 套全绿**（新增 6 套）；`semantic/loader.py` 23 表 / 195 字段 / 32 指标全绿（HANDOFF §3.5 红灯已解除）。
-- **文档**：新建 `docs/stage-kb-4-8.md`；已同步 `eval/README.md`、`docs/stage-log.md`、`README.md`。
-- **缺口/下一步**：① T3 忠实度未过 → 改生成提示词压掉「注意」段证据外推断（要重跑 generate + judge，需拍板）；② 主裁 deepseek 恒 True → 换主裁或引入人工标注校准（需拍板）；③ 真实原话 0 条（需业务方 ≥10 条）；④ 人工抽检 kappa 未标注（0 条）；⑤ 阈值为首版未业务确认；⑥ 作品化录屏按用户要求未做。
+- **阶段 7 评测（续一最新）**：题库 115（fact 60 / multihop 17 / noanswer 15 / caliber 16 / conflict 7；`synthetic 105 + real 10`，real 是业务方从 30 条候选原话里选定 rv-02/03/09/19/20/21/22/23/26/27，`eval/kb_real_voice_candidates.yaml` 留其余 20）；synthetic 91.3% 仍强制披露不得宣称准确率。检索 hybrid **0.9583 / 0.9137**（bm25 0.9048 / 0.8387）；生成 99 题 **cite_hit 0.9762 / fake 0.0 / refuse_ok 0.9798**（答 82 拒 17；两条有答原话 top1 余弦 0.5609/0.5776 < 阈值 0.58 被拒，未改阈值）。提示词 `kb_answer.md` 已收紧（「注意」段只许复述原文并带 `[n]`、禁全称推广/自行综合/推断）。**裁判改百炼官方**：主裁 `deepseek-v4.1-flash` + 副裁 `ZHIPU/GLM-5.3-Flash`（即 GLM-5.3-Flash，裸 id `glm-5.3-flash` 返回 access_denied，开通产品后带厂商前缀 id 可用；WorkBuddy `models.json` 都是用户自定义外部清单，内置模型无脚本可用 API）。复评 **忠实率 0.7927（65/82）/ 翻转率 0.0976（16/164；两裁各 8）/ 两裁 kappa 0.0（n=68；主裁 82 判定 0 False → 方差 0 → kappa 恒 0；副裁判 False 5）/ 解析不清 0 / 调用异常 0**；按类型 fact 0.845 / multihop 0.706 / conflict 0.571。副裁 False 5 条仍是证据外推断；大量翻转来自「当前日期/现行 v1/v2 未生效/程序裁决」类句子——生成时由系统提示词给了 today + 程序裁决块，裁判证据里没有。`config/kb_gates.yaml` + `eval/kb_gate.py --reuse` 实跑（10:29）**FAIL（3 项）+ 1 未核验**（忠实率/翻转率/kappa 未过；人工抽检 0 条标注）。**未改阈值、未换裁判**。
+- **阶段 7 裁判（2026-12-18 12:2x，用户拍板换主裁）**：主裁换商汤 `sensenova-6.8-flash-lite`（`token.sensenova.cn`）、副裁回百炼 `ZHIPU/GLM-5.3-Flash`（`config/models.yaml` `roles.judging`，两端点各用各的密钥；`scripts/check_models.py` PASS）；`kb/judge.build_messages` 新增 `context` 参数，注入生成时的 `今天` + `arbitrate().format_text`，两序共用、不参与换序（修「裁判看不到 today → 把按日期判出的现行/未生效误判成证据外推断」）。复评 **忠实率 0.7927（65/82）/ 翻转率 0.0732（12/164；主裁 9 副裁 3）/ 两裁 kappa 0.5714（n=72）/ 解析不清 0 / 异常 0**——kappa 从 0.0 修好、翻转降 25%，忠实率持平；`kb_gate.py --reuse` 仍 **FAIL(3)**（0.7927<0.90、0.0732>0.05、0.5714<0.60）。归因：**7 条真判不忠实 + 12 条换序翻面**，失分集中在生成侧四类表述（一致性断言 / 层级断言 / 限定词省略 / 时间·阶段锚点错位），**继续换裁判过不了线**。`eval/test_kb_judge.py` **35/35 PASS**。
+- **阶段 7 裁判输入修完两处缺陷（2026-12-18 13:0x–14:0x）**：① `kb_judge._evidence_for()` 漏 `doc_id` → `arbitrate()` 认不出文档、`format_text` 恒空，**82 条 context 只有一行日期，程序裁决块从没进过裁判输入**（生成侧有，故裁判把「按裁决判的现行/未生效」当证据外推断）；② 补上 `doc_id` 后 `SYSTEM_PROMPT` 仍只说「被证据原文支持」，主裁照样判「程序裁决不在证据原文中 → 不被支持」→ 改为「证据原文 + 运行环境与程序裁决块，**效力相同**」，并保留「裁决块只覆盖版本时效，具体规则须出自证据原文」。**三轮实测**：0.7805/0.0610/0.3232（补 doc_id）→ **0.8293（68/82）/ 0.0610（10/164）/ kappa 0.4892（n=71）/ 异常 2**（再修提示词）；`kb_gate.py --reuse`（14:02）仍 **FAIL(3)**。剩 14 条不忠实 = **2 条真判**（T-7/T-1 时间锚点错位、引用归属错到另一份文档）+ 9 条换序翻面 + **2 条商汤 `EmptyContent` 调用失败被计入不忠实**（推理吃满 32768；剔除后 68/80=0.85）。**新认知**：副裁 78/82 True、主裁 69/82 True，`pe` 被抬到 0.9+，**kappa 0.60 对偏斜分布不适用**（可选并列报 Gwet's AC1，未擅自改门禁指标）。`eval/test_kb_judge.py` **46/46 PASS**。旧 JSON 备份 `build/archive/kb_judge.20261218T1326.json`。
+- **人工抽检表重做（同日）**：`_write_human_template` 从「等距抽样 + 回答截 200 字」改为**分层抽样（题型 × AI 判定，每型至少 1 条不忠实，否则 kappa 退化）+ 全文回答按句编号 + 证据父块原文/版本元数据 + 生成时上下文 + `[n]` 引用对照**；另出 `build/kb_judge_human.md` 标注表（**不放 AI 结论**，避免锚定）。新 CLI：`--human-only`（不调模型重出表，按题号保留人工标注、不归档）、`--human-n`、`--resample-human`、`--refresh-ai`（只刷 AI 标签不动人工标注）。旧表归档 `build/archive/kb_judge_human.20261218T130935.yaml`。
+- **T3 过线（2026-12-18 15:16，用户拍板两条）**：① `config/prompts/kb_answer.md` 加第 7 条四条硬约束（一致性断言/层级断言/限定词/时间·阶段锚点）；② 度量口径改为「API 调用失败按未定论剔除分母」——`summarize_judgments` 新增 `n_scored`/`n_failed`/`faithful_rate_all`，但**有裁判明确判不忠实照算**（哪怕另一裁失败），并修掉「一裁失败把 flipped 伪造成换序翻面」（原 10 次翻转里 2 次是假象）；新增 `--resummarize`（改口径不重判）。重生成 99 题 + 重判 82 条后：**忠实率 0.9024（74/82）/ 翻转率 0.0366（6/164）/ 两裁 kappa 0.6607（n=76）/ 调用失败 0**，`kb_gate.py --reuse` **PASS（1 项未核验）**；生成侧未退化（cite_hit 0.9762 / fake 0 / refuse_ok 0.9798，答 82 拒 17，答案平均 414→411 字）。逐条对比：63 保持、**11 条由不忠实转忠实**、5 条转差、3 条仍差；5 条转差里 4 条是「把某条款套到另一场景」（适用范围扩张），未加第 8 条约束（会再花一轮且有回退风险）。`eval/test_kb_judge.py` **50/50 PASS**；旧结果备份 `build/archive/{kb_generate,kb_judge}.20261218T1435.json`。
+- **T3 复评（2026-12-18 16:05，第三处裁判输入缺陷）**：交付人工抽检表时发现 `answer.verify()` 只返回「被引用到的块」、**把原始编号 `n` 丢了**，评测侧 `enumerate(cites, 1)` 重编 → 回答里跳号的 `[4]` 对上不存在的 `[E4]`（**41/82 条跳号**）：人工表的证据挂错序号、裁判可能判「引用了不存在的证据」。修：`_cite_ns()` 按回答 `[n]` 升序还原原始编号；`_evidence_for`/`_cite_idx_map` 用原始编号（同一父块被两个 n 命中合并成一条证据但保留 `n=[3,4]`）；`judge.build_messages` 按原始编号打标；`SYSTEM_PROMPT` 补「跳号正常、没带序号不判不被支持」；`is_scored()` 从 `summarize_judgments` 提到模块级，**抽样与汇总共用**「调用失败不算不忠实」口径（原先把一条 `TimeoutError` 当负例抽进人工校准样本），不忠实层优先抽「两裁都说 False」、翻转条目排后。重判 82 条（26 分钟）：**忠实率 0.9506（77/81，调用失败 1 条剔除）/ 翻转率 0.0247（4/162）/ 两裁 kappa 1.0（n=77）**，从严口径 0.939；`kb_gate.py --reuse`（16:05）**PASS（1 项未核验）**，`eval/gate.py --offline` **PASS · 100 s · 29 套**，`eval/test_kb_judge.py` **61/61 PASS**。**两裁在 77 条上零分歧**（旧 kappa 0.6607 的分歧全部来自编号错位）；4 条不忠实**全是换序翻面**，已无「两裁都判 False」的样本。诚实标注：kappa 1.0 在 4/81 为负例的偏斜分布下不说明裁判可靠；0.9024 → 0.9506 里编号修复与采样波动的贡献**分不开**（同一批答案、同一对裁判，只有输入变了）。
+- **2026-12-19 09:36 人工抽检 8/8 标完 + 分流修复 + 前端 md 渲染**（三件事一起落，全部离线可复现）：
+  ① **人工抽检**：业务方把剩下 6 条也判**忠实**（AI 6/8 忠实，h03/h08 是翻转被判不忠实）→ **8/8 全忠实**。
+  `--score-human`：一致率 **0.75** / AC1 **0.68** / **kappa 0.0（退化值）**——人工边际是常量（8/8 全 True）使 `pe` 恰好等于 `po`，
+  这是 Feinstein & Cicchetti (1990) 的「高一致率低 kappa」悖论，**kappa=0 说明指标退化、不说明分歧**。
+  新增 `judge.gwet_ac1()` / `judge.agreement()`，`_score_human` 并列返回，`kb_gate` 的 T3 人工行与披露区同步打印；
+  **判据未动**（仍按 kappa，红），换判据要业务方拍板。`test_kb_judge.py` **61 → 66/66 PASS**。
+  ② **分流修复**（业务方 5 条页面实问只判对 2 条）：`_CALIBER_PRED` 移出「归因窗口」（话题名不是谓词，改入 `_DOC_OBJ`）；
+  `_STRONG_CALIBER` 的裸词「同一个」收紧成「同一个口径」；新增 `_SOFT_CALIBER`（为什么/原因/口径/怎么处理/区别族）
+  **只在点名了具体指标时才挡 doc**；新增 `_DOC_RE` 6 条句式正则（可见性 / 明细粒度 / 归期归属 / 判定基准 / 口径冻结 / 决策解释）+
+  `_DOC_RULE_CHANGE`（变更冻结规则优先于口径谓词）；层 4 长句兜底从 sql 改 **doc**（既有 148 题落到该分支 0 条）；
+  `_drop_doc(q, names)` 增加「要拆开/排榜 + 点名度量 → 不是 doc」挡抢单。**新立指标**：`kb_queries.yaml` 每题补 `expect`
+  （doc 78 / caliber 22 / **any 15**——语料外题规则看不见库里有没有，不参与评分）；`test_router_doc.py` 6 组断言
+  （KB 准确率 ≥0.85 / 业务方 5 条人工金标全 doc / 长句兜底走 doc）。用 HEAD 版本跑同一批标签：**0.630 → 1.000**，
+  人工金标 **2/5 → 5/5**，既有 148 题 doc 抢单 **0 条**，独立检验批 **0.800 未变**（5 条老错一条没修）。1.000 属**自证**（规则照着标签改）。
+  ③ **前端 md 渲染**：`citeText()` 加白名单渲染（`###`→`.mdh`、`- `→`<ul><li>`、`1. `→`<ol>`、`**x**`→`<b>`、`` `x` ``→`<code>`，
+  空行→`.mdgap`），**只认这几种、其余按转义纯文本**，不引 marked；`[n]` 上标在 md 之后做（否则列表项里的引用被加粗吃掉）；
+  caliber 出口一并换用。`test_kb_ui.py` **21 → 27/27 PASS**。线上 5 条实问：`route=doc`、有引用、`- ` 已成列表。
+  ④ **引用侧栏漏改（同日二次反馈「结果溯源点开还是 md」）**：`openCite()` 仍是 `esc + <br>`，点开 `[n]` 看到 `###` 原文。
+  改用**同一个** `citeText()` + `opts.noSup`（原文里的 `[n]` 是文档自己的编号，不能变成指回别的文档的可点上标），
+  CSS 的 md 选择器从 `.kbtext` 扩成 `.kbtext, .citetext` 并列（只改 JS 不扩样式，标签出来但没缩进）。
+  ⑤ **上标去噪：先算错，再算对**。第一版说「上标均值 9.3、来源只有 2.5 个 → 74% 重复」，据此做了**按行**去重。两处都错：
+  923 个上标里真正的**句内**重复只有 27 个（**2.9%**），其余 97% 是「同一份文档支撑多个不同句子」= 逐句归因的定义，不是冗余。
+  现在只做**句内**收敛（同编号留首次 + 组内升序 `[2][1]`→`1 2`），**跨句一律保留**；实测量 9.3 → 9.1（降 3%）。
+  ⑥ **作用域踩坑（同日三次反馈「某些句子没标来源」）**：第一版按「行」去重，把「结论」里**第二句的整组出处删掉了**。
+  改为遇 `。！？；` 重置，并把「跨句各自保留出处」立成回归断言，`test_kb_ui.py` **34 → 35/35**。
+  教训：**任何「去噪」只要会减少展示出来的出处，就必须先问「这一句还看得出出处吗」**——我上一轮自己点过这个风险，仍误判成可接受。
+  **密度降不下去，除非不要求逐句归因**：≈每句 1.7 个标记。要更清爽只有两条路且都要重跑 generate+judge——
+  放宽提示词到「每个要点带 `[n]`」（改 `cite_hit`/忠实度的逐句口径）、或让答案更短。两条都留业务方拍板，本轮没动提示词。
+  **2026-12-19 业务方拍板：不缩短答案、不放宽提示词**——接受「逐句归因」带来的上标密度，提示词与生成预算均不动。
+- **阶段 8 融合**：`service/app.py` `ask_routed()` 统一 `/api/ask` 与 `/api/ask/stream`（四值统一带 route/role/acl_domains；SSE 首事件 `route`）；新增 `/api/roles`；`/api/kb/ask`、`/api/kb/doc` 同角色鉴权+审计；`index.html` 角色切换条 + 程序裁决块 + 引用带 role；`test_kb_fusion` 8/8、`test_kb_ui` 35/35、`test_service` 58/58。
+- **门禁**：`eval/gate.py --offline` **PASS · 87 s · 30 套**（2026-12-19 复跑）；`semantic/loader.py` 23 表 / 195 字段 / 32 指标全绿（HANDOFF §3.5 红灯已解除）。
+- **文档**：`docs/stage-kb-4-8.md`、`eval/README.md`、`docs/stage-log.md`、`README.md` 已同步续一数字。
+- **缺口/下一步**：① T3 已过线（0.9506/0.0247/kappa 1.0），但仍有 **4 条不忠实、全是换序翻面**，且已无「两裁都判 False」样本——要继续压要加第 8 条约束治「适用范围扩张」（还剩 1 条：受限级字段申请套用跨域申请的 30 天期限），需重跑 generate+judge 且有回退风险；② **kappa 1.0 在「4/81 为负例」的偏斜分布下不说明裁判可靠**，是否并列报 Gwet's AC1 需业务方拍板，不擅自换指标；③ 真实原话 10 条但仅占 8.7%，仍 >40% synthetic；④ **人工抽检 8/8 已标完，但 kappa 退化成 0**（2026-12-19）：8 条全判**忠实**，AI 6/8 忠实（h03/h08 翻转判不忠实 → 假阴性）。
+一致率 0.75 / AC1 0.68 / **kappa 0.0 是退化值**（人工边际为常量，`pe=po`）。
+**2026-12-19 业务方拍板：T3 人工项改「报告制」不判红**（`config/kb_gates.yaml` 的 `human_kappa_mode: report`，
+结果卡第四列 📋、判据列写「·报告不判」、实测列写「报告 0.0000 · AC1 0.68 · 一致率 0.75（退化值，不可读）」）。
+理由：三种退化（人工全判同一值 → kappa 必为 0/±1；双方全判 True 或全判 False → kappa=AC1=一致率=1.0）
+**都来自边际分布、不来自样本量**，加样本解决不了，这一项在结构上判不出东西。`gate` 分支保留在代码里，改回配置即恢复。
+防「改成永远不红」：新增 `eval/test_kb_gate.py` **17/17**，既断言 report 模式不计红、也断言 **gate 模式照样判红**；
+两处门禁套件同步（`kb_gate --offline` 9→**10** 套、`eval/gate.py --offline` 29→**30** 套）。
+**边界**：报告制 ≠ 人工校准通过；门禁 PASS 里不含任何人工判据的功劳。
+另：8 条是**按 AI 结论分层**抽的，人工忠实率不能当总体忠实率。
+→ 已按业务方要求**另抽 15 条随机样本**（2026-12-19，`--random-human 15 --seed 20261219`）：
+`build/kb_judge_human_random.yaml` + `.md`（编号 `r01…`，比例 18.5%）。
+抽样实现与分层表**并存不合并**（目的相反）：随机表可外推总体率 + `judge.wilson_ci()` 区间，分层表算一致性。
+**业务方 2026-12-19 已判完，15/15 全忠实** → 人工忠实率 **1.0**、Wilson 95% 区间 **[0.796, 1.000]**（不忠实率上界 **20.4%**）。
+结果写在 `kb_judge.json` 的 `human_random`（**不覆盖**门禁读的 `human`），卡内披露区已显示该行。
+**三句话记住这组数字**：① 只能说「忠实率 ≥ 0.80」，要说「≥ 0.95」需约 **73 条**全忠实样本（Wilson 下界才到 0.950）；
+② `kappa/AC1/一致率` 都是 1.0 但**双边退化、无区分度**（人工与 AI 都全判 True，没有反例可分），**不能当「人工校准通过」**；
+③ 该 15 条 0 个负例（池子 77/81 忠实，抽不到负例概率约 43%，正常）→ 只能估比例、不能校准一致性。
+`judge` 侧把两种退化方向收进 `degen_note()`（单边 `kappa=0` / 双边 `1.0` 无区分度），`test_kb_judge.py` **77 → 82/82**；
+⑤ 阈值为首版未业务确认（0.58 对口语原话偏严：2 条被拒）；⑥ 作品化录屏按用户要求未做；
+⑦ **分流 1.000 是自证**（`kb_queries.yaml` 的 `expect` 是模型自标，规则照着标签改），唯一人工金标是 5 条页面实问（5/5）；
+独立检验批 25 条仍 **0.800**，5 条老错未修（`7日LTV和30日LTV能加一起吗`→sql、`这个数能信吗`→clarify、`昨天的曝光掉了`→sql、
+`分成阶梯是怎么切的`→clarify、`指标口径表在哪`→clarify），要动它们得先定「口径 vs 反问」的边界。
 
 ## 3. 已锁定纪律（不回退）
 
@@ -513,9 +569,8 @@ tables.yaml / schema_hive 四处都没补）。讽刺的是检测它的正是那
 
 | 文档 | 用途 |
 |---|---|
-| [项目二 自助取数 执行计划](https://xcnpn1e74awe.feishu.cn/docx/CpcVd5t9ZonwiOxKnGxcBr97nPd) | 9 阶段详解、里程碑、待确认项（2026-12-15 由《项目一 自助取数 Agent 执行计划 v2》改名，内容未变） |
+| [项目二 自助取数与知识库问答 执行计划](https://xcnpn1e74awe.feishu.cn/docx/CpcVd5t9ZonwiOxKnGxcBr97nPd) | 项目二唯一执行计划（2026-12-18 由《项目二 自助取数 Agent 执行计划》改名，原《项目二 游戏广告业务问答知识库 执行计划》并入后删除独立文档；2026-12-18 按「地基 + 两条链路」重排：六 = 通用地基 阶段 0–2、七 = 自助取数 阶段 3–8、八 = 知识库问答 阶段 1–7、九 = 两条路径融合与服务化 + 复用账本）：里程碑、待确认项、风险与下一步（kb_gate FAIL 3 项如实记） |
 | [项目一 数据研发全链路多 Agent 执行计划](https://xcnpn1e74awe.feishu.cn/docx/AYZgdDysToNoRYxkD0ocVYTGnjb) | 项目一：五角色 + harness 六要件、20 条任务集、阶段 0–8（**阶段 0–8.14 已收口 2026-12-17**，仓内 `src/adquest/devagent/`；阶段 8 跑批 20 条 ×3（2026-12-16 22:19 重跑 `--prod-db` 快照，PASS 0 项未自动核验）：多 Agent 一次通过 1.0000（60/60）、一致率 1.0000、平均干预 0；单 Agent 真调 qwen4-35b-a3b 一次通过 0.5333（32/60）、一致率 0.9000、差值 +0.4667、成本 ¥0.046968（多轮 0.5667/0.5167/0.5333 有抽样波动）；升级率 0.0000（调用台账）/ 口径快照 7/7 通过（本地测试快照，非真实生产库）；结果卡 `build/devagent_gate_card.md`，本地演示服务 `python -m adquest.devagent.webapp`（1.4.5：审批① HiveSQL DDL 预览（分区+COMMENT）/ 侧栏竖向工作流（无引擎卡）/ ③ 加工口径（LOAD SQL）/ ④⑤ 明细表 / 交付即发布上线 `adadm.<target>`（再提同需求优先推荐已有表 + 查询 SQL）/ 审批处无确认人与终审人输入 + **阶段 8.10：③④⑤ 每步跑完先人工确认（③ 可手工改 DDL / LOAD SQL，改动过静态校验）/ 返回上一步 / 命中已有需求推荐卡主按钮复制 SQL（新建入口折叠）/ 用语「规格」→「DDL」** + **阶段 8.11：审批① 核心交互改为可编辑 HiveSQL DDL（改 DDL 自动 `ddl-sync` 反向同步 JSON，JSON 默认折叠；有 build 同步列改名/删列引用，A1 自动派生列只读）/ 确认框内嵌 Tester 报告与 Reviewer 裁决 / 命中已有需求两条新建路径说明（复用模板 vs LLM 全新起草）+ 点击进度反馈 / 侧栏 332px SVG 动态流程图（审批② 打回回环、渐变脉冲、进度条图例）/ 工作区切换移到顶栏右上角** + **阶段 8.12：推荐卡主操作区直接露出「按新需求起草新 DDL（LLM）」按钮（命中已有任务优先按模板创建）/ 授权受限列静态校验白名单修复 + 新需求预演加静态校验 / 执行确认后恢复滚动位置** + **阶段 8.13：推荐卡主操作区只留复制 SQL、LLM 起草按钮收进折叠（旧两张说明卡与复用任务模板按钮移除）/ 执行确认后滚回执行链路顶部 `scrollToExecHead`**；浅色玻璃拟态界面 + 默认「交互工作台」页签，提交身份固定数据研发工程师（无角色选择入口，全流程权限），输入需求逐环执行 + 三处人工审批 + 审批① 自然语言重起草（口语/把字句/删除验收）+ 目标表/源表 DDL 预览（随 JSON 编辑实时刷新）+ **阶段 8.7：相似度 >90% 且目标表已上线优先推荐已有表并直接给只读实测过的查询 SQL / 未命中按新需求 LLM 起草（生成档 + 校验器预演 + 审批冻结）** + **阶段 8.8 侧栏竖向工作流进度 + 阶段 8.9 审批/结果透明化（HiveSQL DDL 预览、③ 加工口径、④⑤ 明细表、去确认人/终审人输入）与终审放行即发布上线 `adadm.<target>`** + 归档·取消归档·删除 + Enter 提交/错误 toast，自测 `eval/test_devagent_console.py` 97/97、`eval/test_devagent_new_demand.py` 57/57）；门禁边界两项 2026-12-16 已自动化（升级率走 LLM 调用台账、真实库口径走 `caliber.py --prod-db`，自测 `eval/test_devagent_gate_auto.py` 15/15；无调用/未接入仍标未自动核验）；单表任务 14/14 已覆盖（0 manual 判据）；14 份 spec 人工审核已拍板并重冻；harness 加固 stage7 41/41；A 类执行覆盖 bc 94/94；stage8 自测 55/55；阶段 8.14：交付表上线自动登记语义库（`semantic_register`，发布后补 CSV/schema/tables/hive 并跑 loader+check_naming，不过回滚；`test_semantic_register.py` 9/9）+ Developer 默认 LLM 生成（`ADQUEST_DEV_MODE=llm`，生成档 qwen4-35b-a3b，校验+沙箱错误回喂 ≤2 轮，测试注入 deterministic；stage3 40/40）+ 「最近 N 天」按源表真实分区 + new_demand 原文强制覆盖 `refresh_range`；离线门禁 21 套 PASS 91 s，全量 `eval/devagent_gate.py` 未重跑，1.0000/0.5333 仍是 2026-12-16 确定性口径） |
-| [项目二 游戏广告业务问答知识库 执行计划](https://xcnpn1e74awe.feishu.cn/docx/JQ9HdiTQKoiYdfxbyyGcwhHtn3C) | 项目二另一条路径（RAG 知识库），未开工 |
 | [模型选型 四角色](https://xcnpn1e74awe.feishu.cn/docx/PGxsdT7D8o432yxInaWcxdfvn3f) | 四角色判据、价格、门禁 |
 | [地基材料 v3](https://xcnpn1e74awe.feishu.cn/docx/L9fad0NiBoEbgGxpD0Sc7ZJsnHf) | 22 表设计、30 指标、五类题样例 |
 | [阶段 7 报告](docs/stage7-service.md) | 服务化：端点/SSE/页面/Docker，联调暴露的七个缺陷 |

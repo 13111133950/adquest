@@ -470,9 +470,9 @@ def main() -> int:
 
         # ---------- 7. rubric：异族 + 换序双判 ----------
         judges = rubric.load_judges()
-        chk("rubric 裁判两名且异族（config/models.yaml judging: deepseek + glm）",
+        chk("rubric 裁判两名且异族（config/models.yaml judging: glm-5.3 + sensenova-6.8-flash-lite）",
             len(judges) == 2 and len({j["family"] for j in judges}) == 2
-            and {j["model"] for j in judges} == {"deepseek-v4-pro", "glm-5.3"},
+            and {j["model"] for j in judges} == {"glm-5.3", "sensenova-6.8-flash-lite"},
             str([(j["model"], j["family"]) for j in judges]))
         m_spec = rubric.build_messages(spec_a1, ddl, load, order="spec_first")[1]["content"]
         m_sql = rubric.build_messages(spec_a1, ddl, load, order="sql_first")[1]["content"]

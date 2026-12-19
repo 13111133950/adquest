@@ -16,7 +16,10 @@
 
 ## 哪些只报不自动判
 
-  · 人工抽检 kappa：需要真人标注，脚本只生成模板；没标就是「未核验」，不算 PASS。
+  · 人工抽检 kappa：**报告制**（`human_kappa_mode: report`）。它判不出东西——
+    人工全判同一个值时 kappa 必然退化到 0 或 ±1，双方全判 True 时 kappa=AC1=一致率=1.0
+    又没有区分度；退化来自边际分布、不来自样本量，加样本也解决不了。故只报数 + 披露原因。
+    结果卡第四列用 📋 区分「报告」与 ✅/❌/⚠️。
   · synthetic 占比 >40%：按计划「不得对外宣称准确率」——这是披露限制，
     不把工程门禁判 FAIL，但会在结果卡顶部单独写出来。
 
@@ -51,6 +54,8 @@ KB_OFFLINE = [
     ("增量索引", "eval/test_kb_incr.py"),
     ("题集质量", "eval/test_kb_queries.py"),
     ("忠实度裁判", "eval/test_kb_judge.py"),
+    # 守「判据本身」：人工项是报告制也要能被反例证伪（gate 模式照样判红）。
+    ("门禁判据(人工项)", "eval/test_kb_gate.py"),
     ("引用上标(前端)", "eval/test_kb_ui.py"),
     ("分流 doc 出口", "eval/test_router_doc.py"),
 ]
@@ -100,7 +105,55 @@ def _thresholds() -> dict:
         "faithful": float(g.get("faithfulness_min", 0.90)),
         "synthetic_max": float((kg.get("disclosure") or {}).get(
             "synthetic_share_max_external", 0.40)),
+        # 人工 kappa 的最小样本量：低于此数**不判**，只记录。n=2 时 pe 由 0/1 极值构成，
+        # kappa 只会是 0 / ±1，没有估计意义（2026-12-19 踩到：标了 2 条 → kappa 0.0
+        # 直接把门禁从 PASS 打成 FAIL，而那 2 条全是「换序翻面」被人工判忠实）。
+        "kappa_min_n": int((kg.get("disclosure") or {}).get("kappa_min_n", 5)),
+        # 人工抽检 kappa 的定位：`report`（默认）= 报数不判红；`gate` = 旧行为（真判 PASS/FAIL）。
+        # 抽成配置而不是写死在代码里，是为了让「这一项为什么不算门禁」可追溯、可回退。
+        "human_mode": str(g.get("human_kappa_mode", "report")),
     }
+
+
+def human_row(h: dict, kappa_min: float, min_n: int,
+              mode: str) -> tuple[str, str, bool]:
+    """T3 人工项 → (判据文本, 实测文本, 是否计入 fails)。
+
+    三态：① 标注数不足 → 「未核验」（不判、不计红）；② 够数 → 「报告」（默认不计红）；
+    ③ `mode=gate` 且够数 → 真判（旧行为，保留以便回退）。
+
+    为什么默认报告制：这一项**在结构上判不出东西**。人工判全同一个值（8/8、15/15 全忠实
+    都出现过）时 `pe` 被拉成等于 `po`，kappa 必然是 0 或 ±1；反过来人工与 AI 都全判 True
+    时 kappa=AC1=一致率=1.0，同样没有区分度。**加样本解决不了**，因为退化来自边际分布、
+    不来自样本量。人工侧能说的话只有「比例 + Wilson 区间」，红绿交给 T3 的机器判据。
+    """
+    n = h.get("n_labeled", 0) or 0
+    k = h.get("kappa")
+    extra = (f" · AC1 {h.get('ac1')} · 一致率 {h.get('agree')}"
+             if h.get("agree") is not None else "")
+    if not isinstance(k, (int, float)):
+        return (f"人工抽检 kappa ≥ {kappa_min}",
+                f"未核验（已标注 {n} 条，模板 build/kb_judge_human.yaml）", False)
+    if n < min_n:
+        return (f"人工抽检 kappa ≥ {kappa_min}",
+                f"未核验（已标注 {n} 条，不足 {min_n} 条不能估计一致性；"
+                f"当前 kappa={k:.2f}{extra} 仅记录）", False)
+    degenerate = (h.get("agree") is not None and k < kappa_min
+                  and (h.get("agree") or 0) >= 0.6)
+    rule = f"人工抽检 kappa ≥ {kappa_min}（n={n}）"
+    if mode == "report":
+        return (rule + "·报告不判",
+                f"报告 {k:.4f}{extra}" + ("（退化值，不可读）" if degenerate else ""), False)
+    return (rule, f"{k:.4f}{extra}", not _cmp(k, ">=", kappa_min))
+
+
+def check_mark(val: str, passed: bool) -> str:
+    """结果卡第四列。`报告` 前缀优先——它既不是通过也不是失败。"""
+    if val.startswith("报告"):
+        return "📋"
+    if passed:
+        return "✅"
+    return "⚠️" if "未核验" in val else "❌"
 
 
 def _query_stats() -> tuple[dict, float]:
@@ -199,30 +252,78 @@ def main() -> int:
         ):
             val = judge_stats.get(key)
             passed = judge_ok and isinstance(val, (int, float)) and _cmp(val, op, gate)
-            checks.append(("T3 忠实度", f"{label} {op} {gate}",
+            # 分母必须写在判据里：调用失败按「未定论」剔除（不是不忠实），不能让人以为分母是全部条目
+            extra = ""
+            if key == "faithful_rate" and judge_stats.get("n_scored"):
+                extra = (f"（分母 {judge_stats['n_scored']}，"
+                         f"调用失败 {judge_stats.get('n_failed', 0)} 条剔除）")
+            checks.append(("T3 忠实度", f"{label} {op} {gate}{extra}",
                            f"{val:.4f}" if isinstance(val, (int, float)) else "未跑", passed))
             fails += 0 if passed else 1
 
-        # 人工抽检 kappa：没有真人标注就是未核验（不算 PASS 也不算自动 FAIL）
+        # 人工抽检 kappa（2026-12-19 业务方拍板）：**报告制，不参与 PASS/FAIL**。
+        # 判据文本、实测文本、是否计入 fails 三样都由 human_row() 决定（纯函数，可单测）；
+        # 这里只负责把「为什么不算门禁」写进披露区，别让读者以为是把红的擦掉了。
         hk = human.get("kappa")
         hn = human.get("n_labeled", 0) or 0
-        if isinstance(hk, (int, float)):
-            passed = _cmp(hk, ">=", th["kappa"])
-            checks.append(("T3 人工", f"人工抽检 kappa ≥ {th['kappa']}（n={hn}）",
-                           f"{hk:.4f}", passed))
-            fails += 0 if passed else 1
-        else:
-            checks.append(("T3 人工", f"人工抽检 kappa ≥ {th['kappa']}",
-                           f"未核验（已标注 {hn} 条，模板 build/kb_judge_human.yaml）", False))
-            unverified.append("人工抽检 10% 的 kappa（需真人标注，当前 0 条）")
+        min_n = th["kappa_min_n"]
+        h_ac1, h_agr = human.get("ac1"), human.get("agree")
+        degen = (isinstance(hk, (int, float)) and h_agr is not None
+                 and hk < th["kappa"] and h_agr >= 0.6)
+        rule, val, counted = human_row(human, th["kappa"], min_n, th["human_mode"])
+        checks.append(("T3 人工", rule, val, False))
+        fails += 1 if counted else 0
+        if val.startswith("未核验"):
+            unverified.append(
+                f"人工抽检 10% 的 kappa（已标注 {hn}/{min_n} 条）" if hn else
+                f"人工抽检 10% 的 kappa（需真人标注，当前 0 条）")
+        if th["human_mode"] == "report":
+            disclosures.append(
+                "**T3 人工项为报告制，不参与 PASS/FAIL**（2026-12-19 业务方拍板，"
+                "`config/kb_gates.yaml` 的 `human_kappa_mode: report`，改回 `gate` 即恢复旧判法）。"
+                "原因不是放宽：人工判全同一个值（8/8、15/15 全忠实）时 `pe` 被拉成等于 `po`，"
+                "kappa 必然是 0 或 ±1；人工与 AI 都全判 True 时 kappa=AC1=一致率=1.0 又没有区分度。"
+                "**退化来自边际分布、不来自样本量，加样本解决不了**，所以这一项在结构上判不出东西；"
+                "红绿仍由 T3 的机器判据（忠实率 / 翻转率 / 两裁 kappa）负责。")
+        if degen:
+            disclosures.append(
+                f"人工 kappa={hk:.2f} 是**退化值**：逐条一致率 {h_agr:.2f}，一方边际为常量"
+                f"（人工判忠实比例 {human.get('human_rate')}、AI {human.get('ai_rate')}）"
+                f"使 pe 恰好等于 po。此处 kappa 说明指标退化、不说明分歧；并列 AC1={h_ac1}。")
+
+        # 随机样本：另抽的一份，用来估**总体**忠实率——分层表（按 AI 结论抽的）估不了这个。
+        # 门禁不拿它判，只披露进度；未标注的随机样本不构成任何结论。
+        hr = jdoc.get("human_random") or {}
+        rn = hr.get("n_labeled", 0) or 0
+        rpath = BUILD / "kb_judge_human_random.yaml"
+        rdoc = yaml.safe_load(rpath.read_text(encoding="utf-8")) if rpath.exists() else {}
+        rsn = int(rdoc.get("sample_n") or 0)
+        if rsn and rn:
+            ci = hr.get("human_rate_ci95")
+            disclosures.append(
+                f"随机样本 {rn}/{rsn} 条已标注：人工忠实率 {hr.get('human_rate')}"
+                + (f"，Wilson 95% 区间 [{ci[0]:.3f}, {ci[1]:.3f}]" if ci else "")
+                + "。**这一份**可外推到总体；分层表的人工忠实率不可外推。")
+        elif rsn:
+            disclosures.append(
+                f"另抽了 {rsn} 条**随机**样本（build/kb_judge_human_random.yaml，"
+                f"seed={rdoc.get('seed')}）尚未标注：标注后才能给出总体忠实率与置信区间。"
+                f"注意即便 {rsn}/{rsn} 全忠实，95% 区间下界也只有约 0.80，不能说「零错误」")
 
     qstats, syn_share = _query_stats()
     if syn_share > th["synthetic_max"]:
         disclosures.append(
             f"synthetic 占比 {syn_share:.1%}（{qstats['source'].get('synthetic', 0)}/{qstats['n']}）"
             f" > {th['synthetic_max']:.0%}：按计划**不得对外宣称准确率**，只能报「合成题集内部基线」")
-    disclosures.append("人工抽检 kappa 未核验时，不得把「两裁一致 kappa」当成人工抽检结果")
-    disclosures.append("真实业务原话：知识库路径当前 0 条（缺口，需业务方提供 ≥10 条）")
+    disclosures.append("人工抽检结果不得用「两裁一致 kappa」代替：前者是人工 vs AI，"
+                       "后者是两名机器裁判之间的一致性，两个数不构成互证")
+    real_n = qstats["source"].get("real", 0)
+    if real_n:
+        disclosures.append(
+            f"真实业务原话 {real_n} 条（{real_n / qstats['n']:.1%}，业务方从 30 条候选中选定，"
+            f"`source: real`）；样本量小，不足以替代人工抽检")
+    else:
+        disclosures.append("真实业务原话：知识库路径当前 0 条（缺口，需业务方提供 ≥10 条）")
 
     n_unverified = len(unverified)
     verdict = ("PASS" if fails == 0 else f"FAIL（{fails} 项）")
@@ -252,8 +353,7 @@ def main() -> int:
         card += [f"- 题集：{qstats['n']} 条 · 分类 {qstats['types']} · 题源 {qstats['source']}", ""]
     card += ["| 层 | 判据 | 实测 | 结果 |", "|-|-|-|-|"]
     for layer, rule, val, passed in checks:
-        mark = "✅" if passed else ("⚠️" if "未核验" in val else "❌")
-        card.append(f"| {layer} | {rule} | {val} | {mark} |")
+        card.append(f"| {layer} | {rule} | {val} | {check_mark(val, passed)} |")
     card += ["", "## 披露与限制", ""]
     card += [f"- {d}" for d in disclosures]
     if unverified:

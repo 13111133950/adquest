@@ -73,6 +73,16 @@
     font-variant-numeric:tabular-nums}
   .kbtext sup.cite:hover{background:var(--brand);color:#fff}
   .kbtext sup.cite.dead{background:#f2f4f7;color:#98a2b3;cursor:default}
+  /* md 渲染出来的结构（见 citeText）：只覆盖答案里真会出现的三种——列表、小标题、行内代码。
+     `.citetext`（点开引用看的原文）走同一个渲染器，所以选择器必须**并列带上它**：
+     否则答案正文渲染对了、点开原文又退回一堆 `###` 和 `- `（2026-12-19 业务方第二次反馈）。 */
+  .kbtext ul,.kbtext ol,.citetext ul,.citetext ol{margin:6px 0 4px;padding-left:22px}
+  .kbtext li,.citetext li{margin:1px 0}
+  .kbtext .mdh,.citetext .mdh{font-weight:600;margin:10px 0 2px}
+  .kbtext .mdgap,.citetext .mdgap{height:8px}
+  .kbtext b,.citetext b{font-weight:600}
+  .kbtext code,.citetext code{font-family:var(--mono);font-size:12.5px;background:#f4f5f7;
+    padding:1px 4px;border-radius:4px}
   .citelist{margin:6px 0 0;padding-left:20px;font-size:13px;color:var(--muted)}
   .citelist li{margin-bottom:8px}
   .citelist code{font-family:var(--mono);font-size:12px;background:#f9fafb;padding:1px 4px;border-radius:4px}
@@ -434,7 +444,7 @@ function renderAnswer(a){
   if(isCaliber){
     h += `<p class="note">口径出口：读语义层派生的口径卡（不是查文档，也不是写 SQL）${
       a.metric ? ` · 指标 <code>${esc(a.metric)}</code>` : ""}${a.kind ? ` · ${esc(a.kind)}` : ""}</p>`;
-    h += `<div class="kbtext">${esc(a.text || "").replace(/\n/g, "<br>")}</div>`;
+    h += `<div class="kbtext">${citeText(a.text || "", [])}</div>`;
     if(a.reason) h += `<p class="note">${esc(a.reason)}</p>`;
   }
 
@@ -537,26 +547,72 @@ function renderArbitration(a){
   return h;
 }
 
-/* ---------- 知识库答案：把 [n] 变成可点的小上标 ---------- */
+/* ---------- 知识库答案：把 [n] 变成可点的小上标，并把少量 md 语法渲染出来 ---------- */
 /* 为什么不在后端就把 [n] 换成 <sup>：
    后端返回的是**纯文本**（结论/依据/注意三段），复制、导出、喂给别的工具都用得上。
    在渲染时转成可点是纯展示层的事，一旦写进文本里，任何非 HTML 的消费方都得自己剥标签。 */
-function citeText(text, cites){
+/* 为什么自己写 md 而不引 marked / markdown-it（2026-12-19）：
+   答案里实际只出现三种语法（99 条统计：`- ` 列表 71 条、行内 `代码` 1 条、`**粗体**` 0 条），
+   引一个 30KB 的库换来的是一整套「模型输出里的任意 HTML 怎么过滤」的问题。
+   这里**只认白名单语法，其余一律按转义后的纯文本输出**——宁可把 `**x**` 原样显示，
+   也不为了「支持 md」把模型写的标签放进 DOM。
+   `opts.noSup`：点开引用看原文时用（原文里的 `[n]` 是文档自己的编号，不该变成可点上标）。 */
+function citeText(text, cites, opts){
+  const noSup = !!(opts && opts.noSup);
   const byN = {};
   (cites||[]).forEach(c => { byN[c.n] = c; });
-  // 先把整段转义，再对转义后的文本替换 [n]：顺序反了会把 < > 也吃掉，
+  // 先把整段转义，再在转义后的文本上认 md 与 [n]：顺序反了会把 < > 也吃掉，
   // 而模型偶尔会在正文里写「消耗 < 0 的异常」这种比较符。
-  // **每个 `<sup ...>` 必须写在一行内**：模板字符串里的换行会被末尾的
-  // `.replace(/\n/g,"<br>")` 一并替换成 `<br>`，插进 title/cite 属性中间会把标签结构打断
-  // （实测表现：属性里出现 `<br>`，上标渲染成一团乱码）。
-  return esc(text).replace(/\[(\d{1,2})\]/g, (m, n) => {
+  // **每个 `<sup ...>` 必须写在一行内**：属性里掺进换行会把标签结构打断
+  // （实测表现：title 属性里出现 `<br>`，上标渲染成一团乱码）。
+  const sup = (n) => {
     const c = byN[+n];
     // 编号对不上（理论上被引用闸拦了，这里兜底）：不上色、不可点，
     // 但**不能悄悄删掉**——读者需要看到「这里本来有个引用」。
     if(!c) return `<sup class="cite dead" title="编号 ${n} 没有对应原文">${n}</sup>`;
     const tip = esc(c.title) + " · " + esc(c.anchor);
     return `<sup class="cite" data-chunk="${esc(c.chunk_id)}" data-n="${n}" title="${tip}">${n}</sup>`;
-  }).replace(/\n/g, "<br>");
+  };
+  // 去重的作用域是**一句**，不是一行（2026-12-19 改错过一次，业务方当场抓到：
+  // 「结论」那一行有两句，按行去重把第二句的出处整组删掉了，读者看到的就是「这句没来源」）。
+  // 规则：句内同编号只留首次、组内升序；**跨句一律重置**，保证每句都有自己的出处。
+  // 提示词强制「每句结论都带 [n]」，所以逐句保号是底线；只把句内重复与 `[2][1]` 这种乱序清掉。
+  // **只影响展示**：后端纯文本、cite_hit、忠实度判分都不动——那三层要的就是逐句口径。
+  const inline = (s) => {
+    let seen = new Set();
+    return s
+      .replace(/\*\*([^*]+)\*\*/g, "<b>$1</b>")
+      .replace(/`([^`]+)`/g, "<code>$1</code>")
+      .replace(/((?:\[\d{1,2}\])+)|([。！？；!?;])/g, (m, grp, punc) => {
+        if(punc){ seen = new Set(); return punc; }   // 句末标点 → 换句，重置
+        if(noSup) return grp;      // 点开引用的原文里 [n] 是文档自己的字面量，不上标
+        const ns = [...new Set((grp.match(/\d{1,2}/g) || []).map(Number))].sort((a, b) => a - b);
+        const fresh = ns.filter(n => !seen.has(n));
+        ns.forEach(n => seen.add(n));
+        return fresh.map(sup).join("");
+      });
+  };
+  const out = [];
+  let ul = false, ol = false;
+  const closeList = () => {
+    if(ul){ out.push("</ul>"); ul = false; }
+    if(ol){ out.push("</ol>"); ol = false; }
+  };
+  esc(text || "").split("\n").forEach(raw => {
+    const line = raw.replace(/\s+$/, "");
+    const h = line.match(/^\s*#{1,6}\s+(.*)$/);
+    const li = line.match(/^\s*[-*]\s+(.*)$/);
+    const no = line.match(/^\s*\d+[.、]\s+(.*)$/);
+    if(h){ closeList(); out.push(`<div class="mdh">${inline(h[1])}</div>`); return; }
+    if(li){ if(!ul){ closeList(); out.push("<ul>"); ul = true; } out.push(`<li>${inline(li[1])}</li>`); return; }
+    if(no){ if(!ol){ closeList(); out.push("<ol>"); ol = true; } out.push(`<li>${inline(no[1])}</li>`); return; }
+    closeList();
+    // 空行 = 段落间距。**不再用两个 `<br>` 顶一个空行**：那样列表结束后会多出一条空带。
+    if(!line.trim()){ out.push('<div class="mdgap"></div>'); return; }
+    out.push(inline(line) + "<br>");
+  });
+  closeList();
+  return out.join("").replace(/<br>$/, "");
 }
 
 /* ---------- 引文侧栏：点 [n] 拉原文 ---------- */
@@ -602,7 +658,7 @@ function openCite(chunkId, ev){
         panel.innerHTML = `<div class="citehead"><b>${esc(d.title)}</b>
           <button class="ghost" id="citeClose" style="margin-left:auto;padding:3px 10px;font-size:12px">关闭</button></div>
           <p class="note" style="margin-top:0">${esc(d.anchor)}<br>${esc(ver)}</p>
-          <div class="citetext">${esc(d.text).replace(/\n/g, "<br>")}</div>
+          <div class="citetext">${citeText(d.text || "", [], {noSup:true})}</div>
           <p class="note">来源：<code>${esc(d.source_path)}</code></p>`;
       }
       $("#citeClose").onclick = closeCite;

@@ -1,9 +1,12 @@
 # -*- coding: utf-8 -*-
 """生成架构图 SVG（4 张），并可用 Edge 渲染成 2x PNG。
 
+本册是「自助取数 + 知识库问答」两条链路的合并版：四张图都按「一套地基 + 两条链路」画，
+不再只画取数一侧。
+
 设计规范（四张图共用，改一处即全改）：
   画布 1200 宽；标题 24/40 起；正文 13；节点标题 15-19；最小字号 11
-  主色 BLUE，已实现 GREEN，知识库 AMBER，未实现统一灰
+  主色 BLUE，已实现 GREEN，共用地基 AMBER，未实现统一灰
   圆角：层 12 / 节点 10 / 胶囊 13；描边 1px（强调框 2px）
 
 用法：
@@ -89,6 +92,7 @@ def pill(x, y, w, label, kind):
         "done": (GREEN_BG, GREEN_ST, GREEN),
         "part": (BLUE_TINT, "#C9DAF5", BLUE),
         "todo": (GRAY_BG, GRAY_ST, INK3),
+        "both": (AMBER_BG, AMBER_ST, AMBER_D),
     }[kind]
     return R(x, y, w, 26, fill, stroke, rx=13) + T(x + w / 2, y + 13, label, 11, color, anchor="middle")
 
@@ -108,13 +112,13 @@ def wrap(w, h, body):
 
 
 def fig1():
-    e = [header("01", "分层骨架：五层主栈 + 一个横切知识库",
-                "从上到下是一次查询穿过的地方；右侧知识库被四个层共同读取，不是任何一层的私有资产")]
+    e = [header("01", "分层骨架：五层主栈 + 一套共用地基",
+                "两条链路只在智能层分叉；右侧地基被四层共同读取，不是任何一层、任何一条链路的私产")]
     layers = [
-        ("1", "交互层", "该不该答先确认 · 答案卡带口径 · 答不了就拒答", "阶段 5", "todo"),
-        ("2", "智能层", "全链路唯一依赖模型的地方：检索 → 提示词 → 生成", "部分完成", "part"),
-        ("3", "治理层", "白名单 · 方言禁用项 · 时间边界由代码算 · 三档暴露", "阶段 4", "todo"),
-        ("4", "执行层", "sqlglot 方言重写 → DuckDB 真执行 → 结果集比对", "阶段 4", "todo"),
+        ("1", "交互层", "统一入口判路：sql / caliber / clarify / doc 四值 · 答案卡 · 引用块", "两路共用", "both"),
+        ("2", "智能层", "全链路唯一依赖模型的地方：检索 → 提示词 → 生成（两条链路在此分叉）", "两路分叉", "part"),
+        ("3", "治理层", "取数：白名单 · 方言 · 时间边界　问答：权限域 · 版本裁决 · 引用校验", "两路各自一组闸", "todo"),
+        ("4", "执行层", "取数：sqlglot → DuckDB 真执行　问答：检索侧裁剪 + 阈值闸", "sql 真执行", "todo"),
     ]
     top, hgt, gap = 100, 88, 20
     for i, (no, name, desc, st, kind) in enumerate(layers):
@@ -124,11 +128,11 @@ def fig1():
         e.append(T(76, y + 44, no, 15, "#FFFFFF", 600, anchor="middle"))
         e.append(T(104, y + 34, name, 19, INK, 600))
         e.append(T(104, y + 62, desc, 13, INK2))
-        e.append(pill(680, y + 31, 96, st, kind))
+        e.append(pill(660, y + 31, 116, st, kind))
         if i < 3:
             e.append(L(420, y + hgt, 420, y + hgt + gap + 1))
 
-    # 存储层：基座，横贯到知识库下方
+    # 存储层：基座，横贯到地基下方
     sy = top + 4 * (hgt + gap)
     e.append(R(40, sy, 1120, 120, DEEP_BG, DEEP_ST, rx=12))
     e.append(C(76, sy + 56, 15, BLUE_D))
@@ -136,23 +140,23 @@ def fig1():
     e.append(T(104, sy + 38, "存储层", 19, INK, 600))
     e.append(T(104, sy + 64, "只存数据与产物，不含任何判断逻辑", 13, INK2))
     e.append(
-        T(1140, sy + 64, "全部可由脚本重建：gen_data.py → loader.py → build_index.py", 12, INK3, anchor="end")
+        T(1140, sy + 64, "全部可由脚本重建：gen_data.py → loader.py → build_index.py → build_kb.py", 12, INK3, anchor="end")
     )
     cx = 104
-    for label in ("adadm.duckdb", "data/*.csv · 22 表", "build/* · 全部派生品"):
+    for label in ("adadm.duckdb", "data/*.csv · 23 表", "corpus/ · 31 篇", "build/* · 全部派生品"):
         e.append(chip(cx, sy + 82, label))
         cx += len(label) * 7.2 + 32
 
-    # 知识库
+    # 共用地基
     kx, ky, kw, kh = 836, 100, 324, 412
     e.append(R(kx, ky, kw, kh, AMBER_BG, AMBER_ST, rx=14))
-    e.append(T(kx + 24, ky + 34, "知识库", 18, AMBER_D, 600))
-    e.append(T(kx + 24, ky + 58, "每层通用，不是某一层私有", 12, "#9A7433"))
+    e.append(T(kx + 24, ky + 34, "共用地基", 18, AMBER_D, 600))
+    e.append(T(kx + 24, ky + 58, "两条链路读同一份，改一处两边同时变", 12, "#9A7433"))
     kb = [
-        ("语义层", "184 字段 · 30 指标 · 三档暴露"),
-        ("检索索引", "201 单元 · 1024 维向量"),
-        ("评测题库", "111 条 · 基线已建"),
+        ("语义层", "23 表 · 195 字段 · 32 指标"),
+        ("检索底座", "BM25 + bge-m3 + RRF，205 单元"),
         ("模型配置", "四角色 · 升级需人工确认"),
+        ("评测门禁", "gate.py 30 套 + kb_gate.py"),
     ]
     for i, (name, desc) in enumerate(kb):
         y = ky + 76 + i * 80
@@ -160,169 +164,240 @@ def fig1():
         e.append(T(kx + 34, y + 24, name, 15, AMBER_D, 600))
         e.append(T(kx + 34, y + 46, desc, 12, INK2))
 
-    # 虚线对准四个层的中心，表达「每层都读知识库」
+    # 虚线对准四个层的中心，表达「每层都读地基」
     for i in range(4):
         cy = top + i * (hgt + gap) + hgt / 2
-        e.append(P(f"M{806},{cy}L{kx},{cy}", "#DCCBAB", 1, "5 4", head=False))
+        e.append(P(f"M806,{cy}L{kx},{cy}", "#DCCBAB", 1, "5 4", head=False))
 
     # 图例
     ly = 704
-    e.append(C(48, ly, 4, GREEN))
-    e.append(T(60, ly, "已实现", 11, INK3))
+    e.append(C(48, ly, 4, AMBER_D))
+    e.append(T(60, ly, "共用地基", 11, INK3))
     e.append(C(140, ly, 4, BLUE))
-    e.append(T(152, ly, "部分实现", 11, INK3))
+    e.append(T(152, ly, "两路分叉处", 11, INK3))
     e.append(C(232, ly, 4, INK3))
-    e.append(T(244, ly, "未实现", 11, INK3))
+    e.append(T(244, ly, "单路专有", 11, INK3))
     e.append(P(f"M320,{ly}L352,{ly}", "#D9C9A8", 1, "4 4", head=False))
-    e.append(T(362, ly, "知识库被读取", 11, INK3))
+    e.append(T(362, ly, "地基被读取", 11, INK3))
     e.append(L(452, ly, 484, ly))
     e.append(T(494, ly, "调用 / 数据流", 11, INK3))
     return wrap(W, 740, "".join(e))
 
 
 def fig2():
-    e = [header("02", "构建期：四路产物，同源派生",
-                "所有下游只认 build/schema.json，不直接读 yaml——否则「未校验的文本」会被建进索引")]
-    e.append(T(40, 122, "源", 12, INK3, 600))
-    e.append(T(286, 122, "校验", 12, INK3, 600))
-    e.append(T(530, 122, "唯一真相", 12, INK3, 600))
-    e.append(T(790, 122, "派生", 12, INK3, 600))
+    e = [header("02", "构建期：六路产物，同源派生",
+                "下游只认 build/ 下的产物，不直接读 yaml 与 corpus/——否则「未校验的文本」会被建进索引")]
+    e.append(T(40, 116, "源", 12, INK3, 600))
+    e.append(T(286, 116, "校验", 12, INK3, 600))
+    e.append(T(530, 116, "唯一真相", 12, INK3, 600))
+    e.append(T(790, 116, "派生（两条链路各三路）", 12, INK3, 600))
 
     srcs = [
-        ("表与字段定义", "semantic/tables.yaml", "184 字段"),
-        ("指标口径定义", "semantic/metrics.yaml", "30 指标"),
+        ("表与字段定义", "semantic/tables.yaml", "195 字段"),
+        ("指标口径定义", "semantic/metrics.yaml", "32 指标"),
         ("建表语句", "sql/schema.sql", "DDL"),
+        ("业务语料三源", "corpus/{policy,flow,faq}", "31 篇"),
     ]
     for i, (name, path, meta) in enumerate(srcs):
-        y = 150 + i * 90
+        y = 142 + i * 84
         e.append(R(40, y, 210, 72, "#FFFFFF", LINE, rx=10))
         e.append(T(58, y + 26, name, 15, INK, 600))
         e.append(T(232, y + 26, meta, 10.5, INK3, anchor="end"))
         e.append(T(58, y + 50, path, 11, BLUE_D, mono=True))
-        e.append(L(250, y + 36, 286, y + 36))
 
-    e.append(R(286, 171, 200, 210, BLUE_BG, BLUE_ST, rx=12))
-    e.append(T(386, 203, "语义层加载器", 16, INK, 600, anchor="middle"))
-    e.append(T(386, 232, "强一致校验", 12, INK2, anchor="middle"))
-    e.append(T(386, 252, "字段缺失 / 类型不符即报错", 11, INK3, anchor="middle"))
-    e.append(T(386, 300, "semantic/loader.py", 11, BLUE_D, anchor="middle", mono=True))
-    e.append(T(386, 330, "校验通过才产出", 11, GREEN, anchor="middle"))
+    # 三个语义源汇成一条总线进加载器，语料源单独进自检
+    e.append(P("M250,178L268,178M250,262L268,262M250,346L268,346", head=False))
+    e.append(P("M268,178L268,346", head=False))
+    e.append(L(268, 210, 286, 210))
+    e.append(L(250, 430, 286, 398))
 
-    e.append(R(530, 201, 214, 150, "#FFFFFF", BLUE, rx=12, sw=2))
-    e.append(T(637, 233, "运行时唯一真相", 16, BLUE_D, 600, anchor="middle"))
-    e.append(T(637, 262, "build/schema.json", 11, INK, anchor="middle", mono=True))
-    e.append(T(637, 288, "44 KB", 11, INK3, anchor="middle"))
-    e.append(T(637, 312, "四处对齐的锚点", 11, INK3, anchor="middle"))
-    e.append(L(486, 276, 530, 276))
+    # 两个校验器
+    e.append(R(286, 150, 200, 120, BLUE_BG, BLUE_ST, rx=12))
+    e.append(T(386, 180, "语义层加载器", 16, INK, 600, anchor="middle"))
+    e.append(T(386, 206, "强一致校验", 12, INK2, anchor="middle"))
+    e.append(T(386, 228, "字段缺失 / 类型不符即报错", 11, INK3, anchor="middle"))
+    e.append(T(386, 252, "semantic/loader.py", 11, BLUE_D, anchor="middle", mono=True))
+
+    e.append(R(286, 300, 200, 108, AMBER_BG, AMBER_ST, rx=12))
+    e.append(T(386, 328, "语料标签自检", 16, AMBER_D, 600, anchor="middle"))
+    e.append(T(386, 352, "六标签覆盖 · 权威度四级", 12, INK2, anchor="middle"))
+    e.append(T(386, 374, "写错的标签靠记忆查不出来", 11, INK3, anchor="middle"))
+    e.append(T(386, 396, "scripts/check_corpus.py", 11, BLUE_D, anchor="middle", mono=True))
+
+    # 三份唯一真相
+    truths = [
+        ("build/schema.json", "21 可查表 · 182 列", "派生 4 路索引与清单", 150, BLUE),
+        ("build/caliber.json", "32 指标口径 · 零手写", "不派生索引 · 运行时注入", 300, AMBER_D),
+        ("build/corpus.json", "210 块 · 指纹可回查", "派生块向量与快照", 450, AMBER_D),
+    ]
+    for path, meta, note, y, stroke in truths:
+        e.append(R(530, y, 214, 112, "#FFFFFF", stroke, rx=12, sw=2))
+        e.append(T(637, y + 30, path, 12, stroke, 600, anchor="middle", mono=True))
+        e.append(T(637, y + 60, meta, 11, INK2, anchor="middle"))
+        e.append(T(637, y + 84, note, 11, GREEN, anchor="middle"))
+    e.append(L(486, 210, 530, 206))
+    e.append(P("M486,240L504,240L504,356L530,356"))
+    e.append(P("M486,354L514,354L514,470L530,470"))
 
     outs = [
-        ("Hive DDL 派生器", "sql/schema_hive.sql", "gen_hive_ddl.py"),
-        ("检索索引构建器", "build/retrieval_index.json", "201 单元 · 68 KB"),
-        ("向量索引构建器", "build/vectors_*.json", "201 × 1024 · 2.6 MB"),
-        ("可查 / 禁查清单", "build/whitelist.json", "163 可查 · 5 PII"),
+        ("Hive DDL 派生器", "sql/schema_hive.sql", "22 表 · 15 分区", 140),
+        ("语义检索索引", "build/retrieval_index.json", "205 单元", 216),
+        ("语义向量索引", "build/vectors_*.json", "205 × 1024", 292),
+        ("可查 / 禁查清单", "build/whitelist.json", "173 / 17 / 5", 368),
+        ("块向量索引", "build/kb_vectors_*.json", "179 块 · 1024 维", 444),
+        ("增量快照与流水", "build/kb_history/ + changelog", "可回滚", 520),
     ]
-    for i, (name, path, meta) in enumerate(outs):
-        y = 140 + i * 80
-        e.append(R(790, y, 370, 66, "#FFFFFF", LINE, rx=10))
+    for name, path, meta, y in outs:
+        e.append(R(790, y, 370, 64, "#FFFFFF", LINE, rx=10))
         e.append(T(808, y + 24, name, 15, INK, 600))
-        e.append(T(808, y + 46, path, 11, BLUE_D, mono=True))
-        e.append(T(1142, y + 46, meta, 10.5, INK3, anchor="end"))
-        e.append(P(f"M744,276C768,276 766,{y + 33} 790,{y + 33}"))
+        e.append(T(808, y + 45, path, 11, BLUE_D, mono=True))
+        e.append(T(1142, y + 45, meta, 10.5, INK3, anchor="end"))
+    # schema 派生四路（总线散开）；corpus 派生两路
+    e.append(P("M744,206L764,206", head=False))
+    e.append(P("M764,172L764,400", head=False))
+    for ty in (172, 248, 324, 400):
+        e.append(L(764, ty, 790, ty))
+    e.append(P("M744,506L778,506L778,476L790,476"))
+    e.append(P("M778,506L778,552L790,552"))
 
     # 回归守卫
-    e.append(R(40, 486, 1120, 118, GRAY_BG, GRAY_ST, rx=12))
-    e.append(T(60, 514, "回归守卫：改一处，四处对齐", 15, INK, 600))
+    e.append(R(40, 600, 1120, 96, GRAY_BG, GRAY_ST, rx=12))
+    e.append(T(60, 626, "回归守卫：改一处，多路对齐", 15, INK, 600))
     guards = [
         ("跨引擎一致性", "check_dialect.py", "7 / 7"),
-        ("语义层强一致自测", "test_loader.py", "4 / 4"),
-        ("四角色配置断言", "check_models.py", "6 / 6"),
+        ("语义层强一致", "test_loader.py", "4 / 4"),
+        ("四角色配置", "check_models.py", "6 / 6"),
+        ("切块结构", "test_chunk.py", "断言"),
     ]
     for i, (name, path, score) in enumerate(guards):
-        x = 60 + i * 366
-        e.append(R(x, 536, 330, 50, "#FFFFFF", LINE, rx=8))
-        e.append(T(x + 16, 554, name, 12, INK2))
-        e.append(T(x + 16, 572, path, 10.5, BLUE_D, mono=True))
-        e.append(T(x + 314, 561, score, 15, GREEN, 600, anchor="end"))
-    return wrap(W, 640, "".join(e))
+        x = 60 + i * 274
+        e.append(R(x, 646, 252, 40, "#FFFFFF", LINE, rx=8))
+        e.append(T(x + 14, 658, name, 11.5, INK2))
+        e.append(T(x + 14, 676, path, 10, BLUE_D, mono=True))
+        e.append(T(x + 238, 666, score, 13, GREEN, 600, anchor="end"))
+    return wrap(W, 716, "".join(e))
 
 
 def fig3():
-    e = [header("03", "运行期：一条查询走完七步、四道闸",
-                "七步里只有 ②③ 依赖模型，其余全是确定性代码——这就是「换更强的模型」替代不了任何一道闸的原因")]
+    e = [header("03", "运行期：一个入口，两条链路，各守自己的闸",
+                "只有生成那一步依赖模型；两条链路的闸门是各自写的确定性代码，换更强的模型替代不了任何一道")]
+    # 入口
+    e.append(R(40, 104, 1120, 54, BLUE_BG, BLUE, rx=12, sw=2))
+    e.append(T(62, 131, "统一入口", 15, BLUE_D, 600))
+    e.append(T(150, 131, "POST /api/ask · /api/ask/stream", 12, INK, mono=True))
+    e.append(T(1140, 131, "route 四值 sql / caliber / clarify / doc —— 代码判，不调模型", 12, INK2, anchor="end"))
+
+    # 分叉
+    e.append(P("M300,158L300,176L300,182"))
+    e.append(P("M300,182C300,192 200,188 200,214"))
+    e.append(P("M300,182C300,192 400,188 400,214"))
+
+    # sql 链
+    e.append(T(40, 180, "sql 链 · 自助取数", 13, BLUE_D, 600))
     steps = [
         ("1", "语义检索", ["Top-K 候选单元", "retrieval/"], "done"),
-        ("2", "提示词组装", ["静态摘要在最前", "保前缀缓存"], "todo"),
-        ("3", "受控生成", ["Qwen4-35B-A3B", "失败不自动升级"], "todo"),
-        ("4", "静态校验", ["白名单 · 方言", "时间边界"], "todo"),
-        ("5", "自修复", ["回填错误重试", "≤ 2 轮"], "todo"),
-        ("6", "双引擎执行", ["sqlglot → DuckDB", "真跑不靠自述"], "todo"),
-        ("7", "结果自证", ["口径 + 扫描行数", "答不了就拒答"], "todo"),
+        ("2", "提示词组装", ["静态摘要在最前", "保前缀缓存"], "done"),
+        ("3", "受控生成", ["Qwen4-35B-A3B", "失败不自动升级"], "done"),
+        ("4", "静态校验", ["白名单 · 方言", "时间边界"], "done"),
+        ("5", "自修复", ["回填错误重试", "≤ 2 轮"], "done"),
+        ("6", "双引擎执行", ["sqlglot → DuckDB", "真跑不靠自述"], "done"),
+        ("7", "结果自证", ["口径 + 扫描行数", "答不了就拒答"], "done"),
     ]
-    gates = {0: "闸 1 · 找得对", 3: "闸 2 · 写得对", 5: "闸 3 · 跑得通", 6: "闸 4 · 敢不敢用"}
-    y, hgt = 186, 112
+    y, hgt = 214, 104
     for i, (no, name, lines, kind) in enumerate(steps):
-        x = 39 + i * 162
-        fill = BLUE_BG if kind == "done" else "#FFFFFF"
-        stroke = BLUE if kind == "done" else LINE
-        e.append(R(x, y, 150, hgt, fill, stroke, rx=10))
-        e.append(C(x + 20, y + 22, 10, BLUE_D if kind == "done" else "#DCE3EC"))
-        e.append(T(x + 20, y + 22, no, 11, "#FFFFFF" if kind == "done" else INK3, 600, anchor="middle"))
-        e.append(T(x + 46, y + 22, name, 14, INK, 600))
+        x = 52 + i * 158
+        e.append(R(x, y, 148, hgt, BLUE_BG, BLUE_ST, rx=10))
+        e.append(C(x + 20, y + 22, 10, BLUE_D))
+        e.append(T(x + 20, y + 22, no, 11, "#FFFFFF", 600, anchor="middle"))
+        e.append(T(x + 44, y + 22, name, 13.5, INK, 600))
         for j, ln in enumerate(lines):
-            e.append(T(x + 16, y + 60 + j * 21, ln, 11, INK2))
+            e.append(T(x + 16, y + 58 + j * 20, ln, 11, INK2))
         if i < 6:
-            e.append(L(x + 150, y + hgt / 2, x + 162 - 1, y + hgt / 2))
-        if i in gates:
-            e.append(T(x + 75, 156, gates[i], 11, BLUE, anchor="middle"))
-    # 回环
-    e.append(P(f"M600,{y + hgt}C600,{y + hgt + 40} 438,{y + hgt + 40} 438,{y + hgt + 2}", "#C08A2E", 1.3, "5 4"))
-    e.append(T(519, y + hgt + 50, "不通过 → 回填错误重试", 11, "#8A5A12", anchor="middle"))
+            e.append(L(x + 148, y + hgt / 2, x + 158 - 1, y + hgt / 2))
+    gates = {0: "闸 1 · 找得对", 3: "闸 2 · 写得对", 5: "闸 3 · 跑得通", 6: "闸 4 · 敢不敢用"}
+    for i, label in gates.items():
+        e.append(T(52 + i * 158 + 74, 202, label, 10.5, BLUE, anchor="middle"))
+    e.append(P(f"M600,{y + hgt}C600,{y + hgt + 42} 438,{y + hgt + 42} 438,{y + hgt + 2}", "#C08A2E", 1.3, "5 4"))
+    e.append(T(519, y + hgt + 20, "不通过 → 回填错误重试", 11, "#8A5A12", anchor="middle"))
 
-    # 答案卡
-    ay = 400
-    e.append(R(40, ay, 1120, 76, AMBER_BG, AMBER_ST, rx=12))
-    e.append(T(60, ay + 26, "答案卡", 15, AMBER_D, 600))
-    e.append(T(60, ay + 52, "数字 · 用了哪版口径 · 扫描行数 · 哪一步是估算 · 为什么不能答", 12, INK2))
-    e.append(T(1140, ay + 38, "阶段 5", 11, "#9A7433", anchor="end"))
-    return wrap(W, 520, "".join(e))
+    # doc 链
+    e.append(T(40, 372, "doc 链 · 知识库问答", 13, AMBER_D, 600))
+    dsteps = [
+        ("1", "权限裁剪", ["越权块排序前拿掉", "不进上下文、不进引用"], "闸 1 · 谁能看"),
+        ("2", "混合检索", ["BM25 + 向量 + RRF", "阈值 0.58 余弦"], "闸 2 · 有没有料"),
+        ("3", "受控生成", ["只喂召回块与元数据", "逐句带 [n]"], ""),
+        ("4", "引用校验", ["[n] → chunk → 锚点", "假编号整段降级"], "闸 3 · 引得住"),
+        ("5", "程序裁决", ["版本 / 权威度 / 生效区间", "同级两说并列"], "闸 4 · 听谁的"),
+    ]
+    dy = 406
+    for i, (no, name, lines, gate) in enumerate(dsteps):
+        x = 60 + i * 220
+        e.append(R(x, dy, 200, hgt, AMBER_BG, AMBER_ST, rx=10))
+        e.append(C(x + 20, dy + 22, 10, AMBER_D))
+        e.append(T(x + 20, dy + 22, no, 11, "#FFFFFF", 600, anchor="middle"))
+        e.append(T(x + 44, dy + 22, name, 13.5, INK, 600))
+        for j, ln in enumerate(lines):
+            e.append(T(x + 16, dy + 58 + j * 20, ln, 11, INK2))
+        if gate:
+            e.append(T(x + 100, dy - 12, gate, 10.5, AMBER_D, anchor="middle"))
+        if i < 4:
+            e.append(L(x + 200, dy + hgt / 2, x + 220 - 1, dy + hgt / 2))
+
+    # 共用出口
+    ay = 542
+    e.append(R(40, ay, 1120, 92, GRAY_BG, GRAY_ST, rx=12))
+    e.append(T(60, ay + 26, "两条链路共用的出口", 15, INK, 600))
+    e.append(T(60, ay + 52, "结果卡 / 引用块 / 反问选项 / 拒答话术　·　审计 JSONL 只落 route / role / exit / latency，不落回答正文", 12, INK2))
+    e.append(T(60, ay + 74, "服务层只搬运：闸门全在 ask() 与 KBAnswerer.ask() 里，不复制到 HTTP 层", 12, INK3))
+    e.append(T(1140, ay + 46, "阶段 7 / 8", 11, INK3, anchor="end"))
+    return wrap(W, 654, "".join(e))
 
 
 def fig4():
-    e = [header("04", "评测闭环：把「我觉得还行」变成门禁",
-                "判分先比结果集，LLM 只兜语义等价与「该不该反问」；裁判必须与生成侧异族")]
-    nodes = [
-        ("题库", ["真实问法 ≥ 60%", "改写 30% · 合成 ≤ 40%", "eval/real_queries.yaml"]),
-        ("跑全链路", ["生成 → 校验 → 执行", "每条留 SQL 与结果集", "不看模型自述"]),
-        ("双判分", ["结果集比对优先", "LLM 兜底：异族 + 换序", "kappa ≥ 0.6"]),
-        ("分数", ["执行准确率", "拒答准确率 · 幻觉率", "按题型分组报"]),
-        ("门禁", ["准确率 ≥ 0.70", "执行通过率 ≥ 0.95", "未过即阻断合并"]),
+    e = [header("04", "评测闭环：两把尺子，两套门禁，同一套纪律",
+                "取数比结果集，问答比引用与忠实度；两边都不许「跑一遍看看」，没过即阻断")]
+
+    def col(x, title, color, rows):
+        e.append(T(x, 112, title, 14, color, 600))
+        for i, (name, l1, l2) in enumerate(rows):
+            y = 132 + i * 68
+            last = i == len(rows) - 1
+            e.append(R(x, y, 540, 56, "#FFFFFF", color if last else LINE, rx=10, sw=2 if last else 1))
+            e.append(T(x + 16, y + 28, name, 13, INK, 600))
+            e.append(T(x + 108, y + 20, l1, 11, INK2))
+            e.append(T(x + 108, y + 40, l2, 10.5, INK3))
+            if i < len(rows) - 1:
+                e.append(L(x + 270, y + 56, x + 270, y + 68))
+
+    col(40, "sql 链的尺子", BLUE_D, [
+        ("题库", "111 合成 + 61 真实", "37 条带 gold，且全部业务确认"),
+        ("跑全链路", "生成 → 校验 → 执行", "每条留 SQL 与结果集，不看模型自述"),
+        ("判分", "结果集逐格比对优先", "LLM 只兜语义等价 SQL 与「该不该反问」"),
+        ("门禁", "gate.py --offline 30 套", "准确 1.000 · 该拒 12/12 · 该问 11/11"),
+    ])
+    col(620, "doc 链的尺子", AMBER_D, [
+        ("题库", "115 条，其中 real 10 条", "synthetic 91.3% 必须在结果卡上披露"),
+        ("跑全链路", "检索 → 生成 → 核引用", "每条留引用编号与原文锚点"),
+        ("判分", "引用命中程序断言", "忠实度走异族双裁 + 换序双判"),
+        ("门禁", "kb_gate.py 结果卡", "T3 忠实度 FAIL 3 项，如实记、不调阈值"),
+    ])
+    e.append(P("M600,120L600,400", "#E3E9F1", 1, "4 4", head=False))
+
+    # 共同纪律
+    e.append(R(40, 416, 1120, 100, GRAY_BG, GRAY_ST, rx=12))
+    e.append(T(60, 442, "同一套纪律（两边都写成了断言）", 14, INK, 600))
+    rules = [
+        ("合成占比", "synthetic > 40% 不得对外宣称准确率"),
+        ("裁判异族", "裁判不得与生成侧同族，主副裁不同族"),
+        ("换序双判", "同一对换顺序判两次，冲突记 tie"),
+        ("门禁即阻断", "分数没过不许合并，不是「跑一遍看看」"),
     ]
-    y, hgt = 160, 130
-    for i, (name, lines) in enumerate(nodes):
-        x = 40 + i * 186
-        last = i == len(nodes) - 1
-        e.append(R(x, y, 170, hgt, "#FFFFFF", BLUE if last else LINE, rx=10, sw=2 if last else 1))
-        e.append(T(x + 20, y + 28, name, 16, INK, 600))
-        for j, ln in enumerate(lines):
-            e.append(T(x + 20, y + 60 + j * 21, ln, 11, INK2))
-        if i < len(nodes) - 1:
-            e.append(L(x + 170, y + hgt / 2, x + 186 - 1, y + hgt / 2))
-
-    # 两个出口（门禁右侧）
-    gx, gcy = 40 + 4 * 186, y + hgt / 2
-    e.append(R(978, gcy - 56, 162, 50, GREEN_BG, GREEN_ST, rx=8))
-    e.append(T(994, gcy - 41, "通过", 12, GREEN, 600))
-    e.append(T(994, gcy - 23, "记录为基线，下次对比", 11, INK2))
-    e.append(R(978, gcy + 6, 162, 50, "#FCEFEF", "#F3C9C9", rx=8))
-    e.append(T(994, gcy + 21, "不通过", 12, "#A33A3A", 600))
-    e.append(T(994, gcy + 39, "阻断合并，先修再跑", 11, INK2))
-    e.append(P(f"M{gx + 170},{gcy}L{gx + 178},{gcy}L{gx + 178},{gcy - 31}L978,{gcy - 31}"))
-    e.append(P(f"M{gx + 178},{gcy}L{gx + 178},{gcy + 31}L978,{gcy + 31}"))
-
-    e.append(R(40, 366, 1120, 66, GRAY_BG, GRAY_ST, rx=10))
-    e.append(T(60, 388, "回归门禁的意义", 13, INK, 600))
-    e.append(T(60, 410, "不是「跑一遍看看」，而是「没过就不许合并」——把分数变成阻断条件，才叫门禁", 12, INK2))
-    return wrap(W, 460, "".join(e))
+    for i, (name, desc) in enumerate(rules):
+        x = 60 + i * 274
+        e.append(R(x, 460, 252, 44, "#FFFFFF", LINE, rx=8))
+        e.append(T(x + 12, 476, name, 11.5, BLUE_D, 600))
+        e.append(T(x + 12, 494, desc, 10, INK2))
+    return wrap(W, 532, "".join(e))
 
 
 FIGS = {"fig1": fig1, "fig2": fig2, "fig3": fig3, "fig4": fig4}

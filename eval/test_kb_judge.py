@@ -2,18 +2,24 @@
 # -*- coding: utf-8 -*-
 """忠实度裁判的离线自测（不联网、不花钱）。
 
-守五件事：
+守九件事：
   1. 裁判从 models.yaml 读两名、异族、且不得与生成侧同族（同族直接抛 JudgeError）
   2. 换序只换材料先后，问题/回答/证据正文一字不少
   3. 回复解析：JSON / 纯文本 / 解析不清（None，不算通过）
   4. 双裁 × 换序：翻转要记录且不算通过；双裁都过才算忠实
   5. Cohen's kappa 与汇总口径（翻转率分母是「裁判×条目」）
+  6. kappa 退化时 AC1 / 一致率要能读（人工 8/8 全判忠实踩到）
+  7. 随机样本的比例必须带 Wilson 区间（15/15 也不能说「零错误」）
+  8. 随机抽样可复现（固定 seed）、不看 AI 结论、剔除调用失败
+  9. kappa 退化的两个方向都要点名（单边 kappa=0 / 双边 1.0 无区分度）
 
 用法：uv run python eval/test_kb_judge.py
 """
 
 from __future__ import annotations
 
+import json
+import random
 import sys
 from pathlib import Path
 
@@ -21,8 +27,8 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 
 from adquest.kb.judge import (  # noqa: E402
-    ORDERS, JudgeError, build_messages, cohen_kappa, judge_answer, load_judges,
-    parse_reply, summarize_judgments,
+    ORDERS, SYSTEM_PROMPT, JudgeError, agreement, build_messages, cohen_kappa, gwet_ac1,
+    is_scored, judge_answer, load_judges, parse_reply, summarize_judgments, wilson_ci,
 )
 
 ok = fail = 0
@@ -39,8 +45,11 @@ def chk(name: str, cond: bool, detail: str = "") -> None:
 js = load_judges()
 chk("两名裁判且异族", len(js) == 2 and len({j["family"] for j in js}) == 2,
     str([(j["model"], j["family"]) for j in js]))
-chk("主裁是 deepseek-v4-pro", js[0]["model"] == "deepseek-v4-pro", js[0]["model"])
-chk("副裁是 glm-5.3", js[1]["model"] == "glm-5.3", js[1]["model"])
+chk("主裁是 sensenova-6.8-flash-lite（商汤 SenseNova）", js[0]["model"] == "sensenova-6.8-flash-lite", js[0]["model"])
+chk("副裁是 ZHIPU/GLM-5.3-Flash（百炼官方）", js[1]["model"] == "ZHIPU/GLM-5.3-Flash", js[1]["model"])
+chk("两裁端点分开（主裁商汤 / 副裁百炼）",
+    js[0]["provider"] == "sensenova" and js[1]["provider"] != "sensenova",
+    str([j["provider"] for j in js]))
 chk("裁判无一与生成侧同族(qwen)", all(j["family"] != "qwen" for j in js))
 
 # 同族配置必须被拒绝（临时文件，不碰真配置）
@@ -92,6 +101,19 @@ chk("两种顺序都含问题/回答/证据",
 chk("顺序确实不同：证据在前 vs 回答在前", m1 != m2 and m1.index("证据原文") < m1.index("回答（按句编号）")
     and m2.index("回答（按句编号）") < m2.index("证据原文"))
 
+# 生成时上下文（今天 + 程序裁决）：两序都带、位置固定在问题之后，不参与换序
+ctx = "今天日期：2026-12-18\n【程序裁决 · 归因窗口（version）】\n- 裁决：现行版为 v1.0"
+c1 = build_messages("归因窗口几天", sents, evs, order="evidence_first", context=ctx)[1]["content"]
+c2 = build_messages("归因窗口几天", sents, evs, order="answer_first", context=ctx)[1]["content"]
+chk("生成时上下文两序都带，且不参与换序",
+    "今天日期：2026-12-18" in c1 and "今天日期：2026-12-18" in c2
+    and c1.index("程序裁决") < c1.index("## 证据原文") < c1.index("回答（按句编号）")
+    and c2.index("程序裁决") < c2.index("回答（按句编号）") < c2.index("## 证据原文"), c1[:60])
+chk("不传上下文时不出现该块（不改变旧行为）", "运行环境与程序裁决" not in m1)
+# 只把材料给裁判、不说「它也算依据」→ 裁判仍按「证据原文里没有」判不忠实（实测主裁这样判过）
+chk("系统提示词写明裁决块与证据同等效力", "效力相同" in SYSTEM_PROMPT, SYSTEM_PROMPT[:60])
+chk("系统提示词仍限定：具体规则须出自证据原文", "仍必须出自证据原文" in SYSTEM_PROMPT)
+
 # ---------- 3. 回复解析 ----------
 p = parse_reply('{"faithful": true, "unsupported": [], "reason": "全部有依据"}')
 chk("JSON faithful=true", p["faithful"] is True and p["unsupported"] == [])
@@ -131,7 +153,7 @@ def stub_ask(judge, messages):
 r = judge_answer("归因窗口", "窗口是 30 天[1]。", evs, ask=stub_ask)
 chk("双裁两序全过 → faithful", r["faithful"] is True and r["flip"] is False)
 chk("每个裁判都判了两序（2×2=4 次调用）",
-    len(calls) == 4 and {c[0] for c in calls} == {"deepseek-v4-pro", "glm-5.3"}
+    len(calls) == 4 and {c[0] for c in calls} == {j["model"] for j in js}
     and {c[1] for c in calls} == set(ORDERS), str(calls))
 
 sentinels["evidence_first"] = '{"faithful": true, "unsupported": []}'
@@ -146,7 +168,7 @@ sentinels["answer_first"] = '{"faithful": true, "unsupported": []}'
 
 
 def one_fail_ask(judge, messages):
-    if judge["model"] == "glm-5.3":
+    if "glm" in judge["model"].lower():
         return '{"faithful": false, "unsupported": [1], "reason": "无依据"}'
     return '{"faithful": true, "unsupported": []}'
 
@@ -185,6 +207,211 @@ chk("汇总：忠实率 0.5", s["faithful_rate"] == 0.5, str(s))
 chk("汇总：翻转率分母是裁判×条目 1/4=0.25", s["flip_rate"] == 0.25, str(s))
 chk("汇总：kappa 只在两裁都不 vague 的对上算", s["kappa_n"] == 1, str(s))
 chk("空列表汇总不崩", summarize_judgments([])["n"] == 0)
+
+# 口径：API 调用失败按「未定论」剔除分母，不算不忠实（2026-12-18 用户拍板）
+s1 = summarize_judgments([
+    {"faithful": True, "flip": False, "judges": [{"verdict": True, "flipped": False},
+                                                 {"verdict": True, "flipped": False}]},
+    {"faithful": False, "flip": False, "errors": ["HTTP 429"],
+     "judges": [{"verdict": None, "flipped": False}, {"verdict": True, "flipped": False}]},
+])
+chk("调用失败剔除分母：忠实率按 1/1 而非 1/2",
+    s1["n_scored"] == 1 and s1["n_failed"] == 1 and s1["faithful_rate"] == 1.0, str(s1))
+chk("同时给出从严口径（失败计入不忠实）0.5", s1["faithful_rate_all"] == 0.5, str(s1))
+s2 = summarize_judgments([
+    {"faithful": False, "flip": True, "judges": [{"verdict": None, "flipped": True},
+                                                 {"verdict": True, "flipped": False}]},
+])
+chk("换序翻面是有效测量，不许当缺失剔除",
+    s2["n_scored"] == 1 and s2["n_failed"] == 0 and s2["faithful_rate"] == 0.0, str(s2))
+s3 = summarize_judgments([
+    {"faithful": False, "flip": False, "errors": ["EmptyContent"],
+     "judges": [{"verdict": False, "flipped": False}, {"verdict": None, "flipped": False}]},
+])
+chk("有裁判明确判不忠实 + 另一裁报错 → 仍计入分母",
+    s3["n_scored"] == 1 and s3["faithful_rate"] == 0.0, str(s3))
+
+# ---------- 6. 人工抽检表与裁判上下文（2026-12-18 的回归） ----------
+sys.path.insert(0, str(ROOT / "eval"))
+import kb_judge as K  # noqa: E402
+
+# 证据必须带 doc_id：缺了它 `arbitrate()` 认不出文档，程序裁决文本恒为空
+# （真实踩过：补上下文那一步只补了个日期，82 条全是「今天日期：…」一行）
+by_id = {
+    "d1#p1": {"chunk_id": "d1#p1", "doc_id": "policy-attribution-001", "level": "parent",
+              "title": "归因", "anchor": "跨期", "version": "v1.0",
+              "effective_from": "2026-08-01", "effective_to": "2026-12-31",
+              "authority": "业务文档", "text": "普通投放窗口 7 天。"},
+    "d1#c1": {"chunk_id": "d1#c1", "doc_id": "policy-attribution-001", "level": "child",
+              "parent_id": "d1#p1", "title": "归因", "anchor": "跨期"},
+}
+evs = K._evidence_for(["d1#c1"], by_id)
+chk("证据带 doc_id 且子块命中回父块正文",
+    evs and evs[0]["doc_id"] == "policy-attribution-001" and evs[0]["chunk_id"] == "d1#p1",
+    str(evs[:1]))
+
+ev2 = {"doc_id": "policy-attribution-002", "chunk_id": "d2#p1",
+       "title": "归因（2027 修订版）", "anchor": "", "version": "v2.0",
+       "effective_from": "2027-01-01", "effective_to": "",
+       "authority": "数据治理委员会", "supersedes": ["policy-attribution-001"],
+       "text": "窗口统一 30 天。"}
+ctx = K._context_for(evs + [ev2], "2026-12-18", {})
+chk("上下文以今天日期开头", ctx.startswith("今天日期：2026-12-18"), ctx[:30])
+chk("上下文含程序裁决文本（版本冲突 → 未生效）",
+    "程序裁决" in ctx and "未生效" in ctx, ctx[:120])
+chk("单文档不凭空造冲突", K._context_for(evs, "2026-12-18", {}) == "今天日期：2026-12-18")
+
+# 引用编号必须还原成生成时的原始 n：`verify()` 丢掉 n 后评测侧按 enumerate 重编，
+# 回答里的 [4] 就会对上不存在的 [E4]（真实踩过：82 条里 41 条跳号，占一半）
+chk("还原跳号引用编号：回答 [1][2][4] + 3 条引用 → [1,2,4]",
+    K._cite_ns("结论：每天 2 次[1]。依据[2]。另见[4]。", 3) == [1, 2, 4])
+chk("编号个数与引用数对不上 → 退回连续编号",
+    K._cite_ns("没有引用的一版回答。", 2) == [1, 2])
+
+by_id2 = dict(by_id)
+by_id2["d1#c2"] = {"chunk_id": "d1#c2", "doc_id": "policy-attribution-001", "level": "child",
+                   "parent_id": "d1#p1", "title": "归因", "anchor": "跨期"}
+ev_dup = K._evidence_for(["d1#c1", "d1#c2"], by_id2, [3, 4])
+chk("同一父块被两个 n 命中 → 合成一条证据但保留两个编号",
+    len(ev_dup) == 1 and ev_dup[0]["n"] == [3, 4], str(ev_dup))
+
+m_idx = K._cite_idx_map(["d1#c1", "d1#c2"], by_id2, [3, 4])
+chk("标注表的 [n] → 证据块 用原始编号", m_idx == {"d1#p1": [3, 4]}, str(m_idx))
+
+msgs = build_messages("Q", ["结论[4]。"], [dict(ev_dup[0], n=[4])], order="evidence_first")
+chk("裁判证据块标号用原始 n（[E4] 而不是重编的 [E1]）", "[E4]" in msgs[1]["content"],
+    msgs[1]["content"][-200:])
+chk("证据没带 n 时退回连续编号", "[E1]" in build_messages("Q", ["s"], [{"text": "t"}])[1]["content"])
+chk("系统提示词说明 [n] 跳号不算不被支持",
+    "跳号" in SYSTEM_PROMPT and "没带序号" in SYSTEM_PROMPT)
+
+
+rows82 = ([{"q": f"f{i}", "type": "fact", "faithful": i >= 10} for i in range(58)]
+          + [{"q": f"m{i}", "type": "multihop", "faithful": i >= 4} for i in range(17)]
+          + [{"q": f"c{i}", "type": "conflict", "faithful": i >= 3} for i in range(7)])
+picked = K._stratified_pick(rows82, 8)
+chk("分层抽样 8 条覆盖三型",
+    {r["type"] for r in picked} == {"fact", "multihop", "conflict"},
+    str(sorted({r["type"] for r in picked})))
+chk("分层抽样必含不忠实（否则 kappa 退化）", any(not r["faithful"] for r in picked))
+chk("分层抽样确定性：同数据同结果",
+    [r["q"] for r in K._stratified_pick(rows82, 8)] == [r["q"] for r in picked])
+
+rows_dec = ([{"q": f"g{i}", "type": "fact", "faithful": True, "flip": False} for i in range(8)]
+            + [{"q": "flip1", "type": "fact", "faithful": False, "flip": True},
+               {"q": "dec1", "type": "fact", "faithful": False, "flip": False}])
+chk("不忠实层优先抽「两裁都说 False」，翻转条目排后",
+    any(r["q"] == "dec1" for r in K._stratified_pick(rows_dec, 2)),
+    str([r["q"] for r in K._stratified_pick(rows_dec, 2)]))
+
+rows_fail = ([{"q": f"k{i}", "type": "fact", "faithful": True, "flip": False} for i in range(8)]
+             + [{"q": "err1", "type": "fact", "faithful": False, "flip": True,
+                 "errors": ["TimeoutError"], "judges": [{"verdict": None}]}])
+chk("调用失败的题不进人工抽检（没有 AI 结论可校准）",
+    all(r["q"] != "err1" for r in K._stratified_pick(rows_fail, 2)))
+chk("is_scored：有裁判明确判 False → 计入（哪怕另一裁报错）",
+    is_scored({"faithful": False, "errors": ["TimeoutError"],
+               "judges": [{"verdict": False}, {"verdict": None}]}))
+chk("is_scored：只有超时、无任何 False 裁决 → 剔除",
+    not is_scored({"faithful": False, "errors": ["TimeoutError"],
+                   "judges": [{"verdict": None}, {"verdict": None}]}))
+
+cl = K._claim_lines("结论：窗口 30 天[1]。\n\n依据：\n- 窗口 30 天[1][2]。\n- 不重算历史[2]。")
+chk("句子切分丢掉纯标签行与列表符号",
+    cl == ["结论：窗口 30 天[1]。", "窗口 30 天[1][2]。", "不重算历史[2]。"], str(cl))
+
+import tempfile  # noqa: E402
+
+import yaml as _yaml  # noqa: E402
+
+with tempfile.TemporaryDirectory() as td:
+    hp, op = Path(td) / "h.yaml", Path(td) / "o.json"
+    hp.write_text(_yaml.safe_dump({"items": [{
+        "q": "Q1", "ai_primary": True, "ai_secondary": True, "ai_faithful": True,
+        "human_faithful": "false", "human_note": "2 句无依据"}]}, allow_unicode=True), encoding="utf-8")
+    op.write_text(json.dumps({"rows": [{"q": "Q1", "faithful": False, "flip": False,
+                                        "judges": [{"verdict": True}, {"verdict": False}]}]}),
+                  encoding="utf-8")
+    rr = K._refresh_ai(hp, op)
+    d0 = _yaml.safe_load(hp.read_text(encoding="utf-8"))["items"][0]
+    chk("刷新 AI 标签不动人工标注",
+        d0["human_faithful"] == "false" and d0["ai_faithful"] is False
+        and d0["ai_secondary"] is False and rr["changed"] == 1, str(d0))
+
+# ---------- 6. kappa 退化时 AC1 要能读（2026-12-19 人工 8 条全判忠实踩到）----------
+# 人工 8/8 全 True、AI 6/8 True：po=0.75，但 pe 由边际算出来也正好 0.75 → kappa 恒 0。
+# 这是 Feinstein & Cicchetti 的悖论，不是「完全分歧」，所以必须并列 AC1 与一致率。
+h_all_true = [True] * 8
+ai_6of8 = [True] * 6 + [False] * 2
+chk("退化边际：kappa=0 但一致率 0.75（不是完全分歧）",
+    cohen_kappa(h_all_true, ai_6of8) == 0.0 and agreement(h_all_true, ai_6of8) == 0.75,
+    f"kappa={cohen_kappa(h_all_true, ai_6of8)} agree={agreement(h_all_true, ai_6of8)}")
+chk("退化边际：AC1=0.68，能读出真实一致水平",
+    gwet_ac1(h_all_true, ai_6of8) == 0.68, str(gwet_ac1(h_all_true, ai_6of8)))
+chk("非退化样本上 kappa 与 AC1 同向（人工 T,T,F,F vs AI T,F,F,F）",
+    cohen_kappa([1, 1, 0, 0], [1, 0, 0, 0]) == 0.5 and gwet_ac1([1, 1, 0, 0], [1, 0, 0, 0]) == 0.5294,
+    f"{cohen_kappa([1, 1, 0, 0], [1, 0, 0, 0])} / {gwet_ac1([1, 1, 0, 0], [1, 0, 0, 0])}")
+chk("全一致时 kappa 与 AC1 都是 1.0",
+    cohen_kappa([True, True], [True, True]) == 1.0 and gwet_ac1([True, True], [True, True]) == 1.0)
+chk("空样本 / 长度不等 → None（不给伪分数）",
+    gwet_ac1([], []) is None and agreement([True], []) is None)
+
+# ---------- 7. 随机抽样的比例必须带 Wilson 区间（2026-12-19 加）----------
+# 正态近似在 p=1 时标准误为 0，区间退化成 [1,1]，等于宣称「总体不可能有不忠实」。
+# 15 条全忠实时 Wilson 给 [0.796, 1.000]——不忠实率上界 20%，这才是样本能说的话。
+ci15 = wilson_ci(15, 15)
+chk("15/15 全忠实：区间上界 1.0、下界 0.796（不是 [1,1]）",
+    ci15 == (0.7961, 1.0), str(ci15))
+ci0 = wilson_ci(0, 15)
+chk("0/15 全不忠实：区间对称 [0, 0.204]", ci0 == (0.0, 0.2039), str(ci0))
+chk("Wilson 区间随 k 单调右移", wilson_ci(3, 15)[0] < wilson_ci(9, 15)[0] < wilson_ci(14, 15)[0])
+chk("k 与 n-k 对称（区间关于 0.5 镜像）",
+    abs((wilson_ci(4, 15)[0] + wilson_ci(11, 15)[1]) - 1.0) < 0.002,
+    f"{wilson_ci(4, 15)} / {wilson_ci(11, 15)}")
+chk("n=0 或 k 越界 → None（不给伪区间）",
+    wilson_ci(0, 0) is None and wilson_ci(16, 15) is None and wilson_ci(-1, 15) is None)
+
+# ---------- 8. 随机抽样：可复现、不看 AI 结论、不重复 ----------
+pool = ([{"q": f"q{i}", "type": "fact", "faithful": True, "judges": [{"verdict": True}]}
+         for i in range(60)]
+        + [{"q": f"bad{i}", "type": "fact", "faithful": False, "judges": [{"verdict": False}]}
+           for i in range(20)]
+        + [{"q": "err1", "type": "fact", "faithful": False, "errors": ["TimeoutError"],
+            "judges": [{"verdict": None}]}])
+r15 = K._random_pick(pool, 15, seed=20261219)
+chk("同一 seed 抽出同一批（抽样可复现，别人能核）",
+    [r["q"] for r in r15] == [r["q"] for r in K._random_pick(pool, 15, seed=20261219)])
+chk("不同 seed 抽出不同批", [r["q"] for r in r15] != [r["q"] for r in K._random_pick(pool, 15, seed=7)])
+chk("随机抽样不重复、条数对", len({r["q"] for r in r15}) == len(r15) == 15)
+chk("随机抽样剔除调用失败的题", all(r["q"] != "err1" for r in r15))
+# 不写成「一定抽不到负例」——那是概率断言，换个数就翻。这里直接对齐算法：
+# 结果必须等于「排序后池子 + 固定 seed 的 sample」，证明它**没走**分层逻辑。
+_alg = random.Random(20261219).sample(sorted([r for r in pool if r["q"] != "err1"],
+                                             key=lambda r: str(r["q"])), 15)
+chk("随机抽样就是 SRS（等于 Random(seed).sample），没混进分层逻辑",
+    [r["q"] for r in r15] == [r["q"] for r in _alg])
+chk("池子不够时全给、不报错", len(K._random_pick(pool[:5], 15, seed=1)) == 5)
+
+# ---------- 9. kappa 退化的两种方向都要点名（不然 1.0 会被当成校准通过） ----------
+# 双边退化：人工与 AI 都全判同一个值 → kappa=AC1=一致率=1.0，但没有反例可分。
+_n_both_true = K.degen_note({"kappa": 1.0, "ac1": 1.0, "agree": 1.0,
+                             "human_rate": 1.0, "ai_rate": 1.0})
+chk("双边退化（全判忠实）要点名「没有区分度」",
+    bool(_n_both_true) and "没有区分度" in _n_both_true, str(_n_both_true))
+_n_both_false = K.degen_note({"kappa": 1.0, "ac1": 1.0, "agree": 1.0,
+                              "human_rate": 0.0, "ai_rate": 0.0})
+chk("双边退化（全判不忠实）同样是退化，不能因为 agree=1.0 就闭嘴",
+    bool(_n_both_false) and "双方边际" in _n_both_false, str(_n_both_false))
+# 单边退化：人工全 True、AI 混判 → kappa=0 但一致率 0.75，两种提示不能串台。
+_n_one_side = K.degen_note({"kappa": 0.0, "ac1": 0.68, "agree": 0.75,
+                            "human_rate": 1.0, "ai_rate": 0.75})
+chk("单边退化报「kappa 不可读，看 AC1」，不误报成双边",
+    bool(_n_one_side) and "AC1" in _n_one_side and "双方边际" not in _n_one_side,
+    str(_n_one_side))
+chk("有区分度（两边都有正反例）→ 不提示，别制造噪音",
+    K.degen_note({"kappa": 0.82, "ac1": 0.9, "agree": 0.95,
+                  "human_rate": 0.8, "ai_rate": 0.75}) is None)
+chk("未标注（agree 为 None）→ 不提示", K.degen_note({"n_labeled": 0, "agree": None}) is None)
 
 print(f"\n{'PASS' if fail == 0 else 'FAIL'} · {ok}/{ok + fail} 项通过")
 sys.exit(0 if fail == 0 else 1)

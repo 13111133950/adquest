@@ -13,6 +13,10 @@
   2. 假编号（citations 里没有的 n）落成 `sup.cite.dead`，**不许静默丢弃**
   3. 三个控件都在：`#citeMask` / `#citePanel` / 关闭按钮，且 ESC 与遮罩都接上
   4. `openCite` 对 200 / 403 / 404 分别给出「原文 / 无权查看 / 原文已失效」
+  5. 角色切换：选择器有选项、当前角色进引文请求（阶段 5）
+  6. 程序裁决块（冲突 / 版本）必须显式渲染（阶段 4）
+  7. **md 渲染**（2026-12-19 加）：列表 / 加粗 / 小标题 / 行内代码要转成标签，
+     且列表项里的 `[n]` 照样是可点上标——业务方反馈「知识库查询显示结果是 md 格式」
 
 跑法：
     uv run python eval/test_kb_ui.py
@@ -46,7 +50,7 @@ const DOC = {
   chunk_id: "policy-budget-001#c002", doc_id: "policy-budget-001",
   title: "投放预算与超投处理政策", anchor: "投放预算与超投处理政策 > 超投的判定",
   source_path: "corpus/policy-budget-001.md", level: "child",
-  text: "超投指实际消耗超过月度分配，判定以封账后的结算数为准。",
+  text: "### 超投的判定\n超投指实际消耗超过月度分配[1]，判定以封账后的结算数为准。\n- 千分之三以内不追责\n- 超过要走核查单",
   meta: { kind: "policy", version: "v1.3", effective_from: "2026-09-15",
           effective_to: "", authority: "业务文档" },
 };
@@ -130,6 +134,26 @@ say("#citePanel 存在", !!document.querySelector("#citePanel"));
   api.closeCite();
   say("closeCite 能收起", document.querySelector("#citePanel").classList.contains("hide"));
 
+  // 4b. 点开引用的原文也要走同一个 md 渲染器（2026-12-19 业务方第二次反馈：
+  //     「结果溯源点开以后还存在 md 渲染问题」——答案正文修好了，侧栏还在 esc + <br>）
+  mode = "ok"; api.closeCite();
+  api.renderAnswer(ANSWER);
+  document.querySelector("#out").querySelectorAll("sup.cite[data-chunk]")[0]
+    .dispatchEvent(new window.Event("click"));
+  await new Promise(r => setTimeout(r, 60));
+  const pn = document.querySelector("#citePanel");
+  const ct = pn.querySelector(".citetext");
+  say("原文 md 小标题渲染成 .mdh", !!(ct && ct.querySelector(".mdh")),
+    ct ? ct.innerHTML.slice(0, 60) : "无 .citetext");
+  say("原文 md 列表渲染成 li", (ct ? ct.querySelectorAll("li").length : 0) === 2,
+    `${ct ? ct.querySelectorAll("li").length : -1} 个`);
+  say("原文不残留 ### 与行首 - ",
+    !(ct ? ct.innerHTML : "").includes("###") && !(ct ? ct.innerHTML : "").includes("<li>- "));
+  say("原文里的 [1] 保持字面量、不当可点上标（noSup）",
+    (ct ? ct.querySelectorAll("sup.cite").length : -1) === 0
+    && (ct ? ct.textContent : "").includes("[1]"));
+  api.closeCite();
+
   // 5. 角色切换（阶段 5 / 融合）：选择器有选项、当前角色进引文请求
   await api.loadRoles();
   const sel = document.querySelector("#roleSel");
@@ -176,6 +200,45 @@ say("#citePanel 存在", !!document.querySelector("#citePanel"));
     html.includes("优先 policy-attribution-002") && html.includes("替代 policy-attribution-001"));
   say("裁决说明与角色可见域都展示",
     html.includes("两版都在上下文中") && html.includes("角色 投放") && html.includes("可见域 投放"));
+
+  // 7. md 渲染（2026-12-19 业务方反馈「知识库查询显示结果是 md 格式」）：
+  //    列表 / 加粗 / 小标题 / 行内代码要渲染，且**列表项里的 [n] 照样成上标**。
+  const MD = Object.assign({}, ANSWER, {
+    text: "### 结论\n按主体维度算[1]。\n\n依据：\n- 政策原文「按主体算」[1]\n- 判定用 **封账后** 的结算数[5]\n\n注意：`千分之三` 以内不追责。",
+  });
+  document.querySelector("#out").innerHTML = "";
+  api.renderAnswer(MD);
+  const kb = document.querySelector("#out").querySelector(".kbtext");
+  const kbh = kb ? kb.innerHTML : "";
+  say("md 列表渲染成 li", (kb ? kb.querySelectorAll("li").length : 0) === 2,
+    `${kb ? kb.querySelectorAll("li").length : -1} 个`);
+  say("md 加粗渲染成 b", !!(kb && kb.querySelector("b")));
+  say("md 小标题渲染成 .mdh", !!(kb && kb.querySelector(".mdh")));
+  say("md 行内代码渲染成 code", !!(kb && kb.querySelector("code")));
+  say("列表项里的 [n] 仍是可点上标",
+    (kb ? kb.querySelectorAll("li sup.cite[data-chunk]").length : 0) >= 2);
+  say("不残留 md 记号（** / ### / 行首 - ）",
+    !(kb ? kb.textContent : "").includes("**") && !kbh.includes("###") && !kbh.includes("<li>- "));
+
+  // 8. 引用上标去噪（2026-12-19）：提示词强制每句都带 [n]，同一份资料一句里会被连标两遍，
+  //    还会出现 [2][1] 乱序。规则是**按句**去重——句内同编号只留首次、组内升序；
+  //    跨句一律重置。第一版错成按「行」去重，把第二句的出处整组删掉了，业务方当场抓到
+  //    （「某些句子没标来源」），所以这里把「每句都保留出处」立成回归断言。
+  const DEN = Object.assign({}, ANSWER, {
+    text: "甲说差异在千分之五以内算正常[1][2]。乙说超过的走核查单[2][1]。丙说这条[5][5]。",
+  });
+  document.querySelector("#out").innerHTML = "";
+  api.renderAnswer(DEN);
+  const db = document.querySelector("#out").querySelector(".kbtext");
+  const ds = db ? [...db.querySelectorAll("sup.cite")] : [];
+  const dtxt = ds.map(s => s.textContent).join(",");
+  say("跨句不去重：三句各自保留自己的出处", ds.length === 5, `${ds.length} 个上标 / ${dtxt}`);
+  say("句内同编号只留首次（[5][5] → 一个 5）",
+    dtxt.split(",").filter(x => x === "5").length === 1, dtxt);
+  say("组内升序（[2][1] → 1 2，不是 2 1）", dtxt === "1,2,1,2,5", dtxt);
+  say("去噪不删正文",
+    (db ? db.textContent : "").includes("超过的走核查单")
+    && (db ? db.textContent : "").includes("差异在千分之五以内算正常"));
 
   process.stdout.write(JSON.stringify(out));
 })();

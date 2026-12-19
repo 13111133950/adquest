@@ -109,6 +109,9 @@ OFFLINE = [
     ("题集质量", "eval/test_kb_queries.py"),
     # 忠实度裁判（阶段 7）：异族（deepseek/glm，不与 qwen 同族）+ 换序双判 + kappa。
     ("忠实度裁判", "eval/test_kb_judge.py"),
+    # 门禁判据本身（阶段 7）：T3 人工项改「报告制」后，仍要能被反例证伪——
+    # 断言 report 模式不计红、gate 模式照样判红（判据可回退，不是删掉了）。
+    ("门禁判据(人工项)", "eval/test_kb_gate.py"),
     # 两条路径融合（阶段 8）：一个 /api/ask 同时走 sql / doc / caliber / clarify，
     # 同一角色 → 同一权限域，同一审计；响应形状与 SSE 事件一致。
     ("两条路径融合", "eval/test_kb_fusion.py"),

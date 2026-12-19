@@ -22,6 +22,32 @@ changelog:
   - date: 2026-12-13
     fix: escalate 价格由 0.8/2.7（误抄 Flash）修正为 10.7/32
     why: 原值让升级成本被低估约 13 倍，escalation_rate_max 的算式全错
+  - date: 2026-12-18
+    change: judging 改百炼官方：主裁 deepseek-v4.1-flash、副裁 ZHIPU/GLM-5.3-Flash
+            （即 GLM-5.3-Flash，百炼账号需开通该产品，开通后可用带厂商前缀的 id）
+    why: 用户指定用百炼的 deepseek-v4.1-flash + glm-5.3-flash；核查本机 ~/.workbuddy/models.json
+         全是用户自定义外部清单（魔搭/TokenPlan/火山/雄安），WorkBuddy 内置模型无脚本可用的稳定 API，
+         故走 DashScope 官方端点；裸 id `glm-5.3-flash` 在官方端点仍 access_denied，同产品可用 id 是 ZHIPU/GLM-5.3-Flash
+  - date: 2026-12-18
+    change: judging 改商汤 SenseNova（token.sensenova.cn）：主裁 glm-5.3、副裁 sensenova-6.8-flash-lite，
+            两者 provider 均 sensenova，密钥走 SENSENOVA_API_KEY（config/.env，已 gitignore）
+    why: 用户指定主副裁判都用商汤平台。同日核查结论：
+         ① 魔搭（ModelScope）43 个可推理模型里**没有 JudgeLRM**，用户原想换的裁判落不了地；
+         ② SenseNova 官方端点是 `https://token.sensenova.cn/v1`（**不是** api.sensenova.com.cn，
+            后者 TLS 直接报 internal error、无证书），platform.sensenova.cn 文档确认 GLM-5.3
+            在商汤平台以 id `glm-5.3` 托管，`sensenova-6.8-flash-lite` 为商汤自家模型；
+         ③ 两模型实测可用，且完整接受裁判 payload（temperature=0 / max_tokens=32768 / enable_thinking）。
+    risk: glm-5.3 资源池 **TPM 配额低**：实测连发 4 次全返回
+         `quota_exceeded_error`(code 8, "resource pool tpm exhausted")，且 5 分钟后仍未恢复 →
+         窗口远长于 1 分钟。项目二批量判（82 题 × 换序 = 164 次主裁调用）**先单发验证池子有余量**，
+         撞限只能等窗口恢复；chat() 的 429 重试（1 次）不足以跨越该窗口。
+  - date: 2026-12-18
+    change: judging 主副互换：主裁 sensenova-6.8-flash-lite（商汤）、副裁 ZHIPU/GLM-5.3-Flash（百炼）
+    why: 用户指定主裁换 sensenova-6.8-flash-lite、副裁仍用百炼 glm-5.3-flash。换主裁的真实动机是
+         治「主裁无区分度」：deepseek-v4.1-flash 判 82 条恒 True（方差 0 → 两裁 kappa 恒 0），
+         而 kappa 0.0 正是 T3 门禁 FAIL 的三项之一。副裁回百炼是因为 glm-5.3 在商汤池子里
+         TPM 撞限（上一条 risk），百炼端点没这个限制。
+    verified: 主裁实测单题双序各 5.1 s、JSON 可解析；喂残缺证据时能指出具体不支持句（有区分度）。
 
 roles:
 
@@ -110,16 +136,25 @@ roles:
   # ④ 评测裁判：能力须高于被测 + 异族 + 换序双判 + 硬判分优先
   judging:
     purpose: 语义等价 SQL 判定与「该不该反问」判定（结果集比对不需 LLM）
+    # 2026-12-18 主裁换商汤 sensenova-6.8-flash-lite（token.sensenova.cn，SENSENOVA_API_KEY）；
+    # 副裁回百炼 ZHIPU/GLM-5.3-Flash（compatible-mode，DASHSCOPE_API_KEY）。两端点各用各的密钥。
+    api_base: 主裁 https://token.sensenova.cn/v1 · 副裁 https://dashscope.aliyuncs.com/compatible-mode/v1
+    requires_env: SENSENOVA_API_KEY（主裁）+ DASHSCOPE_API_KEY（副裁）
     primary:
-      model: deepseek-v4-pro
-      family: deepseek
-      input: 12
-      output: 24
-      cache_hit: 1
+      # 商汤自家轻量模型。换它的理由不是便宜，是**有区分度**：旧主裁 deepseek-v4.1-flash
+      # 判 82 条无一条 False（方差 0 → 两裁 kappa 恒 0）；本模型喂残缺证据时会明确指出
+      # 哪一句不被支持，同一题双序结论可比。
+      model: sensenova-6.8-flash-lite
+      family: sensenova
+      provider: sensenova
+      note: 2026-12-18 实测单题双序各 5.1 s、JSON 可解析、thinking 关；TPM 未见撞限
     secondary:
-      model: glm-5.3
+      # 百炼官方。裸 id `glm-5.3-flash` 在官方端点仍 access_denied，同产品可用 id 带厂商前缀
+      model: ZHIPU/GLM-5.3-Flash
       family: glm
-      price_note: 折算约 12 / 42（$1.4 / $4.4），以智谱或千帆当日价为准
+      provider: dashscope
+      # 推理模型：reasoning 计入 max_tokens（eval/kb_judge.py 按 glm 分支抬到 32768 + 放宽超时）
+      note: reasoning-only，不能关思考（传 enable_thinking=false 直接 HTTP 400）
     rules:
       - swap_order_required       # 每对换序判两次，冲突记 tie
       - two_judge_agree           # 双裁都判赢才算赢

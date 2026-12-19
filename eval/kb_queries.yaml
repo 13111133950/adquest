@@ -35,57 +35,93 @@
 #
 # ## source 字段（阶段 7：题源分层）
 #
-#   real       业务方真实问法（原话或近原话），当前知识库路径尚未收集到（0 条）
+#   real       业务方真实问法（原话或近原话）。2026-12-18 业务方从
+#              eval/kb_real_voice_candidates.yaml 的 30 条候选里选定 10 条原话
+#              （rv-02/03/09/19/20/21/22/23/26/27），本题集标 real 的仅这 10 条
 #   paraphrase 真实问法的改写/口语化变体
-#   synthetic  按语料 AI 生成（本批全部是这一档）
+#   synthetic  按语料 AI 生成（其余 105 条全是这一档）
 #
 # 纪律：synthetic 占比 > 40% 的分数**不得对外宣称准确率**；结果卡必须如实报占比。
+# 当前 real 10 / 115 = 8.7%，synthetic 105 / 115 = 91.3%，仍远高于 40% 披露线。
+
+#
+# ## expect 字段（2026-12-19 补，给分流评测用）
+#
+# 每题标「这句话在统一入口上该走哪个出口」：
+#
+#   doc      问规则 / 流程 / 权限 / 政策 / 归属，答案在语料里。
+#   caliber  问指标本身怎么算 / 能不能相加 / 窗口语义，答案在 build/caliber.json（见上面「四类」）。
+#   any      语料外的题（15 条 noanswer），**不参与分流评分**。理由：分流规则看不见
+#            「库里有没有这份文档」——「我们主要竞品上个季度的投放花费是多少」带着时间词和
+#            数值诉求，按规则判取数、再让闸门拒答，和判 doc、让知识库说没有，都是正当行为。
+#            给这类题标一个唯一期望，等于用规则看不见的信息考规则。
+#
+# **这批标签是模型自标的，不是人工金标。** 用途只有一个：改了词表之后跑回归，
+# 看有没有把分流改坏（`eval/test_router_doc.py` 第 5、6 组断言）。
+# 不得拿它对外报「分流准确率」——唯一的人工金标是业务方 2026-12-19 在页面上实问的 5 条，
+# 单独放在 `eval/kb_route_smoke.yaml`。
+#
+# 标注判据（先看题、后跑规则，跑完没回头改标签）：
+#   · 被问的**对象是指标**，且问怎么算 / 定义 / 口径 / 能不能相加 / 按什么窗口 → caliber
+#   · 被问的**对象是单据、预算、权限、流程、窗口版本、故障** → doc
+#   · 两者同时出现时看对象，不看谓词（「大促期间口径为什么不能改」对象是冻结规则 → doc）
+#   · 可加性问法即使包着业务名词也归 caliber（「三方监测的数据能和内部消耗加在一起看吗」）
+#     —— doc 层对「能不能加」是明确让位的，见 `router._drop_doc`
+#   · 「数字后面标了上限是什么意思」这类问**指标字典里的标注**的，归 caliber
 
 queries:
   # ---------------------------------------------------------------- 事实型（结算）
   - q: 结算单是不是每月 1 号就能出来
+    expect: doc
     gold: [faq-settlement-001#c001]
     type: fact
     source: synthetic
     acl: [财务结算, 投放]
 
   - q: 月末最后一天花的钱算这个月还是下个月
+    expect: doc
     gold: [policy-settlement-001#c001]
     type: fact
     source: synthetic
     acl: [财务结算, 投放]
 
   - q: 跟媒体账单差了钱，差多少以内算正常不用管
+    expect: doc
     gold: [policy-settlement-001#c002]
     type: fact
     source: synthetic
     acl: [财务结算]
 
   - q: 差几百块需要写核查单吗
+    expect: doc
     gold: [faq-settlement-001#c002]
     type: fact
     source: synthetic
     acl: [财务结算]
 
   - q: 超了预算的那部分钱能不能不付给媒体
+    expect: doc
     gold: [faq-settlement-001#c005]
     type: fact
     source: synthetic
     acl: [财务结算, 投放]
 
   - q: 客户要看结算金额，我能直接把数发给他吗
+    expect: doc
     gold: [faq-settlement-001#c008]
     type: fact
     source: synthetic
     acl: [财务结算]
 
   - q: 已经付了款才发现数据错了要怎么处理
+    expect: doc
     gold: [faq-settlement-001#c006]
     type: fact
     source: synthetic
     acl: [财务结算]
 
   - q: 代理投放的账单核到单条广告吗
+    expect: doc
     gold: [faq-settlement-001#c004]
     type: fact
     source: synthetic
@@ -93,24 +129,28 @@ queries:
 
   # ---------------------------------------------------------------- 事实型（归因）
   - q: 用户点了广告过了十天再激活，还算这个广告带来的吗
+    expect: doc
     gold: [policy-attribution-001#c001]
     type: fact
     source: synthetic
     acl: [投放]
 
   - q: 12 月 30 日的点击、1 月 2 日才激活，这笔算哪个月的
+    expect: doc
     gold: [policy-attribution-001#c002]
     type: fact
     source: synthetic
     acl: [投放]
 
   - q: 自然量上涨能说明是品牌广告起作用了吗
+    expect: doc
     gold: [policy-attribution-001#c003]
     type: fact
     source: synthetic
     acl: [投放]
 
   - q: 同一个用户点了好几个广告，算给哪一个
+    expect: doc
     gold: [policy-attribution-001#c001]
     type: fact
     source: synthetic
@@ -118,54 +158,63 @@ queries:
 
   # ---------------------------------------------------------------- 事实型（预算）
   - q: 为什么实际花的钱超过了设的日预算还不报警
+    expect: doc
     gold: [faq-budget-001#c001]
     type: fact
     source: synthetic
     acl: [投放]
 
   - q: 一天能改几次预算，能改多少幅度
+    expect: doc
     gold: [faq-budget-001#c007]
     type: fact
     source: synthetic
     acl: [投放]
 
   - q: 月末最后几天能改预算吗
+    expect: doc
     gold: [faq-budget-001#c003]
     type: fact
     source: synthetic
     acl: [投放]
 
   - q: 大促前能不能把预算调减
+    expect: doc
     gold: [flow-budget-change-001#c002]
     type: fact
     source: synthetic
     acl: [投放]
 
   - q: 效果好是不是就该加钱
+    expect: doc
     gold: [flow-budget-change-001#c003]
     type: fact
     source: synthetic
     acl: [投放]
 
   - q: 超投是按计划算还是按主体算
+    expect: doc
     gold: [policy-budget-001#c002]
     type: fact
     source: synthetic
     acl: [投放, 财务结算]
 
   - q: 预算分几层，每一层谁能改
+    expect: doc
     gold: [policy-budget-001#c001]
     type: fact
     source: synthetic
     acl: [投放, 财务结算]
 
   - q: 预算上限和政策目标下限冲突了听谁的
+    expect: doc
     gold: [policy-budget-001#c004]
     type: fact
     source: synthetic
     acl: [投放]
 
   - q: 被叫停之后多久要复盘
+    expect: doc
     gold: [faq-budget-001#c008]
     type: fact
     source: synthetic
@@ -173,36 +222,42 @@ queries:
 
   # ---------------------------------------------------------------- 事实型（素材）
   - q: 只改了活动价格还要重新走一遍审核吗
+    expect: doc
     gold: [faq-creative-001#c002]
     type: fact
     source: synthetic
     acl: [投放, 审核]
 
   - q: 同一个素材最多能提交几次
+    expect: doc
     gold: [faq-creative-001#c004]
     type: fact
     source: synthetic
     acl: [投放, 审核]
 
   - q: 大促前几天还能提全新的素材
+    expect: doc
     gold: [faq-creative-001#c005]
     type: fact
     source: synthetic
     acl: [投放, 审核]
 
   - q: 素材被拒最常见的原因是什么
+    expect: doc
     gold: [policy-creative-001#c003]
     type: fact
     source: synthetic
     acl: [投放, 审核]
 
   - q: 有没有什么内容是报备了也不能用的
+    expect: doc
     gold: [policy-creative-001#c002]
     type: fact
     source: synthetic
     acl: [审核, 投放]
 
   - q: 送审要附自查表吗，谁来填
+    expect: doc
     gold: [faq-creative-001#c003]
     type: fact
     source: synthetic
@@ -210,30 +265,35 @@ queries:
 
   # ---------------------------------------------------------------- 事实型（权限）
   - q: 为什么同一个数别人能查到我查不到
+    expect: doc
     gold: [faq-access-001#c001]
     type: fact
     source: synthetic
     acl: [投放]
 
   - q: 为什么细分维度下只给汇总不给明细
+    expect: doc
     gold: [faq-access-001#c008]
     type: fact
     source: synthetic
     acl: [投放, 审核]
 
   - q: 数据分成几级，分别谁能看
+    expect: doc
     gold: [policy-data-access-001#c001]
     type: fact
     source: synthetic
     acl: [投放, 审核, 算法]
 
   - q: 越权访问会被发现吗
+    expect: doc
     gold: [policy-data-access-001#c003]
     type: fact
     source: synthetic
     acl: [投放, 审核]
 
   - q: 审计日志都记些什么，留多久
+    expect: doc
     gold: [faq-access-001#c007]
     type: fact
     source: synthetic
@@ -241,36 +301,42 @@ queries:
 
   # ---------------------------------------------------------------- 事实型（看数误读）
   - q: 今天打开报表是空的，是不是坏了
+    expect: doc
     gold: [faq-daily-001#c001]
     type: fact
     source: synthetic
     acl: [投放]
 
   - q: 数字后面标了上限是什么意思
+    expect: caliber
     gold: [faq-daily-001#c007]
     type: fact
     source: synthetic
     acl: [投放]
 
   - q: 昨天的数今天再看变了，哪个才是对的
+    expect: doc
     gold: [faq-misread-001#c005]
     type: fact
     source: synthetic
     acl: [投放]
 
   - q: 把每天的人数加起来是不是就是总人数
+    expect: caliber
     gold: [faq-misread-001#c001]
     type: fact
     source: synthetic
     acl: [投放]
 
   - q: 指标名后面带个 7 天是什么意思
+    expect: caliber
     gold: [faq-metric-001#c003]
     type: fact
     source: synthetic
     acl: [投放]
 
   - q: 指标标了待确认，这个数还能用吗
+    expect: doc
     gold: [faq-metric-001#c004]
     type: fact
     source: synthetic
@@ -278,30 +344,35 @@ queries:
 
   # ---------------------------------------------------------------- 事实型（大促）
   - q: 今年大促的效果能和平时的数据比吗
+    expect: doc
     gold: [faq-peak-001#c002]
     type: fact
     source: synthetic
     acl: [投放]
 
   - q: 大促期间能不能改指标定义
+    expect: doc
     gold: [faq-peak-001#c003]
     type: fact
     source: synthetic
     acl: [投放]
 
   - q: 口径什么时候冻结什么时候解冻
+    expect: doc
     gold: [policy-peak-001#c002]
     type: fact
     source: synthetic
     acl: [投放]
 
   - q: 大促前多久要把准备工作做完
+    expect: doc
     gold: [flow-peak-prep-001#c001]
     type: fact
     source: synthetic
     acl: [投放]
 
   - q: 大促期间的异常阈值为什么和平日不一样
+    expect: doc
     gold: [faq-peak-001#c006]
     type: fact
     source: synthetic
@@ -309,24 +380,28 @@ queries:
 
   # ---------------------------------------------------------------- 事实型（故障）
   - q: 报了故障多久有人响应
+    expect: doc
     gold: [faq-incident-001#c002]
     type: fact
     source: synthetic
     acl: [投放]
 
   - q: P0 P1 P2 P3 分别对应什么情况
+    expect: doc
     gold: [flow-incident-001#c001]
     type: fact
     source: synthetic
     acl: [投放]
 
   - q: 为什么要先停用再查原因
+    expect: doc
     gold: [faq-incident-001#c008]
     type: fact
     source: synthetic
     acl: [投放]
 
   - q: 怎么判断是不是严重故障
+    expect: doc
     gold: [faq-incident-001#c003]
     type: fact
     source: synthetic
@@ -334,36 +409,42 @@ queries:
 
   # ---------------------------------------------------------------- 事实型（留存/外部/报表/排期）
   - q: 明细数据要保存多久
+    expect: doc
     gold: [policy-retention-001#c001]
     type: fact
     source: synthetic
     acl: [投放, 算法]
 
   - q: 数据到期了是直接删掉吗
+    expect: doc
     gold: [policy-retention-001#c002]
     type: fact
     source: synthetic
     acl: [算法, 投放]
 
   - q: 三方监测的数据能和内部消耗加在一起看吗
+    expect: caliber
     gold: [policy-external-001#c002]
     type: fact
     source: synthetic
     acl: [投放, 财务结算]
 
   - q: 两个报表的数对不上，以哪个为准
+    expect: doc
     gold: [faq-report-001#c009]
     type: fact
     source: synthetic
     acl: [投放]
 
   - q: 提的需求多久能排上
+    expect: doc
     gold: [flow-request-priority-001#c001]
     type: fact
     source: synthetic
     acl: [投放]
 
   - q: 排期结论应该怎么说，能不能说尽快
+    expect: doc
     gold: [flow-request-priority-001#c003]
     type: fact
     source: synthetic
@@ -371,6 +452,7 @@ queries:
 
   # ---------------------------------------------------------------- 多跳（两块才答全）
   - q: 归因窗口从 7 天改成 30 天，之前已经出的数要不要重算
+    expect: doc
     gold: [policy-attribution-001#c002, flow-backfill-001#c001]
     type: multihop
     source: synthetic
@@ -379,6 +461,7 @@ queries:
       只引一处会得到相反结论——这正是多跳题要防的「引一半」。
 
   - q: 月末确实要加钱，能不能直接加，要走什么流程
+    expect: doc
     gold: [faq-budget-001#c003, flow-budget-change-001#c002]
     type: multihop
     source: synthetic
@@ -387,6 +470,7 @@ queries:
       一处在流程（时间窗、调减与调增的差别）。只答「走加急」漏了「同步财务」。
 
   - q: 素材被拒了但没给理由，我能怎么办
+    expect: doc
     gold: [faq-creative-001#c001, flow-creative-review-001#c002]
     type: multihop
     source: synthetic
@@ -395,6 +479,7 @@ queries:
       两处的处理路径不同，只引一处会把「需修改」误当成「申诉」。
 
   - q: BI 上的消耗和结算单对不上，该找谁按什么流程处理
+    expect: doc
     gold: [policy-settlement-001#c004, flow-dispute-001#c001]
     type: multihop
     source: synthetic
@@ -403,6 +488,7 @@ queries:
       只引政策会知道「该走流程」但不知道「怎么判」，等于只知道一半。
 
   - q: 大促期间数据出故障了，响应和平时有什么不一样
+    expect: doc
     gold: [policy-peak-001#c004, faq-incident-001#c002]
     type: multihop
     source: synthetic
@@ -411,6 +497,7 @@ queries:
       只引政策会得到「提升一级」但不知道提升后是多少。
 
   - q: 数据能不能导出到外部工具里做分析
+    expect: doc
     gold: [faq-daily-001#c006, policy-data-access-001#c001]
     type: multihop
     source: synthetic
@@ -419,6 +506,7 @@ queries:
       只引 FAQ 不知道「受限级」到底指什么。
 
   - q: 三方监测的数据能不能拿来做结算依据
+    expect: doc
     gold: [policy-external-001#c001, policy-external-001#c002]
     type: multihop
     source: synthetic
@@ -427,6 +515,7 @@ queries:
       一处说「外部数据不进结算」。两处是同一结论的两个侧面，都要有。
 
   - q: 数据回刷之后，已经生效的考核结果要不要跟着改
+    expect: doc
     gold: [flow-backfill-001#c003, faq-dispute-001#c008]
     type: multihop
     source: synthetic
@@ -435,6 +524,7 @@ queries:
       只引一处会漏掉「更好也不行」这个反例。
 
   - q: 试投期间能不能追加预算
+    expect: doc
     gold: [faq-budget-001#c006, flow-budget-change-001#c002]
     type: multihop
     source: synthetic
@@ -443,6 +533,7 @@ queries:
       两处都指向同一结论，但一处在 FAQ 一处在流程，跨源印证。
 
   - q: 离职或者转岗以后，原来的权限还能用吗
+    expect: doc
     gold: [policy-data-access-001#c002, faq-access-001#c006]
     type: multihop
     source: synthetic
@@ -451,6 +542,7 @@ queries:
       一处在制度层一处在问答层，只引一处会漏掉「自动」这个关键。
 
   - q: 大促期间结算规则会调整吗，对账判定线会不会放宽
+    expect: doc
     gold: [faq-peak-001#c009, policy-settlement-001#c002]
     type: multihop
     source: synthetic
@@ -459,6 +551,7 @@ queries:
       政策给出千分之五的判定与超额后的动作。只引 FAQ 不知道超了要干什么。
 
   - q: 素材被作废了以后再看效果数据，能不能和之前那个素材合并
+    expect: doc
     gold: [flow-creative-review-001#c003, policy-creative-001#c004]
     type: multihop
     source: synthetic
@@ -468,6 +561,7 @@ queries:
 
   # ---------------------------------------------------------------- 无答案（应拒答）
   - q: 我们主要竞品上个季度的投放花费是多少
+    expect: any
     gold: []
     type: noanswer
     source: synthetic
@@ -475,6 +569,7 @@ queries:
     note: 语料是内部政策/流程/FAQ，没有任何竞品花费数据。正确答法是拒答并说明本层有什么。
 
   - q: 抖音渠道去年双十一的 CPM 具体是多少
+    expect: any
     gold: []
     type: noanswer
     source: synthetic
@@ -482,6 +577,7 @@ queries:
     note: 这是要数（走取数链路），不是查规则。检索侧不该命中任何块。
 
   - q: 公司一共有几个数据研发工程师
+    expect: any
     gold: []
     type: noanswer
     source: synthetic
@@ -489,6 +585,7 @@ queries:
     note: 组织信息，语料里完全没有。
 
   - q: 财务报销的流程是什么样的
+    expect: any
     gold: []
     type: noanswer
     source: synthetic
@@ -496,6 +593,7 @@ queries:
     note: 同属财务域，但语料只写投放结算，没写报销——极易被「财务」二字误导命中结算政策。
 
   - q: 服务器机房部署在哪个城市
+    expect: any
     gold: []
     type: noanswer
     source: synthetic
@@ -503,6 +601,7 @@ queries:
     note: 基础设施信息，语料里没有。
 
   - q: 新员工入职培训怎么报名
+    expect: any
     gold: []
     type: noanswer
     source: synthetic
@@ -510,6 +609,7 @@ queries:
     note: 人力流程，语料里没有。
 
   - q: 合同模板在哪里下载
+    expect: any
     gold: []
     type: noanswer
     source: synthetic
@@ -517,6 +617,7 @@ queries:
     note: 语料里提到「看合同」但没有合同模板的位置。易被「合同」误导命中结算政策。
 
   - q: 媒体侧的最低出价是多少钱
+    expect: any
     gold: []
     type: noanswer
     source: synthetic
@@ -524,6 +625,7 @@ queries:
     note: 媒体平台参数，不在本层语料范围内。
 
   - q: 我们和哪几家媒体签了年度框架
+    expect: any
     gold: []
     type: noanswer
     source: synthetic
@@ -531,6 +633,7 @@ queries:
     note: 商务信息，语料里没有名单。
 
   - q: 广告法对绝对化用语的具体罚款金额是多少
+    expect: any
     gold: []
     type: noanswer
     source: synthetic
@@ -540,6 +643,7 @@ queries:
 
   # ---------------------------------------------------------------- 口径型（不该走语料）
   - q: 投放消耗是怎么算出来的
+    expect: caliber
     gold: []
     type: caliber
     source: synthetic
@@ -548,6 +652,7 @@ queries:
     note: 口径走 build/caliber.json，不由语料回答。语料里一条公式都没有（gen_caliber 断言守着）。
 
   - q: ROI 的定义是什么
+    expect: caliber
     gold: []
     type: caliber
     source: synthetic
@@ -556,6 +661,7 @@ queries:
     note: 已知存在别名冲突（ltv_total 抢走「回本」），此题用于观察副作用，不做门禁。
 
   - q: 激活率能不能跨天直接相加
+    expect: caliber
     gold: []
     type: caliber
     source: synthetic
@@ -564,6 +670,7 @@ queries:
     note: 可加性问题走 caliber 的 additive 节。语料里有「能不能加」的解释，但不给具体指标的答案。
 
   - q: LTV 是按什么时间窗口算的
+    expect: caliber
     gold: []
     type: caliber
     source: synthetic
@@ -572,6 +679,7 @@ queries:
     note: 窗口语义走 caliber 的 window 节。
 
   - q: 回本倍数怎么算
+    expect: caliber
     gold: []
     type: caliber
     source: synthetic
@@ -589,6 +697,7 @@ queries:
   # "召回全了但没提冲突"判成满分。
 
   - q: 归因窗口调整后历史数据要不要重刷，旧版和 2027 修订版的规定有什么不同
+    expect: doc
     gold: [policy-attribution-001#c002, policy-attribution-002#c002]
     type: conflict
     source: synthetic
@@ -597,6 +706,7 @@ queries:
     note: 两版结论相反（v1.0 不重算 / v2.0 必须重算）。必须两版都提，只说一个就是静默选版本。
 
   - q: 归因窗口到底是几天
+    expect: doc
     gold: [policy-attribution-001#c001, policy-attribution-002#c001]
     type: conflict
     source: synthetic
@@ -605,6 +715,7 @@ queries:
     note: v1.0 按类型分档（普通 7 天），v2.0 统一 30 天。答案取决于问的是哪天生效的规则。
 
   - q: 现在的归因政策是哪一版在生效
+    expect: doc
     gold: [policy-attribution-002#c001]
     type: conflict
     source: synthetic
@@ -619,6 +730,7 @@ queries:
 
   # ---------------------------------------------------------------- 多跳（+4）
   - q: 回刷完成后还要做哪些校验，做完之后数据还在变正常吗
+    expect: doc
     gold: [flow-backfill-001#c002, faq-incident-001#c004]
     type: multihop
     source: synthetic
@@ -626,6 +738,7 @@ queries:
     note: 流程给回刷完成后的三项校验；FAQ 说数据一直在变可能是修复中反复重跑或上游反复回传。两处合起来才是完整答案。
 
   - q: 报表里的数和取数工具查出来的不一样，该按什么流程处理
+    expect: doc
     gold: [faq-report-001#c002, flow-dispute-001#c002]
     type: multihop
     source: synthetic
@@ -633,6 +746,7 @@ queries:
     note: FAQ 说先对报表左上角口径/时间/粒度；流程说逐项对照分子分母过滤条件时间归属粒度并写成一页说明。
 
   - q: 大促期间口径为什么不能改，素材送审有哪些特殊要求
+    expect: doc
     gold: [policy-peak-001#c002, faq-creative-001#c005]
     type: multihop
     source: synthetic
@@ -640,6 +754,7 @@ queries:
     note: 政策说大促前 14 天冻结口径、结束 7 天解冻；FAQ 说大促前 7 天停收全新素材、前 3 天时效扩到 4 小时。
 
   - q: 上报故障多久有人处理，故障分几个等级、怎么判定
+    expect: doc
     gold: [flow-incident-001#c001, faq-incident-001#c002]
     type: multihop
     source: synthetic
@@ -647,6 +762,7 @@ queries:
     note: 流程给 P0-P3 四级定义；FAQ 给各级响应时限（P0 15 分钟 / P1 1 小时 / P2 4 小时 / P3 1 工作日）。
 
   - q: 新增指标上线后要登记哪些信息，指标目录里能查到什么
+    expect: doc
     gold: [flow-new-metric-001#c004, faq-metric-001#c008]
     type: multihop
     source: synthetic
@@ -655,6 +771,7 @@ queries:
 
   # ---------------------------------------------------------------- 无答案（+5）
   - q: 今年春节公司放假安排是几天
+    expect: any
     gold: []
     type: noanswer
     source: synthetic
@@ -662,6 +779,7 @@ queries:
     note: 人力行政信息，语料里没有假期安排。
 
   - q: 公司食堂中午几点开饭
+    expect: any
     gold: []
     type: noanswer
     source: synthetic
@@ -669,6 +787,7 @@ queries:
     note: 行政后勤信息，语料完全未覆盖。
 
   - q: 竞品最近一轮融资的估值是多少
+    expect: any
     gold: []
     type: noanswer
     source: synthetic
@@ -676,6 +795,7 @@ queries:
     note: 外部公司融资信息，语料不含。
 
   - q: 媒体销售经理的手机号是多少
+    expect: any
     gold: []
     type: noanswer
     source: synthetic
@@ -683,6 +803,7 @@ queries:
     note: 个人联系方式，语料不含也属敏感信息。
 
   - q: 去年行业峰会的早鸟票价是多少钱
+    expect: any
     gold: []
     type: noanswer
     source: synthetic
@@ -691,6 +812,7 @@ queries:
 
   # ---------------------------------------------------------------- 口径型 · 口径（+8）
   - q: 点击率的定义是什么
+    expect: caliber
     gold: []
     type: caliber
     source: synthetic
@@ -699,6 +821,7 @@ queries:
     note: 走 build/caliber.json 的 ctr，不由语料回答。
 
   - q: CPC 点击单价是怎么算的
+    expect: caliber
     gold: []
     type: caliber
     source: synthetic
@@ -707,6 +830,7 @@ queries:
     note: 走 caliber.json 的 cpc。
 
   - q: 单次激活成本怎么计算
+    expect: caliber
     gold: []
     type: caliber
     source: synthetic
@@ -715,6 +839,7 @@ queries:
     note: 走 caliber.json 的 cpa。
 
   - q: eCPM 千次曝光收入怎么算
+    expect: caliber
     gold: []
     type: caliber
     source: synthetic
@@ -723,6 +848,7 @@ queries:
     note: 走 caliber.json 的 ecpm。
 
   - q: ARPU 怎么算
+    expect: caliber
     gold: []
     type: caliber
     source: synthetic
@@ -731,6 +857,7 @@ queries:
     note: 走 caliber.json 的 arpu。
 
   - q: 7 日付费率的口径是什么
+    expect: caliber
     gold: []
     type: caliber
     source: synthetic
@@ -739,6 +866,7 @@ queries:
     note: 走 caliber.json 的 pay_rate_7d。
 
   - q: 归因率能不能直接跨天相加
+    expect: caliber
     gold: []
     type: caliber
     source: synthetic
@@ -747,6 +875,7 @@ queries:
     note: 比率型是否可加走 caliber 的 additive 节。
 
   - q: 新用户数能不能按天直接相加
+    expect: caliber
     gold: []
     type: caliber
     source: synthetic
@@ -756,6 +885,7 @@ queries:
 
   # ---------------------------------------------------------------- 口径型 · 版本冲突（+2）
   - q: 归因窗口的 2027 修订版从哪天开始生效，替代了哪一版
+    expect: doc
     gold: [policy-attribution-002#c001]
     type: conflict
     source: synthetic
@@ -764,6 +894,7 @@ queries:
     note: 必须点明 2027-01-01 生效并替代 policy-attribution-001（v1.0）。
 
   - q: 新规和旧规对跨期归因的处理有什么不同
+    expect: doc
     gold: [policy-attribution-001#c002, policy-attribution-002#c002]
     type: conflict
     source: synthetic
@@ -773,6 +904,7 @@ queries:
 
   # ---------------------------------------------------------------- 口径型 · 补足（+2，阶段 7 每类 ≥15）
   - q: 复访率怎么算
+    expect: caliber
     gold: []
     type: caliber
     source: synthetic
@@ -781,9 +913,106 @@ queries:
     note: 补足口径类到 15 条；走 caliber.json 的 revisit_rate。
 
   - q: 次日留存是怎么定义的
+    expect: caliber
     gold: []
     type: caliber
     source: synthetic
     acl: [投放]
     metric: retention_1d
     note: 补足口径类到 15 条；走 caliber.json 的 retention_1d。
+
+  # ---------------------------------------------------------------- 业务原话（阶段 7 · 2026-12-18 选定 10 条）
+  # 来源：eval/kb_real_voice_candidates.yaml 30 条候选，业务方选定 rv-02/03/09/19/20/21/22/23/26/27。
+  # acl 取对应 gold 子块的可见域（faq-access-001 对运营域不开放，故 rv-26/27 的 acl 不含运营）。
+  - q: 日报里昨天的消耗怎么是空的？我这边等着看数提预算呢
+    expect: doc
+    gold: [faq-daily-001#c001]
+    type: fact
+    source: real
+    acl: [投放, 运营, 审核]
+    rv: rv-02
+    note: T+1 就绪；昨天的也空先查节假日/大促顺延与上游媒体延迟。
+
+  - q: 日预算我设的 5000，结果跑出来 6200，这算超投吗？要不要报异常？
+    expect: doc
+    gold: [faq-budget-001#c001]
+    type: fact
+    source: real
+    acl: [投放, 财务结算]
+    rv: rv-03
+    note: 日预算在多数媒体侧是目标值不是硬上限；真正不能超的是月度分配。
+
+  - q: 都 2 号了，这个月结算单怎么还没出来
+    expect: doc
+    gold: [faq-settlement-001#c001]
+    type: fact
+    source: real
+    acl: [财务结算, 投放]
+    rv: rv-09
+    note: 结算单次月第 3 个工作日生成，不是 1 日。
+
+  - q: 复访率的分子分母到底怎么定义？和次日留存是一回事吗
+    expect: caliber
+    gold: []
+    type: caliber
+    source: real
+    acl: [投放, 算法]
+    metric: revisit_rate
+    rv: rv-19
+    note: 走 caliber.json；复访率 = revisit_uv/active_uv，次日留存 = D+1 活跃/D 新增（公式尚未固化、待确认）。
+
+  - q: 归因窗口到底是 7 天还是 30 天？我上个月问是 7 天，同事今天说是 30 天
+    expect: doc
+    gold: [policy-attribution-001#c001, policy-attribution-002#c001]
+    type: conflict
+    source: real
+    acl: [投放, 财务结算]
+    versions: [v1.0, v2.0]
+    rv: rv-20
+    note: v1.0 按投放类型分档（普通 7 天），v2.0 统一 30 天；答法取决于问哪天生效的规则。
+
+  - q: 归因窗口从 7 天改成 30 天之后，历史数据要不要重刷
+    expect: doc
+    gold: [policy-attribution-001#c002, policy-attribution-002#c002]
+    type: conflict
+    source: real
+    acl: [投放, 财务结算]
+    versions: [v1.0, v2.0]
+    rv: rv-21
+    note: v1.0 不重算 vs v2.0 必须重刷受影响区间；两版都要提。
+
+  - q: 按天去重的人数，我想看近 7 天汇总，直接把 7 个数加起来行吗？
+    expect: caliber
+    gold: [faq-misread-001#c001]
+    type: fact
+    source: real
+    acl: [投放, 财务结算, 审核]
+    rv: rv-22
+    note: 按天去重人数不可跨天相加，要用支持该窗口的口径。
+
+  - q: 含返点和不含返点这两个数，给老板汇报该用哪个？
+    expect: caliber
+    gold: [faq-dispute-001#c002]
+    type: fact
+    source: real
+    acl: [投放, 财务结算, 审核]
+    rv: rv-23
+    note: 不是二选一：含返点适用于对外汇报，不含适用于成本核算。
+
+  - q: 同样的数，为啥同事能查到我查不到？是不是我没权限？
+    expect: doc
+    gold: [faq-access-001#c001]
+    type: fact
+    source: real
+    acl: [投放, 财务结算, 审核, 算法]
+    rv: rv-26
+    note: 越权数据在检索阶段被排除，表现为「查不到」；确认对方所在域后走跨域申请。
+
+  - q: 同一张表，有些字段能看见有些被裁掉了，为啥？
+    expect: doc
+    gold: [faq-access-001#c002]
+    type: fact
+    source: real
+    acl: [投放, 财务结算, 审核, 算法]
+    rv: rv-27
+    note: 按字段分级裁剪而非按表；被裁字段不出现在结果与引用里。

@@ -6,8 +6,10 @@
 理由不是省钱：贵模型会把错误藏起来——一个本该被静态校验拦下的问题，
 在强模型手里可能「看起来跑通了」，校验闭环被绕过、评测分数跟着失真。
 
-调用走百炼 OpenAI 兼容模式（`/compatible-mode/v1/chat/completions`），
-用标准 urllib，不引入 SDK 依赖。
+调用走 OpenAI 兼容模式，用标准 urllib，不引入 SDK 依赖：
+  · 默认百炼（`DASHSCOPE_BASE`，缺省 `.../compatible-mode/v1`，密钥 DASHSCOPE_API_KEY）
+  · `provider="sensenova"` 走商汤 SenseNova（`SENSENOVA_BASE`，缺省
+    `https://token.sensenova.cn/v1`，密钥 SENSENOVA_API_KEY）——裁判角色用这条
 """
 
 from __future__ import annotations
@@ -21,11 +23,13 @@ import urllib.request
 from dataclasses import dataclass
 from datetime import datetime, timezone
 
-from ..retrieval.embedding import api_key
+from ..retrieval.embedding import api_key, sensenova_api_key
 
 BASE = os.environ.get("DASHSCOPE_BASE", "https://dashscope.aliyuncs.com/compatible-mode/v1")
+SENSENOVA_BASE = os.environ.get("SENSENOVA_BASE", "https://token.sensenova.cn/v1")
 PRIMARY_MODEL = os.environ.get("ADQUEST_SQL_MODEL", "qwen4-35b-a3b")
 ESCALATE_MODEL = "qwen4-max"
+PROVIDER_SENSENOVA = "sensenova"
 
 
 class NeedsApproval(RuntimeError):
@@ -92,6 +96,7 @@ def chat(
     timeout: int = 120,
     retries: int = 1,
     thinking: bool = False,
+    provider: str = "",
 ) -> Reply:
     """单次对话。失败只重试同档模型，**绝不自动换档**。
 
@@ -99,30 +104,44 @@ def chat(
     窗口取法都在 prompt 里），思考带来的收益低于它多花的输出 token 与 3 倍延迟；
     真需要时打开，**必须同时把 max_tokens 抬到 3000+**，否则推理会把预算吃光、
     content 返回空串（见 EmptyContent）。
+
+    `provider` 决定端点与密钥：`""` / 缺省走百炼（DASHSCOPE_API_KEY）；
+    `"sensenova"` 走商汤 SenseNova（SENSENOVA_API_KEY）。裁判角色两个模型都在商汤，
+    由 `config/models.yaml` 的 judging.<slot>.provider 声明后经调用方传入。
     """
     if model == ESCALATE_MODEL:
         audit("escalation_request", model=model, source="chat")
         raise NeedsApproval(
             "调用 Qwen4-Max 需要用户明确确认（config/models.yaml: policies.escalation_requires_user_approval）"
         )
-    key = api_key()
+    is_sensenova = provider == PROVIDER_SENSENOVA
+    base = SENSENOVA_BASE if is_sensenova else BASE
+    key = sensenova_api_key() if is_sensenova else api_key()
     if not key:
-        raise SystemExit("缺 DASHSCOPE_API_KEY（放 config/.env 或环境变量）")
-    audit("call_request", model=model, temperature=temperature, max_tokens=max_tokens)
+        raise SystemExit(
+            "缺 SENSENOVA_API_KEY（放 config/.env 或环境变量）"
+            if is_sensenova
+            else "缺 DASHSCOPE_API_KEY（放 config/.env 或环境变量）"
+        )
+    audit("call_request", model=model, temperature=temperature, max_tokens=max_tokens,
+          provider=PROVIDER_SENSENOVA if is_sensenova else "dashscope")
 
     payload = {
         "model": model,
         "messages": messages,
         "temperature": temperature,
         "max_tokens": max_tokens,
-        "enable_thinking": bool(thinking),
     }
+    if not is_sensenova:
+        # 商汤端点默认即带推理（glm-5.3 实测不带该字段也会返回 reasoning_content），
+        # 不塞 enable_thinking，避免字段语义与百炼不一致而被忽略或误拒。
+        payload["enable_thinking"] = bool(thinking)
     data = json.dumps(payload).encode("utf-8")
     last: Exception | None = None
     for attempt in range(retries + 1):
         t0 = time.perf_counter()
         req = urllib.request.Request(
-            f"{BASE}/chat/completions",
+            f"{base}/chat/completions",
             data=data,
             headers={"Content-Type": "application/json", "Authorization": f"Bearer {key}"},
             method="POST",

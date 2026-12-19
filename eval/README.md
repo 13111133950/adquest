@@ -122,21 +122,22 @@ type = single 80 / multi 30 / ambiguous 1；gold_mode = all 99 / any 12。
 
 | 评测物 | 判什么 / 内容 | 进门禁 |
 |---|---|---|
-| `eval/kb_queries.yaml` | 题库 **105 条**：fact 53 / multihop 17 / noanswer 15 / caliber 15 / conflict 5；每条带 `source`（105/105 = `synthetic`，>40% 时门禁结果卡强制披露「不得对外宣称准确率」）与 `acl`；四类各 ≥15 | 否（数据） |
-| `eval/kb_recall.py` | 四档检索 Recall@5 / MRR / 拒答阈值可分性（105 题；实测 bm25 0.8933/0.8301 → **hybrid 0.9533/0.9133 最优**） | 否（要向量服务） |
-| `eval/kb_generate.py` | 生成引用命中 / 假引用率 / 拒答正确率（90 题＝105 去 15 条 caliber；实测 cite_hit **0.9867** / fake **0.0000** / refuse_ok **0.9889**） | 否（要密钥、慢） |
-| `eval/kb_judge.py` + `src/adquest/kb/judge.py` | 忠实度裁判：**异族两裁**（`config/models.yaml` `roles.judging`：deepseek-v4-pro 主 / glm-5.3 副，拒与生成侧 qwen 同族）× **两序**（`evidence_first` / `answer_first`）；双裁都过才算忠实，报换序翻转率与两裁 Cohen's kappa；人工抽检 10% 模板 `build/kb_judge_human.yaml`（未标注 → 门禁标「未核验」） | 否（要密钥、慢） |
-| `eval/kb_gate.py` + `config/kb_gates.yaml` | 一键门禁出 `build/kb_gate_card.md` + `kb_gate_report.json`；`--offline` 只跑 9 套离线断言，默认串联 recall/generate/judge（`--reuse` 复用已有 JSON）；synthetic 占比与人工 kappa 未核验强制披露 | **是**（`--offline` 形态） |
+| `eval/kb_queries.yaml` | 题库 **115 条**：fact 60 / multihop 17 / noanswer 15 / caliber 16 / conflict 7；每条另带 `expect`（**分流期望：doc 78 / caliber 22 / any 15**——`any` 是语料外题，规则看不见库里有没有，不参与分流评分；标签为模型自标，非人工金标）；每条带 `source`（**synthetic 105 + real 10**：real 10 条是业务方从 `eval/kb_real_voice_candidates.yaml` 30 条候选里选定的 rv-02/03/09/19/20/21/22/23/26/27；synthetic 占 91.3% >40%，门禁结果卡强制披露「不得对外宣称准确率」）与 `acl`；四类各 ≥15 | 否（数据） |
+| `eval/kb_recall.py` | 四档检索 Recall@5 / MRR / 拒答阈值可分性（115 题；实测 bm25 0.9048/0.8387 → **hybrid 0.9583/0.9137 最优**） | 否（要向量服务） |
+| `eval/kb_generate.py` | 生成引用命中 / 假引用率 / 拒答正确率（99 题＝115 去 16 条 caliber；收紧提示词后实测 cite_hit **0.9762** / fake **0.0000** / refuse_ok **0.9798**，答 82 拒 17） | 否（要密钥、慢） |
+| `eval/kb_judge.py` + `src/adquest/kb/judge.py` | 忠实度裁判：**异族两裁**（`config/models.yaml` `roles.judging`：商汤 sensenova-6.8-flash-lite 主 / 百炼 ZHIPU/GLM-5.3-Flash 副，拒与生成侧 qwen 同族）× **两序**（`evidence_first` / `answer_first`）；**裁判输入含生成时的「今天」+ 程序裁决文本**（缺了会把「按 today 判出的现行/未生效」误判成证据外推断；提示词须明示这两块与证据原文**同等效力**，否则裁判照样按「证据原文里没有」判不忠实；证据必须带 `doc_id`，否则 `arbitrate()` 认不出文档、裁决文本恒空）；双裁都过才算忠实，报换序翻转率与两裁 Cohen's kappa；人工抽检按 `human_sample_rate` **分层抽样**（题型 × AI 判定，保证有方差）出 `build/kb_judge_human.yaml`（给 `--score-human` 读）+ `build/kb_judge_human.md`（人看的标注表，**不放 AI 结论**避免锚定）；`--refresh-ai` 只刷 AI 标签、不动人工标注；`--resummarize` 只按已有 rows 重算 summary（改口径不重判，忠实率分母写明剔除的调用失败数）；`--human-only` / `--resample-human` 重出人工抽检表（未标注 → 门禁标「未核验」）；**`--random-human N`** 另抽一份**简单随机**表 `build/kb_judge_human_random.yaml`（不分层、不看 AI 结论、`--seed` 固定可复现，编号 `r01…` 与分层表 `h01…` 区分）——随机表的人工忠实率**可外推**到总体并配 `judge.wilson_ci()` 的 95% 区间（正态近似在 p=1 时退化成 `[1,1]`，Wilson 给 `[0.796,1.0]`）；`--score-human --human-file <表>` 分别算分，随机表结果写 `kb_judge.json` 的 `human_random` 独立字段、不覆盖门禁读的 `human` | 否（要密钥、慢） |
+| `eval/kb_gate.py` + `config/kb_gates.yaml` | 一键门禁出 `build/kb_gate_card.md` + `kb_gate_report.json`；`--offline` 只跑 10 套离线断言，默认串联 recall/generate/judge（`--reuse` 复用已有 JSON）；synthetic 占比强制披露；**T3 人工项为报告制**（`gates.human_kappa_mode: report`，卡上打 📋 而不是 ❌——人工全判同一值时 kappa 必然退化到 0/±1、双方全判 True 时 kappa=AC1=一致率=1.0 又没有区分度，退化来自边际分布而非样本量，改回 `gate` 即恢复旧判法） | **是**（`--offline` 形态） |
 | `eval/test_chunk.py` | 切块反向可查 / FAQ 不合并 / 六标签齐全 / chunk_id 稳定 | **是** |
 | `eval/test_kb_answer.py` | 切句 / 引用可核 / 假引用必拦 / 阈值闸 / 权限闸（含反向）/ 版本冲突三段 | **是** |
 | `eval/test_kb_arbitrate.py` | 冲突裁决 **9**：权威度排序 / 版本 supersedes 与生效区间 / 同级张力两说并列不静默择一 / 过期判定 / `format_arbitration` 注入提示词 | **是** |
 | `eval/test_kb_acl.py` | 角色权限与审计 **13**：`roles.yaml` 域裁剪 / 未知角色 400 / `/api/kb/doc` 403·404·400 / 审计 JSONL 只落元数据不落正文 | **是** |
 | `eval/test_kb_incr.py` | 增量索引 **22**：doc 级 sha256 只重切变更文档 / 块级向量缓存放 `kb_vectors_<model>_<dim>.json` / 快照 corpus_vN / 回滚 / 原子替换 / changelog | **是** |
 | `eval/test_kb_queries.py` | 题库质量 **17**：字段齐全 / 题面不重复 / gold 全为子块且前缀一致 / caliber metric ∈ `build/caliber.json` / acl 合法 / 每类 ≥15 / 打印 source 占比 | **是** |
-| `eval/test_kb_judge.py` | 裁判自测 **32**：读真 models.yaml 两裁异族与不与生成侧同族 / 两序 prompt 同料异序 / `parse_reply` 各分支与截断 JSON 兜底 / 翻转与 kappa / 异常可数 | **是** |
+| `eval/test_kb_judge.py` | 裁判自测 **82**：读真 models.yaml 两裁异族/端点分开/不与生成侧同族 / 两序 prompt 同料异序 / 生成时上下文两序都带且不参与换序 / **系统提示词写明裁决块与证据同等效力、且具体规则仍须出自证据原文** / **引用编号跳号要还原原始 n（证据块标 `[E4]` 而非重编 `[E1]`）、同一父块两个 n 合并成一条证据** / 证据带 `doc_id` 且上下文含程序裁决、单文档不凭空造冲突 / **调用失败剔除分母但翻面不剔除、有 False 时失败也照算** / **`is_scored` 抽样与汇总共用一套口径**、分层抽样必含不忠实且优先「两裁都说 False」、确定性 / **人工边际为常量时 kappa=0 而一致率 0.75（退化）、并列 AC1=0.68** / **Wilson 区间：15/15 给 `[0.7961,1.0]` 而非 `[1,1]`、0/15 给 `[0,0.2039]`、k 与 n-k 镜像、越界给 None** / **随机抽样＝SRS（等于 `Random(seed).sample`，不混分层）、同 seed 可复现、剔除调用失败、不重复** / **`degen_note()` 两个退化方向都要点名：双边（人工与 AI 都全判同一值）→ 1.0 无区分度、单边 → kappa 不可读看 AC1、有区分度时不提示** / 句子切分丢标签行 / `--refresh-ai` 不动人工标注 / `parse_reply` 各分支与截断 JSON 兜底 / 翻转与 kappa / 异常可数 | **是** |
+| `eval/test_kb_gate.py` | 门禁判据自测 **17**：人工项三态（标注不足→未核验 / 够数→报告 / `gate` 模式→真判）/ **`report` 模式下 kappa=0 与双边退化 1.0 都不计入 fails** / **`gate` 模式仍照样判红（判据可回退，不是删掉了——否则就是「永远不红」的假测试）** / 结果卡四态不串（📋·✅·⚠️·❌）/ `human_kappa_mode` 从 yaml 读进来 / 拿真实分层表（n=8, kappa=0）回归一遍 | **是** |
 | `eval/test_kb_fusion.py` | 两条路径融合 **8**：`/api/ask` 四值统一入口（doc/caliber 响应形状）/ 窄角色检索侧裁剪拒答且不调模型 / 未知角色 400 / SSE 首事件 `route` / 审计落盘无正文 | **是** |
-| `eval/test_kb_ui.py` | 引用上标渲染 / 侧栏字段完整 / 403 与 404 分别提示 / 角色切换与程序裁决块渲染（**21** 条；需 node + linkedom，缺则 SKIP） | **是** |
-| `eval/test_router_doc.py` | 分流四值封闭 / 零抢单 / 知识库题 doc 判中 ≥40 / 口径优先于 doc | **是** |
+| `eval/test_kb_ui.py` | 引用上标渲染 / 侧栏字段完整 / 403 与 404 分别提示 / 角色切换与程序裁决块渲染 / **md 渲染（列表·加粗·小标题·行内代码，且列表项里的 `[n]` 仍是可点上标）** / **引用侧栏的原文也走同一渲染器（`.mdh`·`li`·不残留 `###`·`[n]` 保持字面量不当上标）** / **上标去噪（句内同编号只留首次、组内升序、跨句各自保留出处、不删正文）**（**35** 条；需 node + linkedom，缺则 SKIP） | **是** |
+| `eval/test_router_doc.py` | doc 分支六组断言：四值封闭 / 既有 148 题**零抢单** / **KB 分流准确率 ≥0.85（`kb_queries.yaml` 的 `expect`，模型自标）** / 口径优先于 doc / **业务方实问 5 条全判 doc（人工金标，`kb_route_smoke.yaml`）** / **长句兜底走 doc 不交取数** | **是** |
 
 三条规矩：
 

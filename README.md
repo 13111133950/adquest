@@ -67,13 +67,14 @@ flowchart TD
 
 > 每轮数字的由来与变化见 [阶段日志](docs/stage-log.md)。**41/41 是单次抽样，不当成绩报。**
 
-**知识库问答路径（RAG，阶段 1–8，2026-12-18）**——题库 105 条**全为合成题**（`source: synthetic` 105/105，>40% 按计划**不得对外宣称准确率**），只报内部基线：
+**知识库问答路径（RAG，阶段 1–8，2026-12-19 更新）**——题库 115 条：**业务方选定原话 10 条（`source: real`，8.7%）+ 合成题 105 条（91.3%）**，合成占比 >40% 按计划**不得对外宣称准确率**，只报内部基线：
 
 | 层面 | 指标 | 当前数字 | 能对外说吗 |
 |-|-|-|-|
-| 知识库 检索 | Recall@5 / MRR（bge-m3 hybrid，105 题） | **0.9533 / 0.9133**（bm25 0.8933 / 0.8301） | ⚠️ 合成题 |
-| 知识库 生成 | 引用命中 / 假引用率 / 拒答正确率（90 题，答 74 拒 16） | **0.9867 / 0.0000 / 0.9889** | ⚠️ 合成题 |
-| 知识库 忠实度 | 异族双裁（deepseek-v4-pro 主 / glm-5.3 副）× 换序双判（74 条答出） | 忠实率 **0.7703** / 翻转率 **0.0541** / 两裁 kappa **0.0**（n=66） → 门禁 **FAIL（3 项）**；人工抽检 kappa 未核验（0 条） | ❌ 未过门禁，如实报 |
+| 知识库 检索 | Recall@5 / MRR（bge-m3 hybrid，115 题） | **0.9583 / 0.9137**（bm25 0.9048 / 0.8387） | ⚠️ 合成占 91.3% |
+| 知识库 生成 | 引用命中 / 假引用率 / 拒答正确率（99 题，答 82 拒 17） | **0.9762 / 0.0000 / 0.9798** | ⚠️ 合成占 91.3% |
+| 知识库 忠实度 | 异族双裁（商汤 sensenova-6.8-flash-lite 主 / 百炼 ZHIPU/GLM-5.3-Flash 副）× 换序双判（82 条答出） | 忠实率 **0.9506** / 翻转率 **0.0247** / 两裁 kappa **1.0**（n=77）；人工抽检 8/8 已标（8 条全判忠实）→ 一致率 **0.75** / AC1 **0.68** / kappa **0.0（退化值：人工边际为常量使 pe=po，不是分歧）** | ✅ 忠实度过门禁；人工 kappa 那项红，判据待业务方拍板 |
+| 知识库 分流 | 统一入口 `/api/ask` 判得对不对（100 条带 `expect` 标签 + 5 条业务方实问） | 改前 **0.630** → 改后 **1.000**；业务方实问 5 条 **2/5 → 5/5**；既有 148 题 doc 抢单 0 条 | ⚠️ 标签是模型自标（1.000 属自证）；人工金标只有 5 条 |
 
 知识库路径与受控取数共用同一个入口 `/api/ask`（按问法分流到取数 / 口径 / 知识库 / 反问）、同一套角色权限（检索侧裁剪）与同一份审计日志；结果卡 `build/kb_gate_card.md`，施工记录 `docs/stage-kb-4-8.md`。
 
@@ -142,15 +143,15 @@ uv run python scripts/gen_data.py && uv run python scripts/load.py && uv run pyt
 uv run python eval/test_validator.py    # 校验器 72 条 + gold 33/33
 uv run python eval/test_clarify.py      # 三个出口的判据 181 条
 uv run python eval/test_refuse.py       # 拒答话术 21 条
-uv run python eval/gate.py --offline     # 29 套离线自测（约 70 s，含知识库/融合全部断言）
-uv run python eval/kb_gate.py --offline  # 知识库路径专用离线卡（9 套断言，可单独出 build/kb_gate_card.md）
+uv run python eval/gate.py --offline     # 30 套离线自测（约 85 s，含知识库/融合全部断言）
+uv run python eval/kb_gate.py --offline  # 知识库路径专用离线卡（10 套断言，可单独出 build/kb_gate_card.md）
 ```
 
 **③ 复现全部数字（调模型，约 ¥1）**
 
 ```bash
 uv run python eval/gate.py --repeat 3   # 检索 + 41 条合成 ×3 + 62 条真实 ×3，出 build/gate_card.md
-uv run python eval/kb_gate.py           # 知识库路径：105 题检索 + 90 题生成 + 忠实度裁判，出 build/kb_gate_card.md
+uv run python eval/kb_gate.py           # 知识库路径：115 题检索 + 99 题生成 + 忠实度裁判，出 build/kb_gate_card.md
 ```
 
 <details>

@@ -16,13 +16,31 @@ gates:
   fake_cite_rate_max: 0.0       # 回答出现无法核对编号的比例（引用闸拦下后应为 0）
   refuse_accuracy_min: 0.90     # 无答案题拒答 + 有答案题不拒答
   faithfulness_min: 0.90        # 异族双裁 × 换序双判「忠实」的比例
+  # 人工抽检 kappa 的定位：report = 报数不判红（默认）；gate = 旧行为（真判 PASS/FAIL）。
+  # 2026-12-19 业务方拍板改 report，理由见文件末尾 notes 第 4 条。
+  human_kappa_mode: report
 
 disclosure:
   synthetic_share_max_external: 0.40   # 超过此占比不得对外宣称准确率（计划阶段 7 风险 1）
   class_min_per_type: 15               # 四类题每类下限
   human_sample_rate: 0.10              # 人工抽检比例（计划阶段 7 核心动作 3）
+  kappa_min_n: 5                       # 人工 kappa 低于此条数**不判**，只记录数值
 
 notes:
   - 首版阈值未业务确认；改动前先重跑 eval/kb_gate.py 看各项实测与误伤
   - 人工抽检 kappa 目前**未执行**（需业务方/人工标注）；门禁卡显式标「未核验」，
     不得用「裁判间一致 kappa」冒充「人工抽检 kappa」
+  - kappa_min_n 的理由：标注数少时 `pe` 由 0/1 极值构成，kappa 只会是 0 / ±1，
+    算出来的是「没意义」不是「差」。2026-12-19 标了 2 条（均人工判忠实、AI 因换序
+    翻面判不忠实）→ kappa 0.0，曾把门禁从 PASS 直接打成 FAIL；故低于 5 条只记录不判
+  - human_kappa_mode 取 report 的理由（2026-12-19 业务方拍板，不是为过门禁而放宽）：
+    人工 kappa 这一项**在结构上判不出东西**，三种情况都会退化——
+    ① 人工判全同一个值（8/8 全忠实、15/15 全忠实都出现过）→ pe 被拉成等于 po，kappa 必为 0 或 ±1；
+    ② 人工与 AI 都全判 True → kappa = AC1 = 一致率 = 1.0，同样没有区分度（没有反例可分）；
+    ③ 双方都全判 False → 与 ② 同构。
+    **退化来自边际分布、不来自样本量**，所以「多标几条」解决不了；人工侧能说的话只有
+    「比例 + Wilson 区间」。故改为报告制：结果卡用 📋 标记、只报数并写清退化原因，
+    红绿仍由 T3 的机器判据（忠实率 / 翻转率 / 两裁 kappa）负责。
+    要恢复旧判法把本项改成 gate 即可（代码里保留了那条分支）。
+  - 人工侧的两个数字分工固定：分层表（build/kb_judge_human.yaml）只用来算一致性，
+    随机表（build/kb_judge_human_random.yaml）只用来估总体率 + Wilson 区间，两者不互相代用

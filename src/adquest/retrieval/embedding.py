@@ -84,6 +84,16 @@ def siliconflow_api_key() -> str | None:
     return os.environ.get("SILICONFLOW_API_KEY")
 
 
+def sensenova_api_key() -> str | None:
+    """商汤 SenseNova Key：只从环境变量 / config/.env 读，报错不回显。
+
+    2026-12-18 起裁判（judging 角色）走商汤端点，密钥独立于百炼，
+    避免把商汤 key 塞进 DASHSCOPE_API_KEY 造成混用。
+    """
+    load_env()
+    return os.environ.get("SENSENOVA_API_KEY")
+
+
 def _post(url: str, payload: dict, headers: dict | None = None, timeout: int = 60,
           direct: bool = False) -> dict:
     """`direct=True` 绕过 HTTP_PROXY，只用于本地服务。

@@ -6,7 +6,7 @@
 都能由程序断言（见 ``reviewer.py``），模型只用来兜底「语义是否满足需求」这一件。
 
 双判纪律（来自 config/models.yaml 的 judging 角色）：
-  · **异族**：两名裁判来自不同模型族（primary deepseek / secondary glm），
+  · **异族**：两名裁判来自不同模型族（primary glm / secondary sensenova），
     同族裁判配置直接拒绝（RubricError），不让一个模型自己同意自己；
   · **换序**：同一个裁判对同一份产物判两次——一次「规格在前、SQL 在后」，
     一次「SQL 在前、规格在后」。两次结论不一致 = 位置翻面（flipped），该裁判不算通过；
