@@ -4,6 +4,7 @@ name: offline-gate
 # 全部数据在 runner 上由固定种子现场生成（data/ 与 *.duckdb 不入库；唯一随库入库的是交付表 CSV）。
 # 需要仓库 Secret：SILICONFLOW_API_KEY（硅基流动免费 bge-m3 向量，查句向量用；
 #   取数 / 知识库检索的向量档依赖它，缺了向量相关自测会失败 —— 在 Settings → Secrets and variables → Actions 里配置）。
+# 失败时本工作流会把关键失败行输出为 ::error 注解 + 上传 gate.log / kb_gate.log 到 artifact，方便不开日志页也能定位。
 
 on:
   push:
@@ -49,11 +50,57 @@ jobs:
         run: npm install --no-save linkedom
         continue-on-error: true
 
+      # 预检：Secret 是否为空 + 硅基流动能否通、Key 是否有效、bge-m3 返回维度。
+      # 失败原因直接写成 ::error 注解（不打印 Key 本身）。
+      - name: Preflight (SILICONFLOW_API_KEY secret + reachability)
+        run: |
+          if [ -z "${SILICONFLOW_API_KEY:-}" ]; then
+            echo "::error title=缺少 Secret SILICONFLOW_API_KEY::仓库 Secrets 里没有 SILICONFLOW_API_KEY（或配成了 Environment secret）。Settings → Secrets and variables → Actions → Repository secrets 新建必填，值与本地 config/.env 一致。"
+            exit 1
+          fi
+          echo "key present: len=${#SILICONFLOW_API_KEY}"
+          code=$(curl -s -o /tmp/emb.json -w '%{http_code}' --max-time 45 \
+            -H "Authorization: Bearer ${SILICONFLOW_API_KEY}" \
+            -H 'Content-Type: application/json' \
+            -d '{"model":"BAAI/bge-m3","input":["ping"],"encoding_format":"float"}' \
+            https://api.siliconflow.cn/v1/embeddings) || code=000
+          dim=$(python3 -c "import json;d=json.load(open('/tmp/emb.json'));print(len(d['data'][0]['embedding']))" 2>/dev/null || true)
+          if [ "$code" != "200" ] || [ -z "$dim" ]; then
+            body=$(tr -d '\r\n' < /tmp/emb.json | head -c 300 | sed 's/%/%25/g')
+            echo "::error title=SiliconFlow 预检失败::HTTP ${code} dim=${dim:-none} body=${body}"
+            exit 1
+          fi
+          echo "preflight ok: HTTP 200, bge-m3 dim=${dim}"
+
       - name: Offline gate (30 suites, no model calls)
-        run: uv run python eval/gate.py --offline
+        run: |
+          set +e
+          mkdir -p build
+          uv run python eval/gate.py --offline 2>&1 | tee build/gate.log
+          rc=${PIPESTATUS[0]}
+          if [ "$rc" != "0" ]; then
+            grep -n -E "FAIL|Error|Traceback|Exception|SystemExit|异常|失败|缺" build/gate.log \
+              | head -25 | while IFS= read -r line; do
+              msg=$(printf '%s' "$line" | tr -d '\r' | sed 's/%/%25/g' | head -c 450)
+              echo "::error title=gate FAIL::${msg}"
+            done
+            exit "$rc"
+          fi
 
       - name: Knowledge-base path offline gate (10 suites)
-        run: uv run python eval/kb_gate.py --offline
+        run: |
+          set +e
+          mkdir -p build
+          uv run python eval/kb_gate.py --offline 2>&1 | tee build/kb_gate.log
+          rc=${PIPESTATUS[0]}
+          if [ "$rc" != "0" ]; then
+            grep -n -E "FAIL|Error|Traceback|Exception|SystemExit|异常|失败|缺" build/kb_gate.log \
+              | head -25 | while IFS= read -r line; do
+              msg=$(printf '%s' "$line" | tr -d '\r' | sed 's/%/%25/g' | head -c 450)
+              echo "::error title=kb_gate FAIL::${msg}"
+            done
+            exit "$rc"
+          fi
 
       - name: Upload gate cards
         if: always()
@@ -63,6 +110,8 @@ jobs:
           path: |
             build/gate_card.md
             build/gate_report.json
+            build/gate.log
             build/kb_gate_card.md
             build/kb_gate_report.json
+            build/kb_gate.log
           if-no-files-found: ignore
