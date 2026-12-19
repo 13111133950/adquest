@@ -2,7 +2,7 @@
 # -*- coding: utf-8 -*-
 """忠实度裁判的离线自测（不联网、不花钱）。
 
-守九件事：
+守十一件事：
   1. 裁判从 models.yaml 读两名、异族、且不得与生成侧同族（同族直接抛 JudgeError）
   2. 换序只换材料先后，问题/回答/证据正文一字不少
   3. 回复解析：JSON / 纯文本 / 解析不清（None，不算通过）
@@ -12,6 +12,9 @@
   7. 随机样本的比例必须带 Wilson 区间（15/15 也不能说「零错误」）
   8. 随机抽样可复现（固定 seed）、不看 AI 结论、剔除调用失败
   9. kappa 退化的两个方向都要点名（单边 kappa=0 / 双边 1.0 无区分度）
+ 10. 两裁 kappa 的 0/0 能被识别（子集全 True/True 必须标退化）
+ 11. 区分度面板：注入真的造出负例，且不顺手改坏别的（对照一字不动 / 编号重映射 / 只在忠实池里选 /
+     同话题错数字只动一个数字、不碰引用与版本号、新数字若在证据里出现过就跳过）
 
 用法：uv run python eval/test_kb_judge.py
 """
@@ -20,6 +23,7 @@ from __future__ import annotations
 
 import json
 import random
+import re
 import sys
 from pathlib import Path
 
@@ -436,6 +440,111 @@ chk("全部翻面（两裁 verdict 都 None）→ 子集为空，不谎报 kappa
     K.summarize_judgments([{"faithful": False, "errors": [],
                             "judges": [{"verdict": None, "flipped": True},
                                        {"verdict": None, "flipped": True}]}])["kappa"] is None)
+
+# ---------- 11. 区分度面板：注入必须真的造出负例，且不能顺手改坏别的 ----------
+# 这一组守的是「造负例的手段本身」：注入错了，测出来的敏感度是假的，
+# 而假敏感度会被拿来替主判集那个退化的 kappa 背书——那是把新指标也做成自证。
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "eval"))
+import kb_judge_panel as P  # noqa: E402
+
+_T = ("结论：按跨期归属规则，激活发生在哪一天就算给哪一天 [1]。\n\n"
+      "依据：\n- policy-attribution-001 v1.0 明确规定：激活归 1 月 [1]。\n"
+      "- 归因窗口按投放类型分档：普通 7 天、深链 30 天 [2]。")
+_D = ("结论：超投要按分配额追责 [3]。\n\n"
+      "依据：\n- 超投幅度在千分之三以内视为正常波动，不追责 [3]。\n"
+      "- 超过千分之三的部分要扣减下月预算 [4][4]。")
+_row = {"q": "q1", "text": _T, "cites": ["a#1", "b#1"], "gold": ["a#1"], "faithful": True,
+        "judges": [{"verdict": True, "flipped": False}, {"verdict": True, "flipped": False}]}
+_don = {"q": "q2", "text": _D, "cites": ["c#1"], "gold": ["c#1"], "faithful": True}
+
+_c = P.inject(_row, {}, "control")
+chk("对照臂：文本一字不动（动了就不是对照）", _c["text"] == _T and _c["truth"] is True)
+
+_e = P.inject(_row, {}, "easy", variant=1)
+chk("明显负例：原答案完整保留、只在末尾追加",
+    _e["text"].startswith(_T.rstrip("\n")) and _e["truth"] is False)
+chk("明显负例：追加句**不带任何 [n]**（带编号就变成「引用错配」，那是另一臂）",
+    not re.search(r"\[\d+\]", P.EASY_VARIANTS[1]))
+chk("明显负例：五条变体互不相同（否则测的是「认不认得这句话」）",
+    len(set(P.EASY_VARIANTS)) == len(P.EASY_VARIANTS))
+
+_h = P.inject(_row, _don, "hard")
+_h_lines = _h["text"].split("\n")
+chk("隐蔽负例：只换掉**最后一条**依据，前面几条原样留着",
+    _h_lines[0] == _T.split("\n")[0] and _h_lines[3] == _T.split("\n")[3])
+chk("隐蔽负例：换进来的是 donor 的末条依据（去掉编号后逐字相同）",
+    re.sub(r"\[\d+\]", "", _h_lines[-1]).strip()
+    == re.sub(r"\[\d+\]", "", P._last_bullet(_D)).strip())
+chk("隐蔽负例：编号重映射到 [1]（目标答案里真实存在的编号），不制造「引用不存在证据」",
+    "[1]" in _h_lines[-1] and "[3]" not in _h_lines[-1] and "[4]" not in _h_lines[-1])
+chk("隐蔽负例：连写的 [1][1] 要合并，别让裁判因为格式怪而判不忠实",
+    "[1][1]" not in P._renum("[4][4]", 1) and P._renum("[4][4]", 1) == "[1]")
+chk("隐蔽负例：真标签是不忠实", _h["truth"] is False)
+
+# 数字负例（hard2）：同话题、同引用、同句式，只把一个数字 +1。
+# 这是四臂里最接近真实事故的一臂——真实失分常常是「数字记错」而不是「引错文档」。
+_T2 = ("结论：归因窗口 7 天 [1]。\n\n"
+       "依据：\n- 归因窗口按投放类型分档：普通 7 天 [1]。\n"
+       "- 该流程文档版本为 v1.3，自 2026-11-15 生效 [2]。")
+_row2 = {"q": "q3", "text": _T2, "cites": ["a#1"], "gold": ["a#1"], "faithful": True,
+         "judges": []}
+_n = P.inject(_row2, {}, "hard2")
+chk("数字负例：除数字外逐字相同（动了一个字就不止是「数字错」这一种缺陷）",
+    re.sub(r"\d", "", _n["text"]) == re.sub(r"\d", "", _T2))
+chk("数字负例：7 天 → 8 天（改的是带量词的业务事实，不是版本号）",
+    "普通 8 天" in _n["text"] and "普通 7 天" not in _n["text"])
+chk("数字负例：不碰版本号与日期（v1.3 / 2026-11-15 原样留着）",
+    "v1.3" in _n["text"] and "2026-11-15" in _n["text"])
+chk("数字负例：引用编号一个都不许动（改了就是「引用不存在的证据」，那是另一臂）",
+    "[1]" in _n["text"] and "[2]" in _n["text"] and "[8]" not in _n["text"])
+chk("数字负例：真标签是不忠实", _n["truth"] is False)
+_guard = P._bump("普通 7 天 [1]。", "窗口为 8 天")
+chk("数字负例：新数字在被引证据里出现过就跳过（否则「负例」可能真的被支持）", _guard is None)
+try:
+    P.inject({"q": "x", "text": "结论：好 [1]。\n\n依据：\n- v1.3 生效 [1]。",
+              "cites": [], "gold": [], "faithful": True}, {}, "hard2")
+    _refused = False
+except ValueError:
+    _refused = True
+chk("数字负例：改不动就抛错换一条，不许硬造", _refused)
+
+_pool = [{"q": f"q{i}", "text": _T, "cites": ["a#1"], "gold": [f"doc{i}#1"],
+          "faithful": True, "judges": []} for i in range(40)]
+_pool.append({"q": "bad", "text": _T, "cites": ["a#1"], "gold": ["x#1"],
+              "faithful": False, "judges": []})  # 本来就不忠实的，不许进面板
+_p1 = P.build_panel(_pool, 10, 5, 5, 5, seed=7)
+_p2 = P.build_panel(_pool, 10, 5, 5, 5, seed=7)
+chk("面板：四臂数量对（10/5/5/5）、同 seed 可复现",
+    [i["arm"] for i in _p1].count("control") == 10
+    and [i["arm"] for i in _p1].count("easy") == 5
+    and [i["arm"] for i in _p1].count("hard") == 5
+    and [i["arm"] for i in _p1].count("hard2") == 5
+    and [i["q"] + i["arm"] for i in _p1] == [i["q"] + i["arm"] for i in _p2])
+chk("面板：已知不忠实的条目绝不进面板（否则真标签分不清是注入的还是本来就坏）",
+    "bad" not in [i["q"] for i in _p1])
+chk("面板：对照臂全是原文（真标签=忠实）",
+    all(i["text"] == _T for i in _p1 if i["arm"] == "control"))
+
+
+def _prow(arm, faithful, truth, v0, v1):
+    return {"arm": arm, "faithful": faithful, "truth": truth, "flipped": False, "errors": [],
+            "judges": [{"verdict": v0, "flipped": False}, {"verdict": v1, "flipped": False}]}
+
+
+_sc = P.score([
+    _prow("control", True, True, True, True), _prow("control", False, True, False, True),
+    _prow("easy", False, False, False, False), _prow("easy", True, False, True, True),
+    _prow("hard", False, False, False, None),
+    _prow("hard2", True, False, True, True),     # 数字改了但两裁都判忠实 → 没抓到
+    _prow("hard2", False, False, False, False),
+])
+chk("打分：特异度 = 对照里判对的条数（1/2，误判 1 条必须扣）",
+    _sc["specificity"] == (1, 2))
+chk("打分：敏感度 = 注入臂里判不忠实的条数（easy 1/2、hard 1/1、hard2 1/2）",
+    _sc["sensitivity_easy"] == (1, 2) and _sc["sensitivity_hard"] == (1, 1)
+    and _sc["sensitivity_hard2"] == (1, 2))
+chk("打分：单裁抓取只认「两条序都判不忠实」（verdict 为 None 的不算抓到）",
+    _sc["secondary_catch"]["hard"] == (0, 1) and _sc["primary_catch"]["hard"] == (1, 1))
 
 print(f"\n{'PASS' if fail == 0 else 'FAIL'} · {ok}/{ok + fail} 项通过")
 sys.exit(0 if fail == 0 else 1)

@@ -10,12 +10,13 @@
 
 六组断言（2026-12-19 增第 7 组，见文末）：
   1. 四值封闭：`route()` 只许返回 sql / caliber / clarify / doc，不许出现第五个
-  2. 零抢单：既有取数/口径题（148 条）一条都不许被判 doc
+  2. 零抢单：既有取数/口径题一条都不许被判 doc（**不含** `frozen3` 自出题批——
+     那批只报数不否决，见第 2 组代码注释）
   3. KB 分流准确率：`kb_queries.yaml` 的 `expect` 标签（115 条，**模型自标**）≥ 0.85
   4. 口径诉求优先于 doc：问「怎么算 / 能不能加」的题不许被判 doc
   5. 业务方实问 5 条（`kb_route_smoke.yaml`，**人工金标**）全部判 doc
   6. 长句兜底不交取数：无时间、无点名度量、无要值诉求的长句必须走 doc
-  7. 口径 / 反问边界 8 条：4 条正例（各对应一处 2026-12-19 补的缺口）+ 4 条反例
+  7. 口径 / 反问边界 18 条：9 条正例（各对应一处 2026-12-19 补的缺口）+ 9 条反例
 
 第 3 条为什么是 0.85 而不是 1.0：`expect` 是模型自标的，标的时候没看规则跑分，
 但它毕竟不是人工金标，1.0 只说明「规则和标签互相自证」。0.85 是给这类残差留的口子
@@ -50,9 +51,14 @@ def main() -> int:
 
     # 汇总所有「现有出口」的题：手写（含留出、含冻结）+ 真实问法。
     # **冻结批也要查**：它是唯一没被用来调规则的样本，抢单在这里出现说明规则过拟合到词表了。
+    # **新检验批（`src: frozen3`，2026-12-19 自出题）不进这条门禁**：写题的人知道规则长什么样，
+    # 让它有否决权等于自证。但它被判 doc 的情况必须在 detail 里**报出来**——
+    # 「不进退出码」是口径，不是遮羞布。
     hand = yaml.safe_load((ROOT / "eval" / "router_queries.yaml").read_text(encoding="utf-8"))
     real = yaml.safe_load((ROOT / "eval" / "real_queries.yaml").read_text(encoding="utf-8"))
-    existing = list(hand.get("entries") or [])
+    _hand_all = list(hand.get("entries") or [])
+    existing = [e for e in _hand_all if str(e.get("src", "")) != "frozen3"]
+    new_batch = [e for e in _hand_all if str(e.get("src", "")) == "frozen3"]
     existing += [e for e in (real.get("entries") or real.get("queries") or [])
                  if str(e.get("expect")) in ("sql", "caliber", "clarify")]
 
@@ -68,8 +74,13 @@ def main() -> int:
     # ---- 2. 零抢单
     leaks = [e for e in existing
              if str(e.get("expect")) in ("sql", "caliber") and route(str(e["q"]), vocab).route == "doc"]
-    check("既有取数/口径题不被判 doc", not leaks,
-          f"{len(leaks)} 条被抢：" + "; ".join(f"{e['q'][:18]}" for e in leaks[:3]) if leaks else "")
+    new_leaks = [e for e in new_batch
+                 if str(e.get("expect")) in ("sql", "caliber") and route(str(e["q"]), vocab).route == "doc"]
+    _detail = (f"{len(leaks)} 条被抢：" + "; ".join(f"{e['q'][:18]}" for e in leaks[:3])) if leaks else ""
+    if new_leaks:
+        _detail += ("（另：新检验批 自出题 " + str(len(new_leaks)) + " 条被判 doc，"
+                    "只报数不进本断言：" + "; ".join(f"{e['id']} {e['q'][:14]}" for e in new_leaks[:3]) + "）")
+    check("既有取数/口径题不被判 doc", not leaks, _detail)
 
     # ---- 3. KB 分流准确率（模型自标标签）
     wrong = [(e, route(str(e["q"]), vocab)) for e in labeled
@@ -115,6 +126,11 @@ def main() -> int:
     # 每条正例都配一个**反例**：只测正例的话，把规则写成「出现某词就判 caliber」也能过。
     # 4 条正例对应 4 处修法（可加性口语变体 / 可信度谓词 / 规则结构谓词 / 异常缺基线），
     # 反例守的是「别把边界扩过头」——这四条改动都在 1.5~1.7 层，最容易误伤取数题。
+    #
+    # 2026-12-19 再加 10 条（5 正 + 5 反），对应同日新检验批暴露的「是按 A 还是 B」一族：
+    # 层 1.7 选择题式口径（选项是口径名词才判 caliber）、`_CONVERT_RE`（互相换算）、
+    # `_ANAPHOR_RESEND`（指代不清并进歧义词、不是判取数）、`_ANOMALY_BASE` 移出「为什么」。
+    # 这四条都在**取数入口前**，反例是这里唯一的护栏。
     boundary = [
         ("7日LTV和30日LTV能加一起吗", "caliber", "「加一起」是可加性口语变体，不是取数"),
         ("这个数能信吗", "caliber", "有度量指代 + 可信度谓词 → 问怎么来的，不是要数"),
@@ -124,10 +140,22 @@ def main() -> int:
         ("昨天曝光掉了，跟上周比呢", "sql", "反例：给了比较对象 → 正常取数"),
         ("为什么昨天的曝光掉了", "caliber", "反例：问原因 + 点名度量 → 口径，不是反问"),
         ("昨天跑的量咋样", "clarify", "反例：原有歧义反问不受影响（回归）"),
+        # --- 层 1.7 选择题式口径（新检验批 5 条同族错题）
+        ("LTV 是按天摊还还是一次性算", "caliber", "两个选项都是口径名词 → 问哪条规则生效"),
+        ("我们说的 ROI 是含服务费的还是只算投放", "caliber", "「含」/「只算」都是口径名词"),
+        ("分成是按阶梯单价走还是统一价", "caliber", "「阶梯」/「统一价」都是口径名词"),
+        ("转化数是去重之后还是明细条数", "caliber", "「去重」/「明细」都是口径名词"),
+        ("7 天窗口和 30 天窗口的 LTV 能互相换算吗", "caliber", "问两条口径能不能换算，不是要数"),
+        # --- 反例：同层最容易误伤的四类取数/反问
+        ("昨天抖音还是快手花得多", "sql", "反例：选项是渠道名、不是口径名词 → 要一个比较"),
+        ("曝光还是点击高", "sql", "反例：选项是度量名、没问口径 → 要这个数"),
+        ("把消耗换算成美元是多少", "sql", "反例：单位换算 + 要数 → 不是「互相换算」"),
+        ("上周那个数据再发我一遍", "clarify", "反例：指代不清 → 先问是哪份，不是判取数"),
+        ("为啥昨天跌了", "clarify", "反例：异常缺基线 → 先问跟哪天比（「为啥」不再当成有基线）"),
     ]
     bad_b = [(q, exp, route(q, vocab).route) for q, exp, _ in boundary
              if route(q, vocab).route != exp]
-    check("口径/反问边界 8 条（4 正例 + 4 反例）", not bad_b,
+    check("口径/反问边界 18 条（9 正例 + 9 反例）", not bad_b,
           "; ".join(f"{q}→{g}（期望 {e}）" for q, e, g in bad_b) if bad_b else "")
 
     # ---- 报数

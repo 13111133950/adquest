@@ -158,3 +158,50 @@ entries:
   - {id: f23, q: 昨天的留存, expect: sql, src: frozen, kind: synthetic}
   - {id: f24, q: 指标口径表在哪, expect: caliber, src: frozen, kind: synthetic}
   - {id: f25, q: 昨天消耗、激活、收入都要, expect: sql, src: frozen, kind: synthetic}
+
+  # ---------------- 新检验批（frozen3）：2026-12-19 自出题 ----------------
+  # **为什么再造一批**：frozen 那 25 条被修过 5 条后已降级为回归集（见上），
+  # 仓库里的「泛化水平」变成空的。这一批补的是那个空位。
+  #
+  # ⚠️ **2026-12-19 当日即破例，账记在这里，别读错**：
+  # - 首跑 **0.680（17/25）**，错 8 条，其中 5 条同族（「是按 A 还是 B」的口径选择题），
+  #   加上 `g10 能互相换算吗`、`g24 再发我一遍`、`g25 为啥昨天跌了`，共 8 条。
+  # - 业务方要求先修这一族句式级缺口，我**据此改了 `router.py`**（层 1.7 选择题式 +
+  #   换算问法 + 指代重发 + `_ANOMALY_BASE` 移出「为什么」）。
+  # - 修完复跑 **1.000（25/25）**。**这个 1.000 不是泛化水平，是回归结果**——
+  #   和 frozen 那批走的是同一条路：先报干净数，再据此改规则，然后那批就降级。
+  # - 所以 `0.680` 与 `1.000` **都不能对外当「泛化」引用**：前者是「已作废的干净读数」
+  #   （它当时确实干净，但题已被看光），后者是「修题后的回归通过」。
+  #
+  # **现在它能证明什么、不能证明什么**：
+  # - 能证明：这 25 条说法现在都接得住（回归）。
+  # - 不能证明：任何关于「没见过的话」的泛化水平——泛化再次变成空的。
+  #   出题人与调规则人本来就同一个（题是看过规则后写的），现在又加一层「照着错题改规则」。
+  # - 因此它**不进门禁、不进退出码**，单独报一行；引用时必须带上「已降级」。
+  #
+  # 配比：口径 10 / 取数 10 / 反问 5（沿用 frozen 的三值口径，不含 doc，保证与上一批可比）。
+  - {id: g01, q: LTV 是按天摊还还是一次性算, expect: caliber, src: frozen3, kind: synthetic}
+  - {id: g02, q: 我们说的 ROI 是含服务费的还是只算投放, expect: caliber, src: frozen3, kind: synthetic}
+  - {id: g03, q: 留存是次日留存还是滚动 24 小时, expect: caliber, src: frozen3, kind: synthetic}
+  - {id: g04, q: 曝光和展现这俩是不是同一个东西, expect: caliber, src: frozen3, kind: synthetic}
+  - {id: g05, q: CPA 的分母是激活还是注册, expect: caliber, src: frozen3, kind: synthetic}
+  - {id: g06, q: 结算金额和账单金额差在哪儿, expect: caliber, src: frozen3, kind: synthetic}
+  - {id: g07, q: 分成是按阶梯单价走还是统一价, expect: caliber, src: frozen3, kind: synthetic}
+  - {id: g08, q: 转化数是去重之后还是明细条数, expect: caliber, src: frozen3, kind: synthetic}
+  - {id: g09, q: 两个系统同一天的消耗对不上，哪个口径算数, expect: caliber, src: frozen3, kind: synthetic}
+  - {id: g10, q: 7 天窗口和 30 天窗口的 LTV 能互相换算吗, expect: caliber, src: frozen3, kind: synthetic}
+  - {id: g11, q: 上周各渠道的曝光拉一下, expect: sql, src: frozen3, kind: synthetic}
+  - {id: g12, q: 本月累计消耗多少了, expect: sql, src: frozen3, kind: synthetic}
+  - {id: g13, q: 昨天花钱最多的前五个素材, expect: sql, src: frozen3, kind: synthetic}
+  - {id: g14, q: 按小时拆一下昨天的激活, expect: sql, src: frozen3, kind: synthetic}
+  - {id: g15, q: 近 7 天平均每天的收入, expect: sql, src: frozen3, kind: synthetic}
+  - {id: g16, q: 上个月和这个月的结算放一起对比, expect: sql, src: frozen3, kind: synthetic}
+  - {id: g17, q: 哪个媒体的 CPA 最低, expect: sql, src: frozen3, kind: synthetic}
+  - {id: g18, q: 昨天抖音来的新增有多少, expect: sql, src: frozen3, kind: synthetic}
+  - {id: g19, q: 算一下 30 日 LTV, expect: sql, src: frozen3, kind: synthetic}
+  - {id: g20, q: 前天各政策的消耗, expect: sql, src: frozen3, kind: synthetic}
+  - {id: g21, q: 量不太对, expect: clarify, src: frozen3, kind: synthetic}
+  - {id: g22, q: 帮我看下那个数, expect: clarify, src: frozen3, kind: synthetic}
+  - {id: g23, q: 最近怎么样, expect: clarify, src: frozen3, kind: synthetic}
+  - {id: g24, q: 上周那个数据再发我一遍, expect: clarify, src: frozen3, kind: synthetic}
+  - {id: g25, q: 为啥昨天跌了, expect: clarify, src: frozen3, kind: synthetic}

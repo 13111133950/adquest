@@ -281,6 +281,39 @@ def main() -> int:
                 f"红绿实际由**忠实率**与**翻转率**负责。要让 kappa 有意义，"
                 f"需要一批「两裁都给了定论且判不忠实」的条目。")
 
+        # 裁判区分度面板（2026-12-19）：主判集 kappa 退化成 0/0，加样本解决不了、
+        # 换指标是改判据（不做）。能做的是给裁判做一次体检——人为造一批确定不忠实的
+        # 答案，看两裁抓不抓得到。**几个数必须一起报**：特异度低说明裁判爱喊不忠实，
+        # 这时敏感度再高也不值钱。面板**不参与 PASS/FAIL**，它是披露不是判据。
+        panel = _load(BUILD / "kb_judge_panel.json")
+        ps = panel.get("summary") or {}
+        if ps.get("n"):
+
+            def _pp(t) -> str:
+                return f"{t[0]}/{t[1]}" if isinstance(t, (list, tuple)) and len(t) == 2 else "未跑"
+
+            arms = ps.get("arms") or {}
+            sens = [ps.get("sensitivity_easy"), ps.get("sensitivity_hard"),
+                    ps.get("sensitivity_hard2")]
+            # 三臂全满分 = 天花板：读不出「裁判强」还是「注入显眼」，这句必须跟着数一起说，
+            # 否则 5/5 会被当成「裁判可靠」的证据。
+            ceiling = all(isinstance(x, (list, tuple)) and len(x) == 2 and x[0] == x[1]
+                          for x in sens)
+            disclosures.append(
+                f"裁判区分度面板（{ps['n']} 条：对照 {arms.get('control')} + 明显负例 "
+                f"{arms.get('easy')} + 隐蔽负例 {arms.get('hard')} + 数字负例 "
+                f"{arms.get('hard2')}，`eval/kb_judge_panel.py`）："
+                f"特异度 {_pp(ps.get('specificity'))} · 敏感度·明显 "
+                f"{_pp(ps.get('sensitivity_easy'))} · 敏感度·隐蔽 "
+                f"{_pp(ps.get('sensitivity_hard'))} · 敏感度·数字 "
+                f"{_pp(ps.get('sensitivity_hard2'))} · 两裁 kappa {ps.get('kappa')}"
+                f"（n={ps.get('kappa_n')}）。"
+                + ("三臂敏感度全满分 = **天花板**：只能说明这批注入缺陷这对裁判抓得到，"
+                   "读不出「裁判强」还是「注入显眼」。"
+                   if ceiling else "")
+                + "这一组是**人为注入**的负例，测的是「裁判能不能发现问题」，"
+                "**不是**真实答案的忠实率；不参与 PASS/FAIL。")
+
         # 人工抽检 kappa（2026-12-19 业务方拍板）：**报告制，不参与 PASS/FAIL**。
         # 判据文本、实测文本、是否计入 fails 三样都由 human_row() 决定（纯函数，可单测）；
         # 这里只负责把「为什么不算门禁」写进披露区，别让读者以为是把红的擦掉了。

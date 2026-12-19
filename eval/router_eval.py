@@ -94,7 +94,26 @@ def _load_frozen() -> list[dict]:
     """
     p = ROOT / "eval" / "router_queries.yaml"
     d = yaml.safe_load(p.read_text(encoding="utf-8"))
-    return [e for e in (d.get("entries") or []) if str(e.get("src", "")).startswith("frozen")]
+    # 用**精确匹配**，不用 startswith：`frozen3` 是另一批（自出题、未据此调规则），
+    # 混进来会把「降级为回归集」和「自证风险」两笔账算成一个数。
+    return [e for e in (d.get("entries") or []) if str(e.get("src", "")) == "frozen"]
+
+
+def _load_frozen3() -> list[dict]:
+    """新检验批（2026-12-19 自出题）：**当日即已降级为回归集**。
+
+    首跑 0.680（17/25），错 8 条里 5 条同族（「是按 A 还是 B」的选择题式口径），
+    据此改了 `router.py`（层 1.7 选择题式 + 换算问法 + 指代重发 + `_ANOMALY_BASE`
+    移出「为什么」），复跑 1.000。**和 frozen 走的是同一条路**：先报干净数、
+    再据此改规则、然后那批就降级。
+
+    所以现在跑出来的 1.000 只能读成「回归通过」，**不能读成「泛化 1.000」**；
+    0.680 也**不能**再当干净读数引用（题已被看光）。泛化水平目前是空的，
+    要补只能等业务方给没见过的新原话。
+    """
+    p = ROOT / "eval" / "router_queries.yaml"
+    d = yaml.safe_load(p.read_text(encoding="utf-8"))
+    return [e for e in (d.get("entries") or []) if str(e.get("src", "")) == "frozen3"]
 
 
 def score(entries: list[dict], vocab: list[str]) -> tuple[list[dict], dict]:
@@ -108,9 +127,12 @@ def score(entries: list[dict], vocab: list[str]) -> tuple[list[dict], dict]:
     n = len(rows)
     acc = sum(1 for r in rows if r["ok"]) / n if n else 0.0
     # 混淆矩阵比单个数更有用：它直接指出「往哪个方向错」
-    conf = {f"{a}->{b}": 0 for a in LABELS for b in LABELS}
+    # 键按**实际出现过的**标签补全——加了 doc 出口以后，只写三个标签会直接 KeyError，
+    # 而这个错只有在某一批题真被判成 doc 时才会暴露（2026-12-19 新检验批第一次触发）。
+    conf: dict[str, int] = {f"{a}->{b}": 0 for a in LABELS for b in LABELS}
     for r in rows:
-        conf[f"{r['expect']}->{r['got']}"] += 1
+        k = f"{r['expect']}->{r['got']}"
+        conf[k] = conf.get(k, 0) + 1
     per = {}
     for lab in LABELS:
         sub = [r for r in rows if r["expect"] == lab]
@@ -132,16 +154,22 @@ def main() -> int:
     main, hold = _load_handwritten()
     real = _load_real()
     frozen = _load_frozen()
+    frozen3 = _load_frozen3()
 
     print(f"度量词表 {len(vocab)} 个（来自 build/schema.json，不手写）\n")
 
     results = {}
+    # 这批的套件名单独提成常量：下面 `NON_GATE` 要按名字匹配，
+    # 两处各写一遍字符串的话，改一次名字就会静默漏掉（这个坑在 2026-12-19 改标签时差点踩到）。
+    S_FROZEN3 = "新检验批（2026-12-19 当日修题后已降级为回归集）"
     suites = (
         ("手写题（与规则同写）", main, "同写，接近满分是必然，不作门禁"),
         ("留出集（先定期望后调规则）", hold, "已按错题改过规则 → 现在算回归集"),
         ("真实问法（real_queries 的 sql/clarify）", real, "真人口气，作门禁"),
         ("独立检验批（2026-12-19 起已降级为回归集）", frozen,
          "2026-12-16 报 0.800 时是干净泛化证据；修过 5 条后只能读作回归"),
+        (S_FROZEN3, frozen3,
+         "首跑 0.680 是当时的干净读数；据此修了选择题式一族后复跑 1.000，只能读作回归"),
     )
     for name, entries, note in suites:
         rows, agg = score(entries, vocab)
@@ -156,7 +184,8 @@ def main() -> int:
         if bad:
             print(f"  混淆：{ {k: v for k, v in agg['confusion'].items() if v and k.split('->')[0] != k.split('->')[1]} }")
             for r in bad[: args.show]:
-                print(f"    ✗ {r['id']:5s} {r['q'][:26]:28s} 期望 {LABELS[r['expect']]:2s} 判成 {LABELS[r['got']]:2s} | {r['why']}")
+                print(f"    ✗ {r['id']:5s} {r['q'][:26]:28s} 期望 {LABELS.get(r['expect'], r['expect']):2s} "
+                      f"判成 {LABELS.get(r['got'], r['got']):2s} | {r['why']}")
         print()
 
     if args.json:
@@ -179,17 +208,31 @@ def main() -> int:
     # （消耗 / 结算 / 政策 / 媒体），加词表时最容易在这里悄悄犯错，
     # 而犯错的表现是「用户问昨天的数，拿到一篇流程文档」——不报错，只是答错。
     # 所以单列成一条断言：任一条被判 doc 就算门禁失败，哪怕整体准确率仍是 1.000。
-    leaked = []
-    for name, entries, _ in suites:
-        for e in entries:
-            if str(e.get("expect")) in ("sql", "caliber") and str(e.get("got")) == "doc":
-                leaked.append(f"{name}/{e['id']}: {e['q'][:24]}")
+    #
+    # **2026-12-19 修一个空转 bug**：原来遍历的是原始 `entries`，而 `got` 只存在于
+    # `score()` 返回的 rows 里 → `e.get("got")` 恒为 None → 这条断言从来没红过，
+    # 打印的「0 条」是空的，不是干净的。现在遍历评分结果。
+    # 门禁只覆盖四批老题；新检验批单独报一行——它现在已经降级（据此改过规则），
+    # 但即便降级前也不该给它否决权：写题的人知道规则长什么样。
+    NON_GATE = (S_FROZEN3,)
+
+    def _leaks(name: str) -> list[str]:
+        return [f"{name}/{r['id']}: {r['q'][:24]}"
+                for r in results[name]["rows"]
+                if r["expect"] in ("sql", "caliber") and r["got"] == "doc"]
+
+    leaked = [s for name in results if name not in NON_GATE for s in _leaks(name)]
     if leaked:
         print(f"doc 抢单：{len(leaked)} 条取数/口径题被判成 doc —— FAIL")
         for s in leaked[:10]:
             print(f"    ✗ {s}")
     else:
         print("doc 抢单：0 条取数/口径题被判成 doc —— PASS")
+    new_leaks = [s for name in NON_GATE if name in results for s in _leaks(name)]
+    if new_leaks:
+        print(f"doc 抢单（新检验批，已降级为回归集）：{len(new_leaks)} 条 —— 只报数，不进退出码")
+        for s in new_leaks[:10]:
+            print(f"    · {s}")
 
     print(f"门禁（真实问法）：{real_acc:.3f}" + (" PASS" if real_acc >= 0.85 else " FAIL（< 0.85）"))
     return 0 if (real_acc >= 0.85 and not leaked) else 1
