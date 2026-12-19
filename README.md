@@ -301,7 +301,7 @@ uv run python eval/gate.py --offline
 uv run python eval/devagent_gate.py
 ```
 
-> **CI**（`.github/workflows/offline-gate.yml`）：push / PR 在干净 runner 上 `uv sync` → 现场生成样例库与知识库切块 → 跑 `eval/gate.py --offline`（30 套）+ `eval/kb_gate.py --offline`（10 套）并上传结果卡；不调生成/裁判模型、不花钱。需在仓库 Secrets 配 `SILICONFLOW_API_KEY`（免费 bge-m3 查句向量）。新克隆可构建 23 张表的另一前提：交付表 `data/mid_buy_convert_group_1d.csv` 已随库入库（其余 CSV 由 `gen_data.py` 生成）。
+> **CI**（`.github/workflows/offline-gate.yml`）：push / PR 在干净 runner 上 `uv sync` → 现场生成样例库与知识库切块 → Preflight 预检（Secret 非空 + curl bge-m3）→ 跑 `eval/gate.py --offline`（30 套）+ `eval/kb_gate.py --offline`（10 套）→ 上传结果卡与 `gate.log`/`kb_gate.log`；失败时把失败行打成 `::error` 注解，不调生成/裁判模型、不花钱。需在仓库 Secrets 配 `SILICONFLOW_API_KEY`（免费 bge-m3 查句向量）；runner 共享出口 IP 可能被硅基流动 429 限流，`embedding._post` 已做指数退避 + 尊重 Retry-After，workflow 设 `ADQUEST_EMBED_MIN_GAP=0.5`、`ADQUEST_HTTP_ATTEMPTS=6`（最新 run `50511677626` 已绿）。新克隆可构建 23 张表的另一前提：交付表 `data/mid_buy_convert_group_1d.csv` 已随库入库（其余 CSV 由 `gen_data.py` 生成）。
 
 ## 项目一 devagent · 阶段 8 门禁结果（2026-12-19 全量重跑：FAIL 2 项）
 

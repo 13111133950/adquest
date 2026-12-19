@@ -30,7 +30,7 @@ uv run python scripts/check_naming.py    # 应 ✅（库 adadm + mid_/adm_/dim_ 
 
 ## 2. 当前进度
 
-### 2.0 当前状态快照（2026-12-19 23:20 · `860c286` · 工作树干净）
+### 2.0 当前状态快照（2026-12-20 00:50 · CI 绿 @ `73a26f1` · 工作树干净）
 
 > 下面是**当下**的权威数字。本节以下按时间倒序/正序堆着的段落是**阶段沿革**，
 > 里面的数字都是**各阶段当时的口径**（例如语义层曾写「22 表 / 184 字段 / 31 指标」），
@@ -60,15 +60,19 @@ frozen3 25 **1.000** / real4 10 **0.800**（rv4-15 偏好冲突、rv4-26 标注�
    失败集中 **C2 0/3 全挂**、**A3 1/3 一次通过（2/3 最终通过，1 次 repair 用尽转人工）**、C3/C4 各 1 次需 1 轮修复；
    其余 16 条 3/3 一次通过。**按纪律不调阈值、不换判据**；要转绿只能改 prompt / 修复闭环再全量重跑验证。
    历史口径（作废）：2026-12-16 确定性口径 1.0000 / 0.5333 / +0.4667。
-2. **P0 · 配 GitHub Secret `SILICONFLOW_API_KEY`**（Settings → Secrets and variables → Actions）让 CI 绿。
-   仓库已 public；`.github/workflows/offline-gate.yml` 已在（push/PR：干净 runner 现场 gen_data + load + kb.chunk →
-   `eval/gate.py --offline` 30 套 + `eval/kb_gate.py --offline` 10 套 → 上传结果卡）。另：`.gitignore` 已放行
+2. ✅ **P0 · CI 已绿（2026-12-20 run 50511677626 @ `73a26f1` success）**。仓库已 public；
+   `.github/workflows/offline-gate.yml`：Preflight（Secret 非空 + curl bge-m3 预检，不打印 Key）→ 干净 runner 现场
+   gen_data + load + kb.chunk → `eval/gate.py --offline` 30 套 + `eval/kb_gate.py --offline` 10 套 → 上传结果卡与日志；
+   失败时把失败行打成 `::error` 注解（无 token 也能从 annotations API 读根因）。
+   runner 共享出口 IP 会被硅基流动整段 429 限流：`embedding._post` 退避改指数（默认 5 次、尊重 Retry-After），
+   workflow 设 `ADQUEST_EMBED_MIN_GAP=0.5`、`ADQUEST_HTTP_ATTEMPTS=6`。另：`.gitignore` 已放行
    `data/mid_buy_convert_group_1d.csv`（否则新克隆 load.py 因缺 CSV 直接失败）。
-3. **P1 · 同步飞书数字**（ai简历 / 答辩手册 / 项目一执行计划）：项目一 1.0000 / 0.5333 / +0.4667 全部换成 12-19 口径并标 FAIL 2 项；
-   仓内 README / docs/devagent-demo.md 已改。
+   注意：未认证 GitHub API 60 次/小时配额，查 CI 省着用。
+3. ✅ **P1 · 飞书数字已同步（2026-12-20）**：ai简历 / 答辩手册 / 项目一执行计划（`AYZgdDysToNoRYxkD0ocVYTGnjb`，9 处 str_replace）
+   均已换 12-19 口径并标 FAIL 2 项；仓内 README / docs/devagent-demo.md 已改。
 4. **P1 · 攒够 30 条再一次性改（分流）**。这个机制只写进了文档，**还没跨轮真正执行过一次**
    （probe4 是同一轮里攒 20 条）。下次拿到新原话不要逐条修——逐条修的结果是永远只有 10 条样本、永远归零。
-5. **P2 · 飞书《项目一执行计划》同步**到 8.17 / 1.5.2 / 0.16.3（文档在漂，仓内 HANDOFF 已对账）。
+5. ✅ 飞书《项目一执行计划》同步完成（2026-12-20，9 处：更新日期 / 仓库现状 30 套 + 73a26f1 / 阶段 8 门禁数字 / 口径说明 / 收口行 / 待补项）。
 6. **等用户输入（不给就不动）**：真实生产库 `--prod-db` 接入、云端部署（录屏不做，用户要求直接上云端地址）。
 
 
@@ -687,7 +691,7 @@ tables.yaml / schema_hive 四处都没补）。讽刺的是检测它的正是那
 | 文档 | 用途 |
 |---|---|
 | [项目二 自助取数与知识库问答 执行计划](https://xcnpn1e74awe.feishu.cn/docx/CpcVd5t9ZonwiOxKnGxcBr97nPd) | 项目二唯一执行计划（2026-12-18 由《项目二 自助取数 Agent 执行计划》改名，原《项目二 游戏广告业务问答知识库 执行计划》并入后删除独立文档；2026-12-18 按「地基 + 两条链路」重排：六 = 通用地基 阶段 0–2、七 = 自助取数 阶段 3–8、八 = 知识库问答 阶段 1–7、九 = 两条路径融合与服务化 + 复用账本）：里程碑、待确认项、风险与下一步（kb_gate FAIL 3 项如实记） |
-| [项目一 数据研发全链路多 Agent 执行计划](https://xcnpn1e74awe.feishu.cn/docx/AYZgdDysToNoRYxkD0ocVYTGnjb) | 项目一：五角色 + harness 六要件、20 条任务集、阶段 0–8（**阶段 0–8.17 已收口 2026-12-17**，仓内 `src/adquest/devagent/`；阶段 8 跑批 20 条 ×3（2026-12-16 22:19 重跑 `--prod-db` 快照，PASS 0 项未自动核验）：多 Agent 一次通过 1.0000（60/60）、一致率 1.0000、平均干预 0；单 Agent 真调 qwen4-35b-a3b 一次通过 0.5333（32/60）、一致率 0.9000、差值 +0.4667、成本 ¥0.046968（多轮 0.5667/0.5167/0.5333 有抽样波动）；升级率 0.0000（调用台账）/ 口径快照 7/7 通过（本地测试快照，非真实生产库）；结果卡 `build/devagent_gate_card.md`，本地演示服务 `python -m adquest.devagent.webapp`（1.5.2：审批① HiveSQL DDL 预览（分区+COMMENT）/ 侧栏竖向工作流（无引擎卡）/ ③ 加工口径（LOAD SQL）/ ④⑤ 明细表 / 交付即发布上线 `adadm.<target>`（再提同需求优先推荐已有表 + 查询 SQL）/ 审批处无确认人与终审人输入 + **阶段 8.10：③④⑤ 每步跑完先人工确认（③ 可手工改 DDL / LOAD SQL，改动过静态校验）/ 返回上一步 / 命中已有需求推荐卡主按钮复制 SQL（新建入口折叠）/ 用语「规格」→「DDL」** + **阶段 8.11：审批① 核心交互改为可编辑 HiveSQL DDL（改 DDL 自动 `ddl-sync` 反向同步 JSON，JSON 默认折叠；有 build 同步列改名/删列引用，A1 自动派生列只读）/ 确认框内嵌 Tester 报告与 Reviewer 裁决 / 命中已有需求两条新建路径说明（复用模板 vs LLM 全新起草）+ 点击进度反馈 / 侧栏 332px SVG 动态流程图（审批② 打回回环、渐变脉冲、进度条图例）/ 工作区切换移到顶栏右上角** + **阶段 8.12：推荐卡主操作区直接露出「按新需求起草新 DDL（LLM）」按钮（命中已有任务优先按模板创建）/ 授权受限列静态校验白名单修复 + 新需求预演加静态校验 / 执行确认后恢复滚动位置** + **阶段 8.13：推荐卡主操作区只留复制 SQL、LLM 起草按钮收进折叠（旧两张说明卡与复用任务模板按钮移除）/ 执行确认后滚回执行链路顶部 `scrollToExecHead`**；浅色玻璃拟态界面 + 默认「交互工作台」页签，提交身份固定数据研发工程师（无角色选择入口，全流程权限），输入需求逐环执行 + 三处人工审批 + 审批① 自然语言重起草（口语/把字句/删除验收）+ 目标表/源表 DDL 预览（随 JSON 编辑实时刷新）+ **阶段 8.7：相似度 >90% 且目标表已上线优先推荐已有表并直接给只读实测过的查询 SQL / 未命中按新需求 LLM 起草（生成档 + 校验器预演 + 审批冻结）** + **阶段 8.8 侧栏竖向工作流进度 + 阶段 8.9 审批/结果透明化（HiveSQL DDL 预览、③ 加工口径、④⑤ 明细表、去确认人/终审人输入）与终审放行即发布上线 `adadm.<target>`** + 归档·取消归档·删除 + Enter 提交/错误 toast，自测 `eval/test_devagent_console.py` **105/105**、`eval/test_devagent_new_demand.py` **65/65**）；门禁边界两项 2026-12-16 已自动化（升级率走 LLM 调用台账、真实库口径走 `caliber.py --prod-db`，自测 `eval/test_devagent_gate_auto.py` 15/15；无调用/未接入仍标未自动核验）；单表任务 14/14 已覆盖（0 manual 判据）；14 份 spec 人工审核已拍板并重冻；harness 加固 stage7 41/41；A 类执行覆盖 bc 94/94；stage8 自测 55/55；阶段 8.14：交付表上线自动登记语义库（`semantic_register`，发布后补 CSV/schema/tables/hive 并跑 loader+check_naming，不过回滚；`test_semantic_register.py` 9/9）+ Developer 默认 LLM 生成（`ADQUEST_DEV_MODE=llm`，生成档 qwen4-35b-a3b，校验+沙箱错误回喂 ≤2 轮，测试注入 deterministic；stage3 40/40）+ 「最近 N 天」按源表真实分区 + new_demand 原文强制覆盖 `refresh_range` + **阶段 8.16：命中已有需求 / 基于模板创建时改 DDL 不再改已注册目标表，`_detach_new_task` 另起新任务号 `N<yymmdd>_<hex>`，Tester 用例从冻结后的新 spec 动态派生**（console 98 → 105、new_demand 65）；**阶段 8.17：语义登记子进程强制 `PYTHONIOENCODING=utf-8`（GBK stdout 抛 `UnicodeEncodeError` 导致误判校验失败并逐字节回滚）+ 侧栏 244px 会话卡**（包 0.16.3 / webapp 1.5.2）；离线门禁 21 套 PASS 91 s，**全量 `eval/devagent_gate.py` 未重跑，1.0000/0.5333 仍是 2026-12-16 确定性口径**（见 §2.0 待办 1） |
+| [项目一 数据研发全链路多 Agent 执行计划](https://xcnpn1e74awe.feishu.cn/docx/AYZgdDysToNoRYxkD0ocVYTGnjb) | 项目一：五角色 + harness 六要件、20 条任务集、阶段 0–8（**阶段 0–8.17 已收口 2026-12-17**，仓内 `src/adquest/devagent/`；阶段 8 跑批 20 条 ×3（2026-12-19 全量重跑，426.8 s，FAIL 2 项）：多 Agent 一次通过 0.8833（53/60）、一致率 0.85、平均干预 0.2667；单 Agent 真调 qwen4-35b-a3b 一次通过 0.5167（31/60，单表 13/42）、一致率 0.80、差值 +0.3666、成本 ¥0.058882（tokens 126,129+18,468）；升级率 0.0000（调用 123 / 升级 0）/ 合成快照口径 7/7、真实库口径未自动核验；结果卡 `build/devagent_gate_card.md`，本地演示服务 `python -m adquest.devagent.webapp`（1.5.2：审批① HiveSQL DDL 预览（分区+COMMENT）/ 侧栏竖向工作流（无引擎卡）/ ③ 加工口径（LOAD SQL）/ ④⑤ 明细表 / 交付即发布上线 `adadm.<target>`（再提同需求优先推荐已有表 + 查询 SQL）/ 审批处无确认人与终审人输入 + **阶段 8.10：③④⑤ 每步跑完先人工确认（③ 可手工改 DDL / LOAD SQL，改动过静态校验）/ 返回上一步 / 命中已有需求推荐卡主按钮复制 SQL（新建入口折叠）/ 用语「规格」→「DDL」** + **阶段 8.11：审批① 核心交互改为可编辑 HiveSQL DDL（改 DDL 自动 `ddl-sync` 反向同步 JSON，JSON 默认折叠；有 build 同步列改名/删列引用，A1 自动派生列只读）/ 确认框内嵌 Tester 报告与 Reviewer 裁决 / 命中已有需求两条新建路径说明（复用模板 vs LLM 全新起草）+ 点击进度反馈 / 侧栏 332px SVG 动态流程图（审批② 打回回环、渐变脉冲、进度条图例）/ 工作区切换移到顶栏右上角** + **阶段 8.12：推荐卡主操作区直接露出「按新需求起草新 DDL（LLM）」按钮（命中已有任务优先按模板创建）/ 授权受限列静态校验白名单修复 + 新需求预演加静态校验 / 执行确认后恢复滚动位置** + **阶段 8.13：推荐卡主操作区只留复制 SQL、LLM 起草按钮收进折叠（旧两张说明卡与复用任务模板按钮移除）/ 执行确认后滚回执行链路顶部 `scrollToExecHead`**；浅色玻璃拟态界面 + 默认「交互工作台」页签，提交身份固定数据研发工程师（无角色选择入口，全流程权限），输入需求逐环执行 + 三处人工审批 + 审批① 自然语言重起草（口语/把字句/删除验收）+ 目标表/源表 DDL 预览（随 JSON 编辑实时刷新）+ **阶段 8.7：相似度 >90% 且目标表已上线优先推荐已有表并直接给只读实测过的查询 SQL / 未命中按新需求 LLM 起草（生成档 + 校验器预演 + 审批冻结）** + **阶段 8.8 侧栏竖向工作流进度 + 阶段 8.9 审批/结果透明化（HiveSQL DDL 预览、③ 加工口径、④⑤ 明细表、去确认人/终审人输入）与终审放行即发布上线 `adadm.<target>`** + 归档·取消归档·删除 + Enter 提交/错误 toast，自测 `eval/test_devagent_console.py` **105/105**、`eval/test_devagent_new_demand.py` **65/65**）；门禁边界两项 2026-12-16 已自动化（升级率走 LLM 调用台账、真实库口径走 `caliber.py --prod-db`，自测 `eval/test_devagent_gate_auto.py` 15/15；无调用/未接入仍标未自动核验）；单表任务 14/14 已覆盖（0 manual 判据）；14 份 spec 人工审核已拍板并重冻；harness 加固 stage7 41/41；A 类执行覆盖 bc 94/94；stage8 自测 55/55；阶段 8.14：交付表上线自动登记语义库（`semantic_register`，发布后补 CSV/schema/tables/hive 并跑 loader+check_naming，不过回滚；`test_semantic_register.py` 9/9）+ Developer 默认 LLM 生成（`ADQUEST_DEV_MODE=llm`，生成档 qwen4-35b-a3b，校验+沙箱错误回喂 ≤2 轮，测试注入 deterministic；stage3 40/40）+ 「最近 N 天」按源表真实分区 + new_demand 原文强制覆盖 `refresh_range` + **阶段 8.16：命中已有需求 / 基于模板创建时改 DDL 不再改已注册目标表，`_detach_new_task` 另起新任务号 `N<yymmdd>_<hex>`，Tester 用例从冻结后的新 spec 动态派生**（console 98 → 105、new_demand 65）；**阶段 8.17：语义登记子进程强制 `PYTHONIOENCODING=utf-8`（GBK stdout 抛 `UnicodeEncodeError` 导致误判校验失败并逐字节回滚）+ 侧栏 244px 会话卡**（包 0.16.3 / webapp 1.5.2）；离线门禁 30 套 PASS；**2026-12-19 全量 `eval/devagent_gate.py` 重跑 FAIL 2 项（未调阈值）**；**2026-12-20 CI 已绿**（见 §2.0 待办 1–2） |
 | [模型选型 四角色](https://xcnpn1e74awe.feishu.cn/docx/PGxsdT7D8o432yxInaWcxdfvn3f) | 四角色判据、价格、门禁 |
 | [地基材料 v3](https://xcnpn1e74awe.feishu.cn/docx/L9fad0NiBoEbgGxpD0Sc7ZJsnHf) | 22 表设计、30 指标、五类题样例 |
 | [阶段 7 报告](docs/stage7-service.md) | 服务化：端点/SSE/页面/Docker，联调暴露的七个缺陷 |
