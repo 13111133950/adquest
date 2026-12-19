@@ -8,15 +8,15 @@
   准确率掉了看得见（分数动），抢单不掉分却答错（用户问昨天的数，拿到一篇流程文档），
   后者只在「按出口分组看结果」时才暴露。所以单列，且必须能在 CI 里红。
 
-六组断言（2026-12-19 增第 7 组，见文末）：
+七组断言：
   1. 四值封闭：`route()` 只许返回 sql / caliber / clarify / doc，不许出现第五个
-  2. 零抢单：既有取数/口径题一条都不许被判 doc（**不含** `frozen3` 自出题批——
-     那批只报数不否决，见第 2 组代码注释）
+  2. 零抢单：既有取数/口径题一条都不许被判 doc（**不含** `frozen3` 与 `real4` 两类批——
+     前者写题人知道规则，后者是业务方原话批、当日已据此改规则；两批被判 doc 的条数都写进 detail）
   3. KB 分流准确率：`kb_queries.yaml` 的 `expect` 标签（115 条，**模型自标**）≥ 0.85
   4. 口径诉求优先于 doc：问「怎么算 / 能不能加」的题不许被判 doc
   5. 业务方实问 5 条（`kb_route_smoke.yaml`，**人工金标**）全部判 doc
   6. 长句兜底不交取数：无时间、无点名度量、无要值诉求的长句必须走 doc
-  7. 口径 / 反问边界 18 条：9 条正例（各对应一处 2026-12-19 补的缺口）+ 9 条反例
+  7. 口径 / 反问边界 26 条：13 条正例（各对应一处 2026-12-19 补的缺口）+ 13 条反例
 
 第 3 条为什么是 0.85 而不是 1.0：`expect` 是模型自标的，标的时候没看规则跑分，
 但它毕竟不是人工金标，1.0 只说明「规则和标签互相自证」。0.85 是给这类残差留的口子
@@ -50,15 +50,19 @@ def main() -> int:
     vocab = metric_vocab(load_schema())
 
     # 汇总所有「现有出口」的题：手写（含留出、含冻结）+ 真实问法。
-    # **冻结批也要查**：它是唯一没被用来调规则的样本，抢单在这里出现说明规则过拟合到词表了。
-    # **新检验批（`src: frozen3`，2026-12-19 自出题）不进这条门禁**：写题的人知道规则长什么样，
-    # 让它有否决权等于自证。但它被判 doc 的情况必须在 detail 里**报出来**——
-    # 「不进退出码」是口径，不是遮羞布。
+    # **冻结批也要查**：它是历史证据，抢单在这里出现说明规则过拟合到词表了。
+    # **两类批不进这条门禁**（`NO_VETO`），但被判 doc 的情况必须在 detail 里**报出来**——
+    # 「不进退出码」是口径，不是遮羞布：
+    #   - `frozen3`：写题的人知道规则长什么样，给它否决权等于自证；
+    #   - `real4`：业务方原话批，首跑 0.500 是干净读数，当日据此改规则后同样降级。
+    # 2026-12-19 加 `real4` 时这里原本只写了 `!= "frozen3"`，于是 rv4-05 落进 `existing`
+    # 让第 2 条断言误报红——改成清单形式，以后加批只改一处。
     hand = yaml.safe_load((ROOT / "eval" / "router_queries.yaml").read_text(encoding="utf-8"))
     real = yaml.safe_load((ROOT / "eval" / "real_queries.yaml").read_text(encoding="utf-8"))
     _hand_all = list(hand.get("entries") or [])
-    existing = [e for e in _hand_all if str(e.get("src", "")) != "frozen3"]
-    new_batch = [e for e in _hand_all if str(e.get("src", "")) == "frozen3"]
+    NO_VETO = ("frozen3", "real4", "probe4")
+    existing = [e for e in _hand_all if str(e.get("src", "")) not in NO_VETO]
+    new_batch = [e for e in _hand_all if str(e.get("src", "")) in NO_VETO]
     existing += [e for e in (real.get("entries") or real.get("queries") or [])
                  if str(e.get("expect")) in ("sql", "caliber", "clarify")]
 
@@ -78,7 +82,7 @@ def main() -> int:
                  if str(e.get("expect")) in ("sql", "caliber") and route(str(e["q"]), vocab).route == "doc"]
     _detail = (f"{len(leaks)} 条被抢：" + "; ".join(f"{e['q'][:18]}" for e in leaks[:3])) if leaks else ""
     if new_leaks:
-        _detail += ("（另：新检验批 自出题 " + str(len(new_leaks)) + " 条被判 doc，"
+        _detail += ("（另：frozen3/real4 这 " + str(len(new_leaks)) + " 条被判 doc，"
                     "只报数不进本断言：" + "; ".join(f"{e['id']} {e['q'][:14]}" for e in new_leaks[:3]) + "）")
     check("既有取数/口径题不被判 doc", not leaks, _detail)
 
@@ -152,10 +156,20 @@ def main() -> int:
         ("把消耗换算成美元是多少", "sql", "反例：单位换算 + 要数 → 不是「互相换算」"),
         ("上周那个数据再发我一遍", "clarify", "反例：指代不清 → 先问是哪份，不是判取数"),
         ("为啥昨天跌了", "clarify", "反例：异常缺基线 → 先问跟哪天比（「为啥」不再当成有基线）"),
+        # --- 探针批暴露的四条缺口（2026-12-19，业务方确认过意图）
+        ("留存这个数你们算到第几天", "caliber", "「算到第几天」问窗口约定，不是要留存值"),
+        ("一个包被两个渠道都归因了，这钱怎么分", "caliber", "「怎么分」问分成规则，不是要金额"),
+        ("这个怎么算的", "caliber", "裸指代 + 怎么算 → 问算法，不是信息不足"),
+        ("口径变更要走谁审批", "doc", "「谁审批」是处置流程；这里的「口径」是被审批的对象"),
+        # --- 反例：上面四条最容易扩过头的方向
+        ("按渠道分一下消耗", "sql", "反例：「分一下」是分组取数，不是「怎么分」"),
+        ("这个月的消耗多少", "sql", "反例：裸「这个」不许把取数题拉进口径（只在强谓词前才生效）"),
+        ("昨天那个数不太对", "clarify", "反例：报异常没基线仍该反问，不许因为裸「那个」就判口径"),
+        ("ROI 掉了怎么处理", "caliber", "反例：处置谓词 + 点名度量 → 问口径，不是问流程"),
     ]
     bad_b = [(q, exp, route(q, vocab).route) for q, exp, _ in boundary
              if route(q, vocab).route != exp]
-    check("口径/反问边界 18 条（9 正例 + 9 反例）", not bad_b,
+    check("口径/反问边界 26 条（13 正例 + 13 反例）", not bad_b,
           "; ".join(f"{q}→{g}（期望 {e}）" for q, e, g in bad_b) if bad_b else "")
 
     # ---- 报数

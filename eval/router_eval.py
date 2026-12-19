@@ -42,6 +42,10 @@ from adquest.retrieval.units import load_schema  # noqa: E402
 
 LABELS = {"sql": "取数", "caliber": "口径", "clarify": "反问"}
 
+# 有专用 loader 的批次 src。**新增一批必须加在这里**，否则它会静默落进「手写题」。
+BATCH_SRC = ("frozen", "frozen3", "real4", "probe4")
+EXPECT_MAIN_N = 55
+
 
 def _load_handwritten() -> tuple[list[dict], list[dict]]:
     """手写题拆两档：`与规则同写` 与 `留出（先定期望后调规则）`。
@@ -55,9 +59,19 @@ def _load_handwritten() -> tuple[list[dict], list[dict]]:
     main, hold = [], []
     for e in d.get("entries") or []:
         src = str(e.get("src", ""))
-        if src.startswith("frozen"):
-            continue          # 独立检验批另报，不混进这两档
+        # **显式列批次，不用「排除法」**：原来写的是 `if src.startswith("frozen"): continue`，
+        # 2026-12-19 加 `real4` 后它落进 else → 被当成手写题 → 手写题套件从 55 条变 65 条，
+        # 还把 rv4-05 算进「doc 抢单」硬断言里误报 FAIL。加一批就必须在这里加一行。
+        if src in BATCH_SRC:
+            continue
         (hold if src.startswith("holdout") else main).append(e)
+    # 手写题条数是硬编码的：它跟规则同写、是「必然满分」的基线，增减只有一种可能——
+    # 有人改了题集却没同步这里。断言能让这种漏配立刻炸，而不是静默把别的批混进来。
+    if len(main) != EXPECT_MAIN_N:
+        raise AssertionError(
+            f"手写题 {len(main)} 条，期望 {EXPECT_MAIN_N} 条。"
+            f"新增批次请把它的 src 加进 BATCH_SRC；改了手写题请同步 EXPECT_MAIN_N。"
+        )
     return main, hold
 
 
@@ -116,6 +130,44 @@ def _load_frozen3() -> list[dict]:
     return [e for e in (d.get("entries") or []) if str(e.get("src", "")) == "frozen3"]
 
 
+def _load_real4() -> list[dict]:
+    """业务方原话批（2026-12-19，10 条）：**第一个真正干净过的读数，也是第一个报完就作废的**。
+
+    题来自 `eval/router_real_voice_candidates.yaml`（30 条候选 → 业务方选 10 条），
+    expect 由业务方当场说的意图确定（四条有歧义的都问过：15 要反问时间段 /
+    26 要查文档 / 19 要先反问 / 01 要解释规则），**不是我按规则倒推的**。
+
+    首跑 **0.500（5/10）**——规则一行没动，那个数是干净的。5 条错题里 3 条真缺口
+    （01 包不包 / 05 算一个还是两个 / 24 怎么处理）、1 条偏好冲突（15）、1 条标注可商榷（26）。
+    业务方拍板只改 3 条真缺口，改完复跑 **0.800**，剩的就是 15 与 26。
+
+    **据此改过规则 → 当日降级为回归集**：0.500 是历史读数、0.800 是回归读数，
+    两个都不能再当「泛化水平」引用。与 frozen、frozen3 同一个循环，第 3 次归零。
+    """
+    p = ROOT / "eval" / "router_queries.yaml"
+    d = yaml.safe_load(p.read_text(encoding="utf-8"))
+    return [e for e in (d.get("entries") or []) if str(e.get("src", "")) == "real4"]
+
+
+def _load_probe4() -> list[dict]:
+    """探针批（2026-12-19，20 条）：业务方**没选**的那 20 条候选。**当日即已降级**。
+
+    比 real4 弱一档，差距只有一条：**expect 是我按场景推的，业务方没有逐条确认**。
+    题面是业务方拟的候选（他们看过那张表、没反对），规则当时没针对它调过——
+    可读作「半干净探针」。
+
+    首跑 **0.800（16/20）**：与 real4 修后的 0.800 完全吻合，且**两批错题一条都不重叠**，
+    说明 0.800 是当前规则在业务口吻上的真实水平，缺口是长尾。
+    4 条错题经业务方确认为真缺口，修完复跑 **1.000**。
+
+    **据此改过规则 → 当日降级为回归集**：0.800 是历史读数、1.000 是回归读数，
+    都不能当泛化引用。样本至此累计 30 条（real4 10 + probe4 20），达到「攒 30 条再一次性改」的门槛。
+    """
+    p = ROOT / "eval" / "router_queries.yaml"
+    d = yaml.safe_load(p.read_text(encoding="utf-8"))
+    return [e for e in (d.get("entries") or []) if str(e.get("src", "")) == "probe4"]
+
+
 def score(entries: list[dict], vocab: list[str]) -> tuple[list[dict], dict]:
     rows = []
     for e in entries:
@@ -155,6 +207,8 @@ def main() -> int:
     real = _load_real()
     frozen = _load_frozen()
     frozen3 = _load_frozen3()
+    real4 = _load_real4()
+    probe4 = _load_probe4()
 
     print(f"度量词表 {len(vocab)} 个（来自 build/schema.json，不手写）\n")
 
@@ -162,6 +216,8 @@ def main() -> int:
     # 这批的套件名单独提成常量：下面 `NON_GATE` 要按名字匹配，
     # 两处各写一遍字符串的话，改一次名字就会静默漏掉（这个坑在 2026-12-19 改标签时差点踩到）。
     S_FROZEN3 = "新检验批（2026-12-19 当日修题后已降级为回归集）"
+    S_REAL4 = "业务方原话批（2026-12-19 当日修题后已降级为回归集）"
+    S_PROBE4 = "探针批（2026-12-19 当日修题后已降级为回归集）"
     suites = (
         ("手写题（与规则同写）", main, "同写，接近满分是必然，不作门禁"),
         ("留出集（先定期望后调规则）", hold, "已按错题改过规则 → 现在算回归集"),
@@ -170,6 +226,10 @@ def main() -> int:
          "2026-12-16 报 0.800 时是干净泛化证据；修过 5 条后只能读作回归"),
         (S_FROZEN3, frozen3,
          "首跑 0.680 是当时的干净读数；据此修了选择题式一族后复跑 1.000，只能读作回归"),
+        (S_REAL4, real4,
+         "首跑 0.500 是干净读数（题与 expect 都来自业务方）；据此修了 3 条真缺口后复跑 0.800，只能读作回归"),
+        (S_PROBE4, probe4,
+         "首跑 0.800 是半干净读数（expect 由我推、未经业务方确认）；据此修了 4 条缺口后复跑 1.000，只能读作回归"),
     )
     for name, entries, note in suites:
         rows, agg = score(entries, vocab)
@@ -212,9 +272,15 @@ def main() -> int:
     # **2026-12-19 修一个空转 bug**：原来遍历的是原始 `entries`，而 `got` 只存在于
     # `score()` 返回的 rows 里 → `e.get("got")` 恒为 None → 这条断言从来没红过，
     # 打印的「0 条」是空的，不是干净的。现在遍历评分结果。
-    # 门禁只覆盖四批老题；新检验批单独报一行——它现在已经降级（据此改过规则），
-    # 但即便降级前也不该给它否决权：写题的人知道规则长什么样。
-    NON_GATE = (S_FROZEN3,)
+    # 门禁只覆盖四批老题。两类批单独报数、不给否决权，但**理由不同**，都写在下面：
+    #   - `S_FROZEN3`：已降级（据此改过规则），写题的人知道规则长什么样。
+    #   - `S_REAL4`：**恰恰因为它是干净的**。进门禁 → FAIL → 下一轮照着它改规则 →
+    #     它也降级 → 仓库里又归零。所以先只报数，攒够样本再一次性改（见 `_load_real4`）。
+    NON_GATE = {
+        S_FROZEN3: "已降级",
+        S_REAL4: "已降级（据此改过规则）；降级前也不进门禁，否则会逼下一轮照着它改、改完又归零",
+        S_PROBE4: "已降级（据此改过规则）；降级前也不进门禁——expect 由我推，拿它判门禁等于自己给自己出题",
+    }
 
     def _leaks(name: str) -> list[str]:
         return [f"{name}/{r['id']}: {r['q'][:24]}"
@@ -230,7 +296,7 @@ def main() -> int:
         print("doc 抢单：0 条取数/口径题被判成 doc —— PASS")
     new_leaks = [s for name in NON_GATE if name in results for s in _leaks(name)]
     if new_leaks:
-        print(f"doc 抢单（新检验批，已降级为回归集）：{len(new_leaks)} 条 —— 只报数，不进退出码")
+        print(f"doc 抢单（不进退出码的批）：{len(new_leaks)} 条 —— 只报数，不影响退出码")
         for s in new_leaks[:10]:
             print(f"    · {s}")
 

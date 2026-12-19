@@ -205,3 +205,81 @@ entries:
   - {id: g23, q: 最近怎么样, expect: clarify, src: frozen3, kind: synthetic}
   - {id: g24, q: 上周那个数据再发我一遍, expect: clarify, src: frozen3, kind: synthetic}
   - {id: g25, q: 为啥昨天跌了, expect: clarify, src: frozen3, kind: synthetic}
+
+  # ---------------- 业务方原话批（real4）：2026-12-19 ----------------
+  # 这 10 条来自 eval/router_real_voice_candidates.yaml（30 条候选 → 业务方选定 10 条）。
+  # **expect 由业务方当场说的意图确定，不是我看规则倒推的**，四条有歧义的都问过：
+  #   rv4-15「按天看下结算金额」没给时间范围 → 业务方要求**先反问时间段**，不是给默认窗口
+  #   rv4-26「归因窗口是什么规则」→ 业务方要**查文档**，不是讲系统口径
+  #   rv4-19「昨天那个数不太对」→ 业务方要**先反问**哪个数、跟哪天比，不是猜一个数去查
+  #   rv4-01「ROI 包不包服务费」→ 业务方要**解释规则**，不是按不含服务费口径给数
+  # 其余 6 条归类无歧义（09/18 取数、21 反问、24 文档、02/05 口径）。
+  #
+  # **这是仓库里第一个真正干净过的读数，也是第一个「报完就作废」的读数**：
+  #   首跑 **0.500（5/10）**——题与 expect 都来自业务方、规则一行没动，这个数是干净的。
+  #   5 条错题里 3 条是真缺口（01 包不包 / 05 算一个还是两个 / 24 怎么处理），
+  #   1 条是偏好冲突（15 要反问时间段 vs 规则给了默认窗口）、1 条是标注可商榷（26 是什么规则）。
+  #   业务方拍板：只改 3 条真缺口，15/26 不动。改完复跑 **0.800（8/10）**，剩的就是这两条。
+  #   → **据此改过规则，这批当日即降级为回归集**：0.500 是历史读数、0.800 是回归读数，
+  #     两个都不能再当「泛化水平」引用。与 frozen、frozen3 是同一个循环，第 3 次归零。
+  #
+  # **教训（写在这里，比数字重要）**：每修一批就消耗一批样本，这是结构性的——
+  # 真正缺的不是「再来 10 条」，而是「攒够 30 条再一次性改」。下次业务方给原话时，
+  # 应该先只报数、攒到 ≥30 条再动规则，中间至少能留下一个可信读数。
+  #
+  # **仍然不进门禁**：理由降级后与 frozen3 相同（已降级）；降级前也不该进——
+  # 一旦 FAIL 就会逼着下一轮照着它改规则，改完这批也降级，仓库里又归零。
+  - {id: rv4-01, q: 咱这个 ROI 到底包不包服务费, expect: caliber, src: real4, kind: real}
+  - {id: rv4-02, q: 付费率那个分母是激活还是安装, expect: caliber, src: real4, kind: real}
+  - {id: rv4-05, q: 一个人同一天激活两次算一个还是两个, expect: caliber, src: real4, kind: real}
+  - {id: rv4-09, q: 昨天分媒体的激活拉一下, expect: sql, src: real4, kind: real}
+  - {id: rv4-15, q: 按天看下结算金额, expect: clarify, src: real4, kind: real}
+  - {id: rv4-18, q: 昨天两个渠道的消耗差多少, expect: sql, src: real4, kind: real}
+  - {id: rv4-19, q: 昨天那个数不太对, expect: clarify, src: real4, kind: real}
+  - {id: rv4-21, q: 帮我看下那个表, expect: clarify, src: real4, kind: real}
+  - {id: rv4-24, q: 回传超时了怎么处理, expect: doc, src: real4, kind: real}
+  - {id: rv4-26, q: 归因窗口是什么规则, expect: doc, src: real4, kind: real}
+
+  # ---------------- 探针批（probe4）：2026-12-19，业务方未选的那 20 条 ----------------
+  # 来源：`eval/router_real_voice_candidates.yaml` 里业务方**没选**的 20 条（03/04/06/07/08/
+  #   10/11/12/13/14/16/17/20/22/23/25/27/28/29/30）。
+  #
+  # **它比 real4 弱一档，弱在哪里要说清**：
+  #   - 题面是业务方拟的候选（业务方看过这张表、没反对），不是我编的；
+  #   - **expect 是我按场景推的，业务方没有逐条确认**——这一条是它和 real4 的全部差距；
+  #   - 规则最后一次改动是针对 real4 的 3 条真缺口，**与这 20 条无关**，所以它们没被调过。
+  #   结论：可读作「半干净探针」，**不能读作「业务方金标」**，也不进退出码。
+  #
+  # **首跑 0.800（16/20）**：取数 7/7、口径 4/7、反问 2/2、文档 3/4。
+  # 这个数与 real4 修后的 0.800 完全吻合，而且**两批错题一条都不重叠**——
+  # 说明 0.800 是当前规则在业务口吻上的真实水平，缺口是长尾、不是某一处没修好。
+  # 4 条错题（都经业务方确认为真缺口，`rv4-08` 的归类也确认了口径）：
+  #   `留存这个数算到第几天`（「算到第几天」不在口径谓词）/ `这钱怎么分`（「怎么分」不在谓词）/
+  #   `这个怎么算的`（裸指代 + 怎么算，指代词表没有裸「这个」）/ `口径变更要走谁审批`（「谁审批」不在处置流程）。
+  #
+  # **改完复跑 1.000（20/20）→ 这批也降级为回归集**：0.800 是历史读数、1.000 是回归读数，
+  # 两个都不能当泛化引用。样本累计 real4(10)+probe4(20)=30 条，达到了「攒 30 条再一次性改」的门槛。
+  #
+  # 已知 2 条我事先承认可能推错，实际都判对了，如实留在这里：
+  #   - `rv4-29`「框架是 CPM 还是 CPC，按哪个结算」：选项是计价方式，不是口径名词。
+  #   - `rv4-30`「老板问为什么这周消耗突然掉了，我该怎么解释」：业务场景也可能是要数或走文档。
+  - {id: rv4-03, q: 留存这个数你们算到第几天, expect: caliber, src: probe4, kind: real}
+  - {id: rv4-04, q: 素材的拍摄成本算不算进 CPA, expect: caliber, src: probe4, kind: real}
+  - {id: rv4-06, q: 消耗是含税的还是不含税的, expect: caliber, src: probe4, kind: real}
+  - {id: rv4-07, q: 回传延迟的那部分后面还会补进来吗, expect: doc, src: probe4, kind: real}
+  - {id: rv4-08, q: 一个包被两个渠道都归因了，这钱怎么分, expect: caliber, src: probe4, kind: real}
+  - {id: rv4-10, q: 这周每天的新增给我看看趋势, expect: sql, src: probe4, kind: real}
+  - {id: rv4-11, q: 上周哪个素材 CPA 最高, expect: sql, src: probe4, kind: real}
+  - {id: rv4-12, q: 近 30 天各渠道消耗占比, expect: sql, src: probe4, kind: real}
+  - {id: rv4-13, q: 把上个月和这个月的留存放一起, expect: sql, src: probe4, kind: real}
+  - {id: rv4-14, q: 昨天有几个包激活率不到 20%, expect: sql, src: probe4, kind: real}
+  - {id: rv4-16, q: top10 素材按曝光排一下, expect: sql, src: probe4, kind: real}
+  - {id: rv4-17, q: 这个月到目前为止花了多少, expect: sql, src: probe4, kind: real}
+  - {id: rv4-20, q: 这个怎么算的, expect: caliber, src: probe4, kind: real}
+  - {id: rv4-22, q: 数据呢, expect: clarify, src: probe4, kind: real}
+  - {id: rv4-23, q: 再跑一次, expect: clarify, src: probe4, kind: real}
+  - {id: rv4-25, q: 预算改了以后多久生效, expect: doc, src: probe4, kind: real}
+  - {id: rv4-27, q: 口径变更要走谁审批, expect: doc, src: probe4, kind: real}
+  - {id: rv4-28, q: 素材审核的标准在哪看, expect: doc, src: probe4, kind: real}
+  - {id: rv4-29, q: 我们和 A 渠道签的框架是 CPM 还是 CPC，这个月按哪个结算, expect: caliber, src: probe4, kind: real}
+  - {id: rv4-30, q: 老板问为什么这周消耗突然掉了，我该怎么解释, expect: caliber, src: probe4, kind: real}
