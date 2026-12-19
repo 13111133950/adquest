@@ -413,5 +413,29 @@ chk("有区分度（两边都有正反例）→ 不提示，别制造噪音",
                   "human_rate": 0.8, "ai_rate": 0.75}) is None)
 chk("未标注（agree 为 None）→ 不提示", K.degen_note({"n_labeled": 0, "agree": None}) is None)
 
+# ---------- 10. 两裁 kappa 也要能识别「0/0」（2026-12-19 发现） ----------
+# kappa 只在「两裁都给了定论」的子集上算，翻面的条目 verdict=None 被排除；
+# 于是很容易得到全是 True/True 的子集：pe=1 → 数学上是 0/0 → 代码退化分支返回 1.0。
+# 那个 1.0 必须能被下游识别出来，否则「kappa 1.0」会被当成「两裁互相印证」。
+def _krow(v_prim, v_sec, faithful):
+    return {"faithful": faithful, "errors": [],
+            "judges": [{"verdict": v_prim, "flipped": False},
+                       {"verdict": v_sec, "flipped": False}]}
+
+_all_true = K.summarize_judgments([_krow(True, True, True) for _ in range(3)])
+chk("子集全 True/True → kappa 名义 1.0，但必须标 kappa_degenerate",
+    _all_true["kappa"] == 1.0 and _all_true["kappa_degenerate"] is True,
+    f"kappa={_all_true['kappa']} pos={_all_true['kappa_pos']} n={_all_true['kappa_n']}")
+_mixed = K.summarize_judgments([_krow(True, True, True) for _ in range(3)]
+                               + [_krow(False, False, False)])
+chk("子集里有反例 → 不标退化（否则「没退化」这件事永远测不出来）",
+    _mixed["kappa_degenerate"] is False and _mixed["kappa_pos"] == 3
+    and _mixed["kappa"] == 1.0,
+    f"kappa={_mixed['kappa']} pos={_mixed['kappa_pos']}")
+chk("全部翻面（两裁 verdict 都 None）→ 子集为空，不谎报 kappa",
+    K.summarize_judgments([{"faithful": False, "errors": [],
+                            "judges": [{"verdict": None, "flipped": True},
+                                       {"verdict": None, "flipped": True}]}])["kappa"] is None)
+
 print(f"\n{'PASS' if fail == 0 else 'FAIL'} · {ok}/{ok + fail} 项通过")
 sys.exit(0 if fail == 0 else 1)

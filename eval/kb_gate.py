@@ -41,6 +41,8 @@ from pathlib import Path
 
 import yaml
 
+from adquest.kb.judge import summarize_judgments
+
 ROOT = Path(__file__).resolve().parents[1]
 BUILD = ROOT / "build"
 PY = sys.executable
@@ -231,7 +233,13 @@ def main() -> int:
                 "eval/kb_judge.py", "--out", str(BUILD / "kb_judge.json")], timeout=3600)
             jdoc = _load(BUILD / "kb_judge.json")
         gen_stats = gdoc.get("summary") or {}
-        judge_stats = jdoc.get("summary") or {}
+        # 汇总数字一律**从 rows 重算**，不信任 JSON 里存的 summary：
+        # ① 指标口径改过一次，旧 JSON 的 summary 是旧口径算的（复用就会读到过期数字）；
+        # ② 新增字段（如 kappa_degenerate）在旧 JSON 里根本不存在，复用时会静默缺失。
+        # summarize_judgments 是纯函数、不调模型，重算零成本。
+        judge_stats = dict(jdoc.get("summary") or {})
+        if jdoc.get("rows"):
+            judge_stats.update(summarize_judgments(jdoc["rows"]))
         human = jdoc.get("human") or {}
 
         for label, key, op, gate in (
@@ -261,6 +269,18 @@ def main() -> int:
                            f"{val:.4f}" if isinstance(val, (int, float)) else "未跑", passed))
             fails += 0 if passed else 1
 
+        # 两裁 kappa=1.0 有两种可能：真·完全一致，或参与计算的子集里根本没有反例
+        # （pe=1 → cohen_kappa 走退化分支返回 1.0）。后者不是结论，必须写明，
+        # 否则「kappa 1.0」会被读成「两名裁判互相印证」——那是把 0/0 当成了证据。
+        if judge_stats.get("kappa_degenerate"):
+            disclosures.append(
+                f"两裁 kappa={judge_stats.get('kappa')} 是**退化值**：参与计算的 "
+                f"{judge_stats.get('kappa_n')} 条里两裁全判忠实（0 条不忠实），`pe` 等于 1，"
+                f"kappa 在数学上是 0/0；翻面的条目 `verdict=None` 不进这个子集，"
+                f"所以子集天然没有反例可分。这一项此刻也读不出区分度，"
+                f"红绿实际由**忠实率**与**翻转率**负责。要让 kappa 有意义，"
+                f"需要一批「两裁都给了定论且判不忠实」的条目。")
+
         # 人工抽检 kappa（2026-12-19 业务方拍板）：**报告制，不参与 PASS/FAIL**。
         # 判据文本、实测文本、是否计入 fails 三样都由 human_row() 决定（纯函数，可单测）；
         # 这里只负责把「为什么不算门禁」写进披露区，别让读者以为是把红的擦掉了。
@@ -284,7 +304,7 @@ def main() -> int:
                 "原因不是放宽：人工判全同一个值（8/8、15/15 全忠实）时 `pe` 被拉成等于 `po`，"
                 "kappa 必然是 0 或 ±1；人工与 AI 都全判 True 时 kappa=AC1=一致率=1.0 又没有区分度。"
                 "**退化来自边际分布、不来自样本量，加样本解决不了**，所以这一项在结构上判不出东西；"
-                "红绿仍由 T3 的机器判据（忠实率 / 翻转率 / 两裁 kappa）负责。")
+                "红绿仍由 T3 的机器判据（忠实率 / 翻转率）负责。")
         if degen:
             disclosures.append(
                 f"人工 kappa={hk:.2f} 是**退化值**：逐条一致率 {h_agr:.2f}，一方边际为常量"

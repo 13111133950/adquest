@@ -346,7 +346,8 @@ def summarize_judgments(rows: list[dict]) -> dict:
     if not n:
         return {"n": 0, "n_scored": 0, "n_failed": 0, "faithful_rate": None,
                 "faithful_rate_all": None, "flip_rate": None,
-                "kappa": None, "unclear": 0, "errors": 0}
+                "kappa": None, "kappa_n": 0, "kappa_pos": 0,
+                "kappa_degenerate": False, "unclear": 0, "errors": 0}
 
     scored = [r for r in rows if is_scored(r)]
     failed = [r for r in rows if not is_scored(r)]
@@ -361,6 +362,12 @@ def summarize_judgments(rows: list[dict]) -> dict:
     pairs = [(p.get("verdict"), s.get("verdict")) for p, s in zip(prim, sec)
              if p.get("verdict") is not None and s.get("verdict") is not None]
     kappa = cohen_kappa([p for p, _ in pairs], [s for _, s in pairs]) if pairs else None
+    # kappa 只在「两裁都给了定论」的条目上算（翻面的那条 verdict=None 被排除），
+    # 于是很容易出现一个全是 True/True 的子集：pe=1 → cohen_kappa 走退化分支返回 1.0。
+    # 那个 1.0 不是「两裁高度一致」，是「这一批里没有反例可分」。把边际记下来，
+    # 让下游（结果卡 / 门禁）能自己判断，而不是把 1.0 当结论。
+    pos = sum(1 for p, s in pairs if p and s)
+    kappa_degenerate = bool(pairs) and (pos == 0 or pos == len(pairs))
     return {
         "n": n,
         "n_scored": len(scored),
@@ -370,6 +377,8 @@ def summarize_judgments(rows: list[dict]) -> dict:
         "flip_rate": round(flips / total_j, 4) if total_j else None,
         "kappa": kappa,
         "kappa_n": len(pairs),
+        "kappa_pos": pos,
+        "kappa_degenerate": kappa_degenerate,
         "unclear": unclear,
         "errors": errors,
         "judge_models": sorted({j.get("model", "") for j in judge_rows}),
