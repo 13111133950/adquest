@@ -26,6 +26,9 @@ jobs:
     env:
       SILICONFLOW_API_KEY: ${{ secrets.SILICONFLOW_API_KEY }}
       ADQUEST_EMBED_BACKEND: siliconflow
+      # runner 共享出口 IP 会被硅基流动整段限流（429）：请求间隔 0.5s + 最多 6 次尝试退避。
+      ADQUEST_EMBED_MIN_GAP: "0.5"
+      ADQUEST_HTTP_ATTEMPTS: "6"
     steps:
       - uses: actions/checkout@v4
 

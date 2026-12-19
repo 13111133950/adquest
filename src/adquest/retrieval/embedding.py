@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import json
 import os
+import random
 import time
 import urllib.error
 import urllib.request
@@ -95,6 +96,51 @@ def sensenova_api_key() -> str | None:
     return os.environ.get("SENSENOVA_API_KEY")
 
 
+def _retry_attempts() -> int:
+    """HTTP 尝试次数（含首次）；CI 共享出口 IP 被限流时可调大，默认 5。"""
+    try:
+        n = int(os.environ.get("ADQUEST_HTTP_ATTEMPTS", "5"))
+    except ValueError:
+        n = 5
+    return max(1, min(n, 10))
+
+
+def _retry_delay(attempt: int, err: BaseException | None = None) -> float:
+    """第 attempt 次失败后的等待：指数退避 1.5·2^n（封顶 30s），有 Retry-After 则取大者，再加抖动。"""
+    delay = min(1.5 * (2 ** attempt), 30.0)
+    if isinstance(err, urllib.error.HTTPError) and err.headers:
+        ra = err.headers.get("Retry-After")
+        if ra:
+            try:
+                delay = max(delay, min(float(ra), 30.0))
+            except ValueError:
+                pass
+    return delay + random.uniform(0, 0.5)
+
+
+def _embed_gap() -> float:
+    """硅基流动 embedding 请求之间的最小间隔秒数（默认 0；CI 设 ADQUEST_EMBED_MIN_GAP 降 429 概率）。"""
+    try:
+        return max(0.0, float(os.environ.get("ADQUEST_EMBED_MIN_GAP", "0")))
+    except ValueError:
+        return 0.0
+
+
+_LAST_EMBED_AT = 0.0
+
+
+def _pace_embed() -> None:
+    """按 ADQUEST_EMBED_MIN_GAP 节流相邻两次 siliconflow_embed 批请求。"""
+    global _LAST_EMBED_AT
+    gap = _embed_gap()
+    if gap <= 0:
+        return
+    wait = gap - (time.monotonic() - _LAST_EMBED_AT)
+    if wait > 0:
+        time.sleep(wait)
+    _LAST_EMBED_AT = time.monotonic()
+
+
 def _post(url: str, payload: dict, headers: dict | None = None, timeout: int = 60,
           direct: bool = False) -> dict:
     """`direct=True` 绕过 HTTP_PROXY，只用于本地服务。
@@ -115,10 +161,12 @@ def _post(url: str, payload: dict, headers: dict | None = None, timeout: int = 6
         opener = urllib.request.build_opener(urllib.request.ProxyHandler({})).open
     else:
         opener = urllib.request.urlopen
-    # 免费档 RPM 限流 / 网关抖动返回 429/5xx 时退避重试 2 次；4xx 其它错误原样抛。
-    # 背景：离线门禁一次跑 ~200 次查句向量，CI 上曾撞到一次瞬时 HTTP 400/限流。
+    # 免费档 RPM 限流 / 网关抖动 / CI runner 共享出口 IP 被限流时返回 429/5xx：
+    # 指数退避 + 尊重 Retry-After，默认最多 5 次尝试（2026-12-20 CI 实测 429 窗口 >4.5s，
+    # 原来 3 次×1.5/3s 退避不够）；4xx 其它错误原样抛。
+    attempts = _retry_attempts()
     last: BaseException | None = None
-    for attempt in range(3):
+    for attempt in range(attempts):
         try:
             with opener(req, timeout=timeout) as resp:
                 return json.loads(resp.read().decode("utf-8"))
@@ -128,8 +176,8 @@ def _post(url: str, payload: dict, headers: dict | None = None, timeout: int = 6
                 raise
         except (urllib.error.URLError, TimeoutError, ConnectionError) as e:
             last = e
-        if attempt < 2:
-            time.sleep(1.5 * (attempt + 1))
+        if attempt < attempts - 1:
+            time.sleep(_retry_delay(attempt, last))
     assert last is not None
     raise last
 
@@ -220,6 +268,7 @@ def siliconflow_embed(texts: list[str], model: str = SILICONFLOW_EMBED_MODEL) ->
     out: list[list[float]] = []
     for start in range(0, len(texts), 10):
         batch = texts[start:start + 10]
+        _pace_embed()
         resp = _post(
             f"{SILICONFLOW_BASE}/embeddings",
             {"model": model, "input": batch, "encoding_format": "float"},

@@ -8,6 +8,7 @@
   3. siliconflow_embed 分批 10 条、按 index 排回原顺序、缺条直接报错
   4. siliconflow_rerank 解析 results 里的 index / relevance_score
   5. 缺 key 时退回本地 ollama（ADQUEST_EMBED_STRICT=1 则保持 siliconflow 并报错）
+  6. HTTP 重试：默认 5 次、指数退避尊重 Retry-After、ADQUEST_HTTP_ATTEMPTS 可调
 
 用法：python eval/test_embedding_backend.py
 """
@@ -16,6 +17,7 @@ from __future__ import annotations
 
 import os
 import sys
+import urllib.error
 from pathlib import Path
 
 import yaml
@@ -126,6 +128,25 @@ def main() -> int:
                 os.environ.pop(k, None)
             else:
                 os.environ[k] = v
+
+    # HTTP 重试策略（2026-12-20）：CI runner 共享出口 IP 撞硅基流动 429（窗口 >4.5s），
+    # 旧 3 次×1.5/3s 不够 → 默认 5 次 + 指数退避 + 尊重 Retry-After。
+    old_attempts = os.environ.get("ADQUEST_HTTP_ATTEMPTS")
+    try:
+        os.environ.pop("ADQUEST_HTTP_ATTEMPTS", None)
+        chk("_retry_attempts 默认 5 次（>旧 3 次）", emb._retry_attempts() == 5)
+        os.environ["ADQUEST_HTTP_ATTEMPTS"] = "8"
+        chk("ADQUEST_HTTP_ATTEMPTS 环境变量可调", emb._retry_attempts() == 8)
+        os.environ["ADQUEST_HTTP_ATTEMPTS"] = "abc"
+        chk("ADQUEST_HTTP_ATTEMPTS 非法值回退 5", emb._retry_attempts() == 5)
+    finally:
+        if old_attempts is None:
+            os.environ.pop("ADQUEST_HTTP_ATTEMPTS", None)
+        else:
+            os.environ["ADQUEST_HTTP_ATTEMPTS"] = old_attempts
+    he = urllib.error.HTTPError("u", 429, "Too Many Requests", {"Retry-After": "7"}, None)
+    chk("_retry_delay 尊重 Retry-After（不低于 7s）且带抖动", emb._retry_delay(0, he) >= 7.0)
+    chk("_retry_delay 指数增长封顶 30s（attempt=6）", emb._retry_delay(6, None) <= 30.5)
 
     print(f"\n{ok} / {total} 通过")
     return 0 if ok == total else 1
