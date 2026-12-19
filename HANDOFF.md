@@ -40,7 +40,7 @@ uv run python scripts/check_naming.py    # 应 ✅（库 adadm + mid_/adm_/dim_ 
 
 | 线 | 当前状态 | 门禁 |
 |-|-|-|
-| 项目一 · 数据研发全链路多 Agent | 阶段 **0–8.17** 收口（8.16 模板改 DDL 另建新表 / 8.17 语义登记 GBK 回滚修复 + 侧栏改版）；包 **0.16.3**、webapp **1.5.2**；console **105/105**、new_demand **65/65**、ui_cdp 14/14、semantic_register 10/10 | `eval/gate.py --offline` 含在内；**全量 `eval/devagent_gate.py` 未重跑**（数字仍是 2026-12-16 确定性口径） |
+| 项目一 · 数据研发全链路多 Agent | 阶段 **0–8.17** 收口（8.16 模板改 DDL 另建新表 / 8.17 语义登记 GBK 回滚修复 + 侧栏改版）；包 **0.16.3**、webapp **1.5.2**；console **105/105**、new_demand **65/65**、ui_cdp 14/14、semantic_register 10/10 | devagent 离线门禁 **21 套 PASS · 91 s**；**全量 `eval/devagent_gate.py` 未重跑**（数字仍是 2026-12-16 确定性口径） |
 | 项目二 · 自助取数 + 知识库问答 | 阶段 0–8 全做完（除作品化录屏）；语义层 **23 表 / 195 字段 / 32 指标**；KB 题库 **115**（real 10，synthetic 91.3% 强制披露）；分流 `router_queries.yaml` **154 条 / 6 批** | `eval/gate.py --offline` **PASS · 88 s · 30 套**；`eval/kb_gate.py --reuse` **PASS**（T3 人工项为报告制） |
 
 **分流口径（最容易被误读的一处，务必连着读）**：六批读数 手写 55 **1.000** / 留出 19 **1.000** /
